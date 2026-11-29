@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v14.9 — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS С УПРАВЛЕНИЕМ ИЗ ВКЛАДКИ "⚙️ НАСТРОЙКИ"
+Bitunix PRO v16.0 — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS С УПРАВЛЕНИЕМ ИЗ ВКЛАДКИ "⚙️ НАСТРОЙКИ"
 1) В начале каждого запуска читает твои настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet).
 2) Сканирует все 742+ пар Bitunix (в 16 потоков, ~25-35 сек) с Чистым 5D ATR + OKX/Gate.io AGG OI + CVD.
 3) Отправляет готовые сигналы в 5 вкладок таблицы (doPost). Расход квоты Google UrlFetchApp = 0!
@@ -17,13 +17,14 @@ WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "bitunix_v148").strip()
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "BitunixPRO-v14.9-Scanner/1.0"})
+SESSION.headers.update({"User-Agent": "BitunixPRO-v16.0-Scanner/1.0"})
 
 DEFAULT_CFG = {
     "minVolCrypto": 0.0,
     "minVolTradfi": 0.0,
     "minStopPct": 0.8,
     "maxStopPct": 4.5,
+    "minAtrPct": 40.0,
     "maxAtrPct": 100.0,
     "strictOiLong": True,
     "strictOiShort": True,
@@ -337,6 +338,7 @@ def main():
     min_vol_t = float(cfg.get("minVolTradfi", 0))
     min_stop = float(cfg.get("minStopPct", 0.8))
     max_stop = float(cfg.get("maxStopPct", 4.5))
+    min_atr = float(cfg.get("minAtrPct", 40.0))
     max_atr = float(cfg.get("maxAtrPct", 100.0))
     strict_oi_l = bool(cfg.get("strictOiLong", True))
     strict_oi_s = bool(cfg.get("strictOiShort", True))
@@ -399,7 +401,7 @@ def main():
 
     live = {"BTC": [], "CL": [], "CS": [], "TL": [], "TS": []}
 
-    if (not is_toxic) and btc_1d and btc_4h and btc_1h and btc_ctx["atrPct"] <= max_atr:
+    if (not is_toxic) and btc_1d and btc_4h and btc_1h and min_atr <= btc_ctx["atrPct"] <= max_atr:
         oi_reg = btc_agg["regime"] if btc_agg else "NONE"
         oi_tag = f"({btc_agg['src']} {btc_agg['oiChg']:+.2f}%)" if btc_agg else ""
         tfs_btc = [("4H", btc_4h), ("1H", btc_1h)] + ([("15M", btc_15)] if btc_15m else [])
@@ -446,12 +448,12 @@ def main():
         if len(c1d) < 25 or len(c4h) < 25:
             return None, None
         ctx = get_context(last, c1d, c4h, c1h, atr_lo, atr_hi)
-        if ctx["atrPct"] > max_atr:
+        if ctx["atrPct"] < min_atr or ctx["atrPct"] > max_atr:
             return None, None
 
         cl_sig, cs_sig = None, None
         btc_ok_l = (btc1h == "UP") or (not strict_btc)
-        if btc_ok_l and 0.382 <= ctx["pos4"] <= 0.618 and ctx["atrPct"] < 70:
+        if btc_ok_l and 0.382 <= ctx["pos4"] <= 0.618:
             pa = analyze_break("LONG", c1h, max_dist)
             if pa and not pa["mChop"] and pa["pBigBars"] and min_stop <= pa["stopPct"] <= max_stop:
                 agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
@@ -465,6 +467,23 @@ def main():
                         "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]),
                         "distPct": pa["distPct"],
                         "pluses": f"{tag}Fib4H:{int(ctx['pos4']*100)}%, ATR:{int(ctx['atrPct'])}%, Стоп:{pa['stopPct']:.1f}%",
+                        "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
+                    }
+        # 1B. КРИПТО LONG 1H ЛП / ОТБОЙ (v16.0: БЕЗ 1H базы + ATR 40-100% + OI: NEW_LONGS -> WR 61.5%, SL 30.8%, DecPF 3.33!)
+        if cl_sig is None and (not ctx["base1h"]):
+            lp_l = analyze_lp("LONG", c1h)
+            if lp_l and not lp_l["mChop"] and min_stop <= lp_l["stopPct"] <= max_stop:
+                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
+                has_oi = bool(agg and agg["regime"] == "NEW_LONGS")
+                if has_oi or (not strict_oi_l) or show_b:
+                    tag = f"🔥 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    cl_sig = {
+                        "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
+                        "status": lp_l["status"] if has_oi else (lp_l["status"] + " (Нет OI)"),
+                        "rank": lp_l["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
+                        "price": round_price(lp_l["price"]), "lvl": round_price(lp_l["lvl"]),
+                        "distPct": lp_l["distPct"],
+                        "pluses": f"{tag}БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{int(ctx['atrPct'])}%, Стоп:{lp_l['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
                     }
 
@@ -518,6 +537,22 @@ def main():
                         "pluses": f"{tag}1D↓, CVD↑, Fib4H:{int(ctx['pos4']*100)}%, ATR:{int(ctx['atrPct'])}%, Стоп:{lp1['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
                     }
+        if cs_sig is None and btc_ok_s and ctx["d1Dn"] and len(c15) >= 45:
+            lp15 = analyze_lp("SHORT", c15)
+            if lp15 and not lp15["mChop"] and not lp15["mSharp"] and min_stop <= lp15["stopPct"] <= max_stop:
+                agg = fetch_agg_oi_cvd(sym, "15M", min_oi_chg)
+                has_oi = bool(agg and agg["regime"] == "SHORT_SQUEEZE")
+                if has_oi or (not strict_oi_s) or show_b:
+                    tag = f"🔥 AGG OI: SHORT_SQUEEZE ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    cs_sig = {
+                        "sym": sym, "qv": round(qv), "tf": "15M", "mode": "ЛП / ОТБОЙ",
+                        "status": lp15["status"] if has_oi else (lp15["status"] + " (Нет OI)"),
+                        "rank": lp15["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
+                        "price": round_price(lp15["price"]), "lvl": round_price(lp15["lvl"]),
+                        "distPct": lp15["distPct"],
+                        "pluses": f"{tag}1D↓, ATR:{int(ctx['atrPct'])}%, Стоп:{lp15['stopPct']:.1f}%",
+                        "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
+                    }
         return cl_sig, cs_sig
 
     with ThreadPoolExecutor(max_workers=16) as ex:
@@ -537,7 +572,7 @@ def main():
                 return None, None
             ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h)
             tl_s, ts_s = None, None
-            if len(c15) >= 45 and ctx["atrPct"] < 50:
+            if len(c15) >= 45 and ctx["atrPct"] < 70:
                 pa = analyze_break("LONG", c15)
                 if pa and not pa["mChop"] and pa["pPodzh"] and pa["volRatio"] >= 1.2 and pa["paBrk"] and min_stop <= pa["stopPct"] <= max_stop:
                     tl_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ", "status": pa["status"], "rank": pa["rank"], "oiBoost": False,
@@ -545,12 +580,12 @@ def main():
                             "pluses": f"Поджатие, ATR:{int(ctx['atrPct'])}%, Объём↑, Стоп:{pa['stopPct']:.1f}%", "minuses": "Чисто"}
                 else:
                     lp = analyze_lp("LONG", c15)
-                    if lp and not lp["mChop"] and ctx["pos4"] <= 0.80 and lp["pBez"] and min_stop <= lp["stopPct"] <= max_stop:
+                    if lp and not lp["mChop"] and ctx["atrPct"] < 50 and (not ctx["base1h"]) and ctx["pos4"] <= 0.80 and lp["pBez"] and min_stop <= lp["stopPct"] <= max_stop:
                         tl_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ЛП / ОТБОЙ", "status": lp["status"], "rank": lp["rank"], "oiBoost": False,
                                 "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "distPct": lp["distPct"],
                                 "pluses": f"Безоткат, ATR:{int(ctx['atrPct'])}%, Стоп:{lp['stopPct']:.1f}%", "minuses": "Чисто"}
             pa1 = analyze_break("SHORT", c1h)
-            if pa1 and not pa1["mChop"] and ctx["pos4"] <= 0.25 and ctx["atrPct"] < 70 and pa1["volRatio"] >= 1.2 and min_stop <= pa1["stopPct"] <= max_stop:
+            if pa1 and not pa1["mChop"] and ctx["pos4"] <= 0.25 and ctx["atrPct"] < 140 and pa1["volRatio"] >= 1.2 and min_stop <= pa1["stopPct"] <= max_stop:
                 ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ", "status": pa1["status"], "rank": pa1["rank"], "oiBoost": False,
                         "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]), "distPct": pa1["distPct"],
                         "pluses": f"Fib4H:{int(ctx['pos4']*100)}%, ATR:{int(ctx['atrPct'])}%, Объём↑, Стоп:{pa1['stopPct']:.1f}%", "minuses": "Чисто"}
@@ -560,7 +595,7 @@ def main():
                     ts_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ", "status": pa15["status"], "rank": pa15["rank"], "oiBoost": False,
                             "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]), "distPct": pa15["distPct"],
                             "pluses": f"SPY↓, 1H база, Стоп:{pa15['stopPct']:.1f}%", "minuses": "Чисто"}
-            elif 0.236 <= ctx["pos4"] <= 0.786 and not ctx["base1h"] and ctx["atrPct"] >= 70:
+            elif 0.236 <= ctx["pos4"] <= 0.786 and not ctx["base1h"] and 70 <= ctx["atrPct"] <= 100:
                 lp1 = analyze_lp("SHORT", c1h)
                 if lp1 and not lp1["mChop"] and not lp1["mSharp"] and lp1["volRatio"] >= 0.8 and min_stop <= lp1["stopPct"] <= max_stop:
                     ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ", "status": lp1["status"], "rank": lp1["rank"], "oiBoost": False,

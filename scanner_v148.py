@@ -309,34 +309,140 @@ def analyze_lp(direction: str, candles):
     }
 
 
-def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25):
+def fetch_ext_24h_volumes():
+    """Параллельный 24ч объём в USD по всем фьючерсам OKX и Gate.io (всего 2 быстрых запроса)."""
+    ext = {}
+    j_okx = get_json("https://www.okx.com/api/v5/market/tickers?instType=SWAP", 10)
+    if j_okx and isinstance(j_okx.get("data"), list):
+        for x in j_okx["data"]:
+            inst = str(x.get("instId") or "")
+            if inst.endswith("-USDT-SWAP"):
+                sym = inst.replace("-USDT-SWAP", "USDT")
+                try:
+                    # volCcy24h * last = USD 24h volume
+                    v_usd = float(x.get("volCcy24h") or 0) * float(x.get("last") or 0)
+                    if v_usd > 0:
+                        ext[sym] = ext.get(sym, 0.0) + v_usd
+                except Exception:
+                    pass
+    j_gate = get_json("https://api.gateio.ws/api/v4/futures/usdt/tickers", 10)
+    if isinstance(j_gate, list):
+        for x in j_gate:
+            con = str(x.get("contract") or "")
+            if con.endswith("_USDT"):
+                sym = con.replace("_USDT", "USDT")
+                try:
+                    v_usd = float(x.get("volume_24h_quote") or x.get("volume_24h_settle") or 0)
+                    if v_usd > 0:
+                        ext[sym] = ext.get(sym, 0.0) + v_usd
+                except Exception:
+                    pass
+    return ext
+
+
+def _parse_okx_candles(j):
+    if not j or not isinstance(j.get("data"), list):
+        return []
+    out = []
+    for r in reversed(j["data"]):
+        try:
+            if len(r) >= 9 and str(r[8]) != "1":
+                continue
+            out.append({"o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4]), "v": float(r[7] if len(r) > 7 else r[5])})
+        except Exception:
+            pass
+    return out
+
+
+def _parse_gate_candles(arr):
+    if not isinstance(arr, list):
+        return []
+    out = []
+    now_sec = int(time.time())
+    for d in arr:
+        try:
+            t = int(d.get("t", 0))
+            if t > now_sec - 60:
+                continue
+            out.append({"o": float(d["o"]), "h": float(d["h"]), "l": float(d["l"]), "c": float(d["c"]), "v": float(d.get("sum") or d.get("v") or 0)})
+        except Exception:
+            pass
+    return out
+
+
+def _calc_vol_ratio(candles):
+    if len(candles) < 10:
+        return None
+    vols = [x["v"] for x in candles[-15:-1] if x["v"] > 0]
+    if not vols:
+        return None
+    avg_v = sum(vols) / len(vols)
+    return round(candles[-1]["v"] / avg_v, 2) if avg_v > 0 else None
+
+
+def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback_p_up: bool = None, bitunix_cvd: str = "FLAT"):
+    """Честный агрегированный OI (в контрактах на OKX+Gate, без искажения ценой), CVD и объём свечи по 3 биржам."""
     base = sym[:-4]
     okx_inst, gate_con = f"{base}-USDT-SWAP", f"{base}_USDT"
     okx_per = "15m" if tf_label == "15M" else ("4H" if tf_label == "4H" else "1H")
     gate_iv = "15m" if tf_label == "15M" else ("4h" if tf_label == "4H" else "1h")
+
     j_okx_oi = get_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId={okx_inst}&period={okx_per}&limit=8", 6)
     j_gate_oi = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract={gate_con}&interval={gate_iv}&limit=8", 6)
-    j_okx_c = get_json(f"https://www.okx.com/api/v5/market/candles?instId={okx_inst}&bar={okx_per}&limit=10", 6)
+    j_okx_c = get_json(f"https://www.okx.com/api/v5/market/candles?instId={okx_inst}&bar={okx_per}&limit=20", 6)
+    j_gate_c = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={gate_con}&interval={gate_iv}&limit=20", 6)
+
     oi_chgs, srcs = [], []
     if j_okx_oi and isinstance(j_okx_oi.get("data"), list) and len(j_okx_oi["data"]) >= 4:
         arr = list(reversed(j_okx_oi["data"]))
-        v0, v1 = float(arr[-4][1]), float(arr[-1][1])
+        v0, v1 = float(arr[-4][1]), float(arr[-1][1])  # Чистый OI в контрактах
         if v0 > 0:
             oi_chgs.append((v1 - v0) / v0 * 100.0)
             srcs.append("OKX")
     if isinstance(j_gate_oi, list) and len(j_gate_oi) >= 4:
-        v0, v1 = float(j_gate_oi[-4].get("open_interest_usd") or 0), float(j_gate_oi[-1].get("open_interest_usd") or 0)
+        # Чистый OI в контрактах (open_interest), без ложного влияния цены от open_interest_usd!
+        v0 = float(j_gate_oi[-4].get("open_interest") or j_gate_oi[-4].get("open_interest_usd") or 0)
+        v1 = float(j_gate_oi[-1].get("open_interest") or j_gate_oi[-1].get("open_interest_usd") or 0)
         if v0 > 0:
             oi_chgs.append((v1 - v0) / v0 * 100.0)
             srcs.append("Gate")
     if not oi_chgs:
         return None
+
+    k_okx = _parse_okx_candles(j_okx_c)
+    k_gate = _parse_gate_candles(j_gate_c)
+
+    # Направление цены по OKX + Gate + Bitunix (устраняет баг залипания p_up=True для монет только на Gate!)
+    p_votes = []
+    for kc in (k_okx, k_gate):
+        if len(kc) >= 4:
+            p_votes.append(1 if kc[-1]["c"] >= kc[-4]["c"] else -1)
+    if p_votes:
+        p_up = sum(p_votes) >= 0
+    elif fallback_p_up is not None:
+        p_up = bool(fallback_p_up)
+    else:
+        p_up = True
+
+    # Параллельный CVD и всплеск объёма свечи (Bitunix + OKX + Gate)
+    cvd_votes = []
+    if bitunix_cvd in ("UP", "DOWN"):
+        cvd_votes.append(1 if bitunix_cvd == "UP" else -1)
+    ext_vrs = []
+    for kc in (k_okx, k_gate):
+        if len(kc) >= 15:
+            cd = analyze_cvd(kc)["dir"]
+            if cd in ("UP", "DOWN"):
+                cvd_votes.append(1 if cd == "UP" else -1)
+        vr = _calc_vol_ratio(kc)
+        if vr is not None:
+            ext_vrs.append(vr)
+    agg_cvd = "UP" if sum(cvd_votes) > 0 else ("DOWN" if sum(cvd_votes) < 0 else "FLAT")
+    ext_vol_r = round(sum(ext_vrs) / len(ext_vrs), 2) if ext_vrs else None
+
     oi_chg = round(sum(oi_chgs) / len(oi_chgs), 2)
     oi_dir = "UP" if oi_chg > min_oi_chg else ("DOWN" if oi_chg < -min_oi_chg else "FLAT")
-    p_up = True
-    if j_okx_c and isinstance(j_okx_c.get("data"), list) and len(j_okx_c["data"]) >= 4:
-        c_arr = list(reversed(j_okx_c["data"]))
-        p_up = float(c_arr[-1][4]) >= float(c_arr[-4][4])
+
     if oi_dir == "FLAT":
         regime = "NEUTRAL"
     elif p_up and oi_dir == "UP":
@@ -347,11 +453,11 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25):
         regime = "NEW_SHORTS"
     else:
         regime = "LONG_LIQ"
-    return {"src": "+".join(srcs), "oiChg": oi_chg, "regime": regime}
 
-
-def round_price(p: float) -> float:
-    return round(p, 2) if p >= 100 else (round(p, 4) if p >= 1 else round(p, 6))
+    return {
+        "oiChg": oi_chg, "regime": regime, "src": "+".join(srcs),
+        "aggCvd": agg_cvd, "extVolR": ext_vol_r
+    }
 
 
 def main():
@@ -404,6 +510,9 @@ def main():
         qv = float(x.get("quoteVol") or 0)
         (tradfis_all if is_tradfi(s) else cryptos_all).append({"sym": s, "qv": qv})
 
+    ext_vol24 = fetch_ext_24h_volumes()
+    for p in cryptos_all:
+        p["extQv"] = ext_vol24.get(p["sym"], 0.0)
     cryptos_all.sort(key=lambda x: x["qv"], reverse=True)
     tradfis_all.sort(key=lambda x: x["qv"], reverse=True)
     cryptos = [p for p in cryptos_all if p["qv"] >= min_vol_c] if min_vol_c > 0 else cryptos_all
@@ -480,10 +589,13 @@ def main():
             pa = analyze_break("LONG", c1h, max_dist)
             cvd_l = analyze_cvd(c1h)
             if pa and not pa["mChop"] and pa["pBigBars"] and pa["volRatio"] >= 1.2 and cvd_l["dir"] == "UP" and min_stop <= pa["stopPct"] <= max_stop:
-                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
-                has_oi = bool(agg and agg["regime"] == "NEW_LONGS")
+                p_up_1h = c1h[-1]["c"] >= c1h[-4]["c"]
+                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=p_up_1h, bitunix_cvd=cvd_l["dir"])
+                ext_vr_ok = (agg is None) or (agg.get("extVolR") is None) or (agg["extVolR"] >= 0.85)
+                has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and agg["aggCvd"] != "DOWN" and ext_vr_ok)
+                ext_v_s = f" | ExtVol:{agg['extVolR']}x" if (agg and agg.get("extVolR") is not None) else ""
                 if has_oi or (not strict_oi_l) or show_b:
-                    tag = f"\U0001f525 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    tag = f"\U0001f525 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%{ext_v_s}), " if has_oi else "Без OI (на заметку), "
                     cl_sig = {
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
                         "status": pa["status"] if has_oi else (pa["status"] + " (Нет OI)"),
@@ -497,7 +609,7 @@ def main():
         if cl_sig is None and (not ctx["base1h"]):
             lp_l = analyze_lp("LONG", c1h)
             if lp_l and not lp_l["mChop"] and min_stop <= lp_l["stopPct"] <= max_stop:
-                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
+                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=(c1h[-1]["c"] >= c1h[-4]["c"]), bitunix_cvd=analyze_cvd(c1h)["dir"])
                 has_oi = bool(agg and agg["regime"] == "NEW_LONGS")
                 if has_oi or (not strict_oi_l) or show_b:
                     tag = f"\U0001f525 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
@@ -515,7 +627,7 @@ def main():
         if btc_ok_s and ctx["d1Dn"] and ctx["h1Dn"] and ctx["pos4"] >= 0.50 and ctx["base1h"] and len(c15) >= 45:
             pa15 = analyze_break("SHORT", c15, max_dist)
             if pa15 and not pa15["mChop"] and min_stop <= pa15["stopPct"] <= max_stop:
-                agg = fetch_agg_oi_cvd(sym, "15M", min_oi_chg)
+                agg = fetch_agg_oi_cvd(sym, "15M", min_oi_chg, fallback_p_up=(c15[-1]["c"] >= c15[-4]["c"]), bitunix_cvd=analyze_cvd(c15)["dir"])
                 has_oi = bool(agg and agg["regime"] == "LONG_LIQ")
                 if has_oi or (not strict_oi_s) or show_b:
                     tag = f"\U0001f525 AGG OI: LONG_LIQ ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
@@ -548,8 +660,9 @@ def main():
             lp1 = analyze_lp("SHORT", c1h)
             cvd1 = analyze_cvd(c1h)
             if lp1 and not lp1["mChop"] and lp1["volRatio"] >= 1.2 and (cvd1["dir"] == "UP" or (not req_cvd_slp)) and min_stop <= lp1["stopPct"] <= max_stop:
-                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
-                has_oi = bool(agg and agg["regime"] == "SHORT_SQUEEZE")
+                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=(c1h[-1]["c"] >= c1h[-4]["c"]), bitunix_cvd=cvd1["dir"])
+                ext_vr_ok = (agg is None) or (agg.get("extVolR") is None) or (agg["extVolR"] >= 0.85)
+                has_oi = bool(agg and agg["regime"] == "SHORT_SQUEEZE" and ext_vr_ok)
                 if has_oi or (not strict_oi_s) or show_b:
                     tag = f"\U0001f525 AGG OI: SHORT_SQUEEZE ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
                     cs_sig = {
@@ -577,6 +690,13 @@ def main():
                         "pluses": f"{tag}1D↓, ATR:{ctx['atrTxt']}, Стоп:{lp15['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
                     }
+        ext_qv = p.get("extQv", 0.0)
+        if ext_qv > 0:
+            v_str = f"Vol24(O+G):${ext_qv/1e6:.1f}M" if ext_qv >= 1e6 else f"Vol24(O+G):${ext_qv/1e3:.0f}K"
+            if cl_sig:
+                cl_sig["pluses"] += ", " + v_str
+            if cs_sig:
+                cs_sig["pluses"] += ", " + v_str
         return cl_sig, cs_sig
 
     with ThreadPoolExecutor(max_workers=16) as ex:

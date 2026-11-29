@@ -1,0 +1,32 @@
+name: Bitunix PRO v14.8 Auto-Scanner (24/7)
+
+on:
+  schedule:
+    # Запуск каждые 15 минут 24/7 (для приватного репо с лимитом 2000 мин/мес поменяй на '*/30 * * * *')
+    - cron: '*/15 * * * *'
+  workflow_dispatch: # Кнопка ручного запуска в любое время
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install requests
+        run: pip install requests
+
+      - name: Run Bitunix PRO v14.8 Scanner & Push to Google Sheet
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          MIN_VOL_CRYPTO: "1000000"
+          MIN_VOL_TRADFI: "0"
+        run: python scanner_v148.py
+

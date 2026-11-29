@@ -414,7 +414,7 @@ def main():
                 if (btc_ctx["base1h"] or brk["stopPct"] > 1.5) and min_stop <= brk["stopPct"] <= max_stop:
                     pl = ["1D↓", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{int(btc_ctx['atrPct'])}%", f"Стоп:{brk['stopPct']:.1f}%"]
                     if oi_reg == "NEW_SHORTS":
-                        pl.insert(0, f"🔥 BTC OI: NEW_SHORTS {oi_tag}")
+                        pl.insert(0, f"\U0001f525 BTC OI: NEW_SHORTS {oi_tag}")
                     live["BTC"].append({
                         "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ПРОБОЙ",
                         "status": brk["status"], "rank": brk["rank"], "oiBoost": oi_reg == "NEW_SHORTS",
@@ -459,7 +459,7 @@ def main():
                 agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
                 has_oi = bool(agg and agg["regime"] == "NEW_LONGS")
                 if has_oi or (not strict_oi_l) or show_b:
-                    tag = f"🔥 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    tag = f"\U0001f525 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
                     cl_sig = {
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
                         "status": pa["status"] if has_oi else (pa["status"] + " (Нет OI)"),
@@ -476,7 +476,7 @@ def main():
                 agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
                 has_oi = bool(agg and agg["regime"] == "NEW_LONGS")
                 if has_oi or (not strict_oi_l) or show_b:
-                    tag = f"🔥 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    tag = f"\U0001f525 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
                     cl_sig = {
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
                         "status": lp_l["status"] if has_oi else (lp_l["status"] + " (Нет OI)"),
@@ -494,7 +494,7 @@ def main():
                 agg = fetch_agg_oi_cvd(sym, "15M", min_oi_chg)
                 has_oi = bool(agg and agg["regime"] == "LONG_LIQ")
                 if has_oi or (not strict_oi_s) or show_b:
-                    tag = f"🔥 AGG OI: LONG_LIQ ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    tag = f"\U0001f525 AGG OI: LONG_LIQ ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
                     cs_sig = {
                         "sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ",
                         "status": pa15["status"] if has_oi else (pa15["status"] + " (Нет OI)"),
@@ -510,7 +510,7 @@ def main():
                 agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
                 has_oi = bool(agg and agg["regime"] in ("LONG_LIQ", "NEW_SHORTS"))
                 if has_oi or (not strict_oi_s) or show_b:
-                    tag = f"🔥 AGG OI: {agg['regime']} ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    tag = f"\U0001f525 AGG OI: {agg['regime']} ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
                     cs_sig = {
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
                         "status": pa1["status"] if has_oi else (pa1["status"] + " (Нет OI)"),
@@ -527,7 +527,7 @@ def main():
                 agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
                 has_oi = bool(agg and agg["regime"] == "SHORT_SQUEEZE")
                 if has_oi or (not strict_oi_s) or show_b:
-                    tag = f"🔥 AGG OI: SHORT_SQUEEZE ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    tag = f"\U0001f525 AGG OI: SHORT_SQUEEZE ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
                     cs_sig = {
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
                         "status": lp1["status"] if has_oi else (lp1["status"] + " (Нет OI)"),
@@ -543,7 +543,7 @@ def main():
                 agg = fetch_agg_oi_cvd(sym, "15M", min_oi_chg)
                 has_oi = bool(agg and agg["regime"] == "SHORT_SQUEEZE")
                 if has_oi or (not strict_oi_s) or show_b:
-                    tag = f"🔥 AGG OI: SHORT_SQUEEZE ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    tag = f"\U0001f525 AGG OI: SHORT_SQUEEZE ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
                     cs_sig = {
                         "sym": sym, "qv": round(qv), "tf": "15M", "mode": "ЛП / ОТБОЙ",
                         "status": lp15["status"] if has_oi else (lp15["status"] + " (Нет OI)"),
@@ -621,7 +621,9 @@ def main():
             "checkedC": len(cryptos), "totalC": len(cryptos_all),
             "checkedT": checked_t, "totalT": len(tradfis_all),
             "sessName": sess_name + (" (Выходной — TradFi пауза)" if (veto_tf_wknd and is_weekend) else ""),
-            "btcBrief": btc_brief, "sec": round(time.time() - t0, 1)
+            "btcBrief": btc_brief, "sec": round(time.time() - t0, 1),
+            "cryptoSyms": sorted([p["sym"] for p in cryptos_all]),
+            "tradfiSyms": sorted([p["sym"] for p in tradfis_all])
         },
         "BTC": live["BTC"], "CL": live["CL"], "CS": live["CS"], "TL": live["TL"], "TS": live["TS"]
     }

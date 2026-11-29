@@ -38,6 +38,7 @@ DEFAULT_CFG = {
     "requireCvdShortLp": True,
     "enableShort1hBrk": False,
     "showGradeB": False,
+    "requireNoBaseShortLp": True,
 }
 
 TRADFI_SET = {
@@ -350,6 +351,7 @@ def main():
     req_cvd_slp = bool(cfg.get("requireCvdShortLp", True))
     en_s1h_brk = bool(cfg.get("enableShort1hBrk", False))
     show_b = bool(cfg.get("showGradeB", False))
+    req_nobase_slp = bool(cfg.get("requireNoBaseShortLp", True))
 
     now_utc = datetime.now(timezone.utc)
     h_utc = now_utc.hour
@@ -499,7 +501,7 @@ def main():
                         "pluses": f"{tag}1D↓, 1H база, ATR:{int(ctx['atrPct'])}%, Стоп:{pa1['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI"
                     }
-        if cs_sig is None and ctx["d1Dn"] and ctx["pos4"] >= 0.75:
+        if cs_sig is None and ctx["d1Dn"] and ctx["pos4"] >= 0.75 and ((not req_nobase_slp) or (not ctx["base1h"])):
             lp1 = analyze_lp("SHORT", c1h)
             cvd1 = analyze_cvd(c1h)
             if lp1 and not lp1["mChop"] and lp1["volRatio"] >= 0.8 and (cvd1["dir"] == "UP" or (not req_cvd_slp)) and min_stop <= lp1["stopPct"] <= max_stop:

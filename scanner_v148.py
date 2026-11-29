@@ -608,7 +608,7 @@ def main():
                                 "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "distPct": lp["distPct"],
                                 "pluses": f"Безоткат, ATR:{ctx['atrTxt']}, Стоп:{lp['stopPct']:.1f}%", "minuses": "Чисто"}
             pa1 = analyze_break("SHORT", c1h)
-            if pa1 and not pa1["mChop"] and ctx["pos4"] <= 0.25 and ctx["atrPct"] < 140 and pa1["volRatio"] >= 1.2 and min_stop <= pa1["stopPct"] <= max_stop:
+            if pa1 and not pa1["mChop"] and ctx["pos4"] <= 0.25 and ctx["atrPct"] < 70 and pa1["volRatio"] >= 1.2 and min_stop <= pa1["stopPct"] <= max_stop:
                 ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ", "status": pa1["status"], "rank": pa1["rank"], "oiBoost": False,
                         "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]), "distPct": pa1["distPct"],
                         "pluses": f"Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Объём↑, Стоп:{pa1['stopPct']:.1f}%", "minuses": "Чисто"}
@@ -618,12 +618,12 @@ def main():
                     ts_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ", "status": pa15["status"], "rank": pa15["rank"], "oiBoost": False,
                             "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]), "distPct": pa15["distPct"],
                             "pluses": f"SPY↓, 1H база, Стоп:{pa15['stopPct']:.1f}%", "minuses": "Чисто"}
-            elif 0.236 <= ctx["pos4"] <= 0.786 and not ctx["base1h"] and 70 <= ctx["atrPct"] <= 100:
+            elif 0.236 <= ctx["pos4"] <= 0.786 and not ctx["base1h"] and 40 <= ctx["atrPct"] <= 100:
                 lp1 = analyze_lp("SHORT", c1h)
                 if lp1 and not lp1["mChop"] and not lp1["mSharp"] and lp1["volRatio"] >= 0.8 and min_stop <= lp1["stopPct"] <= max_stop:
                     ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ", "status": lp1["status"], "rank": lp1["rank"], "oiBoost": False,
                             "price": round_price(lp1["price"]), "lvl": round_price(lp1["lvl"]), "distPct": lp1["distPct"],
-                            "pluses": f"ATR>=70%, Нет 1H базы, Стоп:{lp1['stopPct']:.1f}%", "minuses": "Чисто"}
+                            "pluses": f"ATR:{ctx['atrTxt']}, Нет 1H базы, Стоп:{lp1['stopPct']:.1f}%", "minuses": "Чисто"}
             return tl_s, ts_s
 
         with ThreadPoolExecutor(max_workers=8) as ex:

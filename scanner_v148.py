@@ -22,9 +22,9 @@ SESSION.headers.update({"User-Agent": "BitunixPRO-v16.0-Scanner/1.0"})
 DEFAULT_CFG = {
     "minVolCrypto": 0.0,
     "minVolTradfi": 0.0,
-    "minStopPct": 0.8,
-    "maxStopPct": 4.5,
-    "minAtrPct": 40.0,
+    "minStopPct": 1.2,
+    "maxStopPct": 3.5,
+    "minAtrPct": 50.0,
     "maxAtrPct": 100.0,
     "strictOiLong": True,
     "strictOiShort": True,
@@ -476,9 +476,10 @@ def main():
 
         cl_sig, cs_sig = None, None
         btc_ok_l = (btc1h == "UP") or (not strict_btc)
-        if btc_ok_l and 0.382 <= ctx["pos4"] <= 0.618:
+        if btc_ok_l and (not ctx["base1h"]) and 0.382 <= ctx["pos4"] <= 0.618:
             pa = analyze_break("LONG", c1h, max_dist)
-            if pa and not pa["mChop"] and pa["pBigBars"] and min_stop <= pa["stopPct"] <= max_stop:
+            cvd_l = analyze_cvd(c1h)
+            if pa and not pa["mChop"] and pa["pBigBars"] and pa["volRatio"] >= 1.2 and cvd_l["dir"] == "UP" and min_stop <= pa["stopPct"] <= max_stop:
                 agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
                 has_oi = bool(agg and agg["regime"] == "NEW_LONGS")
                 if has_oi or (not strict_oi_l) or show_b:
@@ -489,7 +490,7 @@ def main():
                         "rank": pa["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
                         "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]),
                         "distPct": pa["distPct"],
-                        "pluses": f"{tag}Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{pa['stopPct']:.1f}%",
+                        "pluses": f"{tag}CVD↑, Об≥1.2x, БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{pa['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
                     }
         # 1B. КРИПТО LONG 1H ЛП / ОТБОЙ (v16.0: БЕЗ 1H базы + ATR 40-100% + OI: NEW_LONGS -> WR 61.5%, SL 30.8%, DecPF 3.33!)
@@ -543,10 +544,10 @@ def main():
                         "pluses": f"{tag}1D↓, 1H база, ATR:{ctx['atrTxt']}, Стоп:{pa1['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI"
                     }
-        if cs_sig is None and ctx["d1Dn"] and ctx["pos4"] >= 0.75 and ((not req_nobase_slp) or (not ctx["base1h"])):
+        if cs_sig is None and ctx["d1Dn"] and ctx["pos4"] >= 0.75 and 50.0 <= ctx["atrPct"] <= 70.0 and ((not req_nobase_slp) or (not ctx["base1h"])):
             lp1 = analyze_lp("SHORT", c1h)
             cvd1 = analyze_cvd(c1h)
-            if lp1 and not lp1["mChop"] and lp1["volRatio"] >= 0.8 and (cvd1["dir"] == "UP" or (not req_cvd_slp)) and min_stop <= lp1["stopPct"] <= max_stop:
+            if lp1 and not lp1["mChop"] and lp1["volRatio"] >= 1.2 and (cvd1["dir"] == "UP" or (not req_cvd_slp)) and min_stop <= lp1["stopPct"] <= max_stop:
                 agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
                 has_oi = bool(agg and agg["regime"] == "SHORT_SQUEEZE")
                 if has_oi or (not strict_oi_s) or show_b:

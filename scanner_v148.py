@@ -216,7 +216,7 @@ def trend_from_klines(candles) -> str:
 
 
 def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False):
-    dc = [x["c"] for x in c1d]
+    dc = [x["c"] for x in c1d[:-1]] if len(c1d) >= 22 else [x["c"] for x in c1d]
     df, ds = calc_ema(dc, 7)[-1], calc_ema(dc, 21)[-1]
     a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
     day_bar = c1d[-1]
@@ -354,7 +354,7 @@ def _parse_okx_candles(j):
     return out
 
 
-def _parse_gate_candles(arr):
+def _parse_gate_candles(arr, iv_sec: int = 3600):
     if not isinstance(arr, list):
         return []
     out = []
@@ -362,7 +362,7 @@ def _parse_gate_candles(arr):
     for d in arr:
         try:
             t = int(d.get("t", 0))
-            if t > now_sec - 60:
+            if t + iv_sec > now_sec:  # Строго только 100% закрытые свечи Gate.io!
                 continue
             out.append({"o": float(d["o"]), "h": float(d["h"]), "l": float(d["l"]), "c": float(d["c"]), "v": float(d.get("sum") or d.get("v") or 0)})
         except Exception:
@@ -410,7 +410,8 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
         return None
 
     k_okx = _parse_okx_candles(j_okx_c)
-    k_gate = _parse_gate_candles(j_gate_c)
+    gate_iv_sec = 900 if tf_label == "15M" else (14400 if tf_label == "4H" else 3600)
+    k_gate = _parse_gate_candles(j_gate_c, gate_iv_sec)
 
     # Направление цены по OKX + Gate + Bitunix (устраняет баг залипания p_up=True для монет только на Gate!)
     p_votes = []
@@ -702,7 +703,10 @@ def main():
 
     with ThreadPoolExecutor(max_workers=16) as ex:
         for fut in as_completed([ex.submit(scan_crypto_one, p) for p in cryptos]):
-            cl_s, cs_s = fut.result()
+            try:
+                cl_s, cs_s = fut.result()
+            except Exception:
+                continue
             if cl_s:
                 live["CL"].append(cl_s)
             if cs_s:
@@ -751,7 +755,10 @@ def main():
         with ThreadPoolExecutor(max_workers=8) as ex:
             for fut in as_completed([ex.submit(scan_tradfi_one, p) for p in tradfis]):
                 checked_t += 1
-                tl_s, ts_s = fut.result()
+                try:
+                    tl_s, ts_s = fut.result()
+                except Exception:
+                    continue
                 if tl_s:
                     live["TL"].append(tl_s)
                 if ts_s:

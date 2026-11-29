@@ -136,27 +136,47 @@ def calc_atr(candles, period: int = 14):
     return out
 
 
-def calc_clean_daily_atr5(c1d, lo_m: float = 0.5, hi_m: float = 2.0) -> float:
-    """Модифицированный 5-дневный ATR без паранормальных (>2x / <0.5x) баров."""
+def fmt_atr_num(val: float) -> str:
+    if val >= 100:
+        return f"{val:,.0f}"
+    if val >= 10:
+        return f"{val:.2f}"
+    if val >= 0.1:
+        return f"{val:.3f}"
+    return f"{val:.5f}"
+
+
+def calc_clean_daily_atr5(c1d, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False) -> float:
+    """Модифицированный 5-дневный ATR (True Range по UTC-дням TV) без паранормальных баров и выходных TradFi."""
     if not c1d or len(c1d) < 7:
         return 0.0
     closed_cnt = len(c1d) - 1
-    ranges = [c1d[i]["h"] - c1d[i]["l"] for i in range(max(0, closed_cnt - 20), closed_cnt) if c1d[i]["h"] > c1d[i]["l"]]
-    if not ranges:
+    valid_trs = []
+    for i in range(1, closed_cnt):
+        bar = c1d[i]
+        if is_tradfi and bar.get("t", 0) > 0:
+            wd = datetime.fromtimestamp(bar["t"] / 1000.0, tz=timezone.utc).weekday()
+            if wd >= 5:  # Сб/Вс исключаем из расчёта базового 5D ATR для акций/ETF
+                continue
+        pc = c1d[i - 1]["c"]
+        tr = max(bar["h"] - bar["l"], abs(bar["h"] - pc), abs(bar["l"] - pc))
+        if tr > 0:
+            valid_trs.append(tr)
+    if not valid_trs:
         return 0.0
-    sr = sorted(ranges)
+    ref = valid_trs[-20:]
+    sr = sorted(ref)
     mid = len(sr) // 2
     med = sr[mid] if len(sr) % 2 == 1 else (sr[mid - 1] + sr[mid]) / 2.0
     if med <= 0:
         return 0.0
     lo, hi = med * lo_m, med * hi_m
     clean = []
-    for i in range(closed_cnt - 1, -1, -1):
+    for tr in reversed(valid_trs):
         if len(clean) >= 5:
             break
-        r = c1d[i]["h"] - c1d[i]["l"]
-        if lo <= r <= hi:
-            clean.append(r)
+        if lo <= tr <= hi:
+            clean.append(tr)
     while len(clean) < 5:
         clean.append(med)
     return sum(clean) / 5.0
@@ -195,12 +215,15 @@ def trend_from_klines(candles) -> str:
     return "UP" if e9 > e21 * 1.001 else ("DOWN" if e9 < e21 * 0.999 else "FLAT")
 
 
-def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.0):
+def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False):
     dc = [x["c"] for x in c1d]
     df, ds = calc_ema(dc, 7)[-1], calc_ema(dc, 21)[-1]
-    a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m)
+    a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
     day_bar = c1d[-1]
-    atr_pct = ((day_bar["h"] - day_bar["l"]) / a1d) * 100.0 if a1d > 0 else 999.0
+    prev_c = c1d[-2]["c"] if len(c1d) >= 2 else day_bar["o"]
+    today_tr = max(day_bar["h"] - day_bar["l"], abs(day_bar["h"] - prev_c), abs(day_bar["l"] - prev_c))
+    atr_pct = (today_tr / a1d) * 100.0 if a1d > 0 else 999.0
+    atr_txt = f"{int(round(atr_pct))}% ({fmt_atr_num(today_tr)}/{fmt_atr_num(a1d)})" if a1d > 0 else f"{int(round(atr_pct))}%"
     hc = [x["c"] for x in c1h]
     hf, hs = calc_ema(hc, 9)[-1], calc_ema(hc, 21)[-1]
     a1h = calc_atr(c1h, 14)[-1]
@@ -209,7 +232,7 @@ def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.
     pos4 = (price - lo4) / (hi4 - lo4) if hi4 > lo4 else 0.5
     b_slice = c1h[-7:-1]
     base1h = (max(x["h"] for x in b_slice) - min(x["l"] for x in b_slice)) <= (a1h * 1.65) if a1h > 0 else False
-    return {"atrPct": atr_pct, "d1Up": df > ds, "d1Dn": df < ds, "h1Up": hf > hs, "h1Dn": hf < hs, "pos4": pos4, "base1h": base1h}
+    return {"atrPct": atr_pct, "atr5d": a1d, "todayTr": today_tr, "atrTxt": atr_txt, "d1Up": df > ds, "d1Dn": df < ds, "h1Up": hf > hs, "h1Dn": hf < hs, "pos4": pos4, "base1h": base1h}
 
 
 def analyze_break(direction: str, candles, max_dist_pct: float = 0.8):
@@ -396,7 +419,7 @@ def main():
     btc1h, btc4h = trend_from_klines(btc_1h), trend_from_klines(btc_4h)
     spy1h, spy4h = trend_from_klines(spy_1h), trend_from_klines(spy_4h)
     btc_agg = fetch_agg_oi_cvd("BTCUSDT", "1H")
-    btc_ctx = get_context(btc_1h[-1]["c"], btc_1d, btc_4h, btc_1h, atr_lo, atr_hi) if (btc_1d and btc_4h and btc_1h) else {"atrPct": 0}
+    btc_ctx = get_context(btc_1h[-1]["c"], btc_1d, btc_4h, btc_1h, atr_lo, atr_hi) if (btc_1d and btc_4h and btc_1h) else {"atrPct": 0, "atrTxt": "0%"}
     btc_qv = next((x["qv"] for x in cryptos_all if x["sym"] == "BTCUSDT"), 0.0)
 
     live = {"BTC": [], "CL": [], "CS": [], "TL": [], "TS": []}
@@ -412,7 +435,7 @@ def main():
             brk = analyze_break("SHORT", c_e, max_dist)
             if brk and not brk["mChop"] and btc_ctx["d1Dn"] and oi_reg != "LONG_LIQ":
                 if (btc_ctx["base1h"] or brk["stopPct"] > 1.5) and min_stop <= brk["stopPct"] <= max_stop:
-                    pl = ["1D↓", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{int(btc_ctx['atrPct'])}%", f"Стоп:{brk['stopPct']:.1f}%"]
+                    pl = ["1D↓", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk['stopPct']:.1f}%"]
                     if oi_reg == "NEW_SHORTS":
                         pl.insert(0, f"\U0001f525 BTC OI: NEW_SHORTS {oi_tag}")
                     live["BTC"].append({
@@ -423,7 +446,7 @@ def main():
                     })
             lp = analyze_lp("SHORT", c_e)
             if lp and not lp["mChop"] and btc_ctx["pos4"] >= 0.382 and cvd["dir"] == "UP" and min_stop <= lp["stopPct"] <= 1.8:
-                pl = ["CVD↑", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{int(btc_ctx['atrPct'])}%", f"Стоп:{lp['stopPct']:.1f}%"]
+                pl = ["CVD↑", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{lp['stopPct']:.1f}%"]
                 live["BTC"].append({
                     "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ЛП / ОТБОЙ",
                     "status": lp["status"], "rank": lp["rank"], "oiBoost": False,
@@ -466,7 +489,7 @@ def main():
                         "rank": pa["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
                         "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]),
                         "distPct": pa["distPct"],
-                        "pluses": f"{tag}Fib4H:{int(ctx['pos4']*100)}%, ATR:{int(ctx['atrPct'])}%, Стоп:{pa['stopPct']:.1f}%",
+                        "pluses": f"{tag}Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{pa['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
                     }
         # 1B. КРИПТО LONG 1H ЛП / ОТБОЙ (v16.0: БЕЗ 1H базы + ATR 40-100% + OI: NEW_LONGS -> WR 61.5%, SL 30.8%, DecPF 3.33!)
@@ -483,7 +506,7 @@ def main():
                         "rank": lp_l["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
                         "price": round_price(lp_l["price"]), "lvl": round_price(lp_l["lvl"]),
                         "distPct": lp_l["distPct"],
-                        "pluses": f"{tag}БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{int(ctx['atrPct'])}%, Стоп:{lp_l['stopPct']:.1f}%",
+                        "pluses": f"{tag}БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{lp_l['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
                     }
 
@@ -501,7 +524,7 @@ def main():
                         "rank": pa15["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
                         "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]),
                         "distPct": pa15["distPct"],
-                        "pluses": f"{tag}1D↓, 1H база, ATR:{int(ctx['atrPct'])}%, Стоп:{pa15['stopPct']:.1f}%",
+                        "pluses": f"{tag}1D↓, 1H база, ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI LONG_LIQ"
                     }
         if cs_sig is None and en_s1h_brk and btc_ok_s and ctx["d1Dn"] and 0.382 <= ctx["pos4"] <= 0.618 and ctx["base1h"]:
@@ -517,7 +540,7 @@ def main():
                         "rank": pa1["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
                         "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]),
                         "distPct": pa1["distPct"],
-                        "pluses": f"{tag}1D↓, 1H база, ATR:{int(ctx['atrPct'])}%, Стоп:{pa1['stopPct']:.1f}%",
+                        "pluses": f"{tag}1D↓, 1H база, ATR:{ctx['atrTxt']}, Стоп:{pa1['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI"
                     }
         if cs_sig is None and ctx["d1Dn"] and ctx["pos4"] >= 0.75 and ((not req_nobase_slp) or (not ctx["base1h"])):
@@ -534,7 +557,7 @@ def main():
                         "rank": lp1["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
                         "price": round_price(lp1["price"]), "lvl": round_price(lp1["lvl"]),
                         "distPct": lp1["distPct"],
-                        "pluses": f"{tag}1D↓, CVD↑, Fib4H:{int(ctx['pos4']*100)}%, ATR:{int(ctx['atrPct'])}%, Стоп:{lp1['stopPct']:.1f}%",
+                        "pluses": f"{tag}1D↓, CVD↑, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{lp1['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
                     }
         if cs_sig is None and btc_ok_s and ctx["d1Dn"] and len(c15) >= 45:
@@ -550,7 +573,7 @@ def main():
                         "rank": lp15["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
                         "price": round_price(lp15["price"]), "lvl": round_price(lp15["lvl"]),
                         "distPct": lp15["distPct"],
-                        "pluses": f"{tag}1D↓, ATR:{int(ctx['atrPct'])}%, Стоп:{lp15['stopPct']:.1f}%",
+                        "pluses": f"{tag}1D↓, ATR:{ctx['atrTxt']}, Стоп:{lp15['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
                     }
         return cl_sig, cs_sig
@@ -570,25 +593,25 @@ def main():
             c1d, c4h, c1h, c15 = fetch_klines(sym, "1d", 35), fetch_klines(sym, "4h", 35), fetch_klines(sym, "1h", 60), fetch_klines(sym, "15m", 55)
             if len(c1d) < 25 or len(c4h) < 22 or len(c1h) < 45:
                 return None, None
-            ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h)
+            ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h, atr_lo, atr_hi, is_tradfi=True)
             tl_s, ts_s = None, None
             if len(c15) >= 45 and ctx["atrPct"] < 70:
                 pa = analyze_break("LONG", c15)
                 if pa and not pa["mChop"] and pa["pPodzh"] and pa["volRatio"] >= 1.2 and pa["paBrk"] and min_stop <= pa["stopPct"] <= max_stop:
                     tl_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ", "status": pa["status"], "rank": pa["rank"], "oiBoost": False,
                             "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]), "distPct": pa["distPct"],
-                            "pluses": f"Поджатие, ATR:{int(ctx['atrPct'])}%, Объём↑, Стоп:{pa['stopPct']:.1f}%", "minuses": "Чисто"}
+                            "pluses": f"Поджатие, ATR:{ctx['atrTxt']}, Объём↑, Стоп:{pa['stopPct']:.1f}%", "minuses": "Чисто"}
                 else:
                     lp = analyze_lp("LONG", c15)
                     if lp and not lp["mChop"] and ctx["atrPct"] < 50 and (not ctx["base1h"]) and ctx["pos4"] <= 0.80 and lp["pBez"] and min_stop <= lp["stopPct"] <= max_stop:
                         tl_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ЛП / ОТБОЙ", "status": lp["status"], "rank": lp["rank"], "oiBoost": False,
                                 "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "distPct": lp["distPct"],
-                                "pluses": f"Безоткат, ATR:{int(ctx['atrPct'])}%, Стоп:{lp['stopPct']:.1f}%", "minuses": "Чисто"}
+                                "pluses": f"Безоткат, ATR:{ctx['atrTxt']}, Стоп:{lp['stopPct']:.1f}%", "minuses": "Чисто"}
             pa1 = analyze_break("SHORT", c1h)
             if pa1 and not pa1["mChop"] and ctx["pos4"] <= 0.25 and ctx["atrPct"] < 140 and pa1["volRatio"] >= 1.2 and min_stop <= pa1["stopPct"] <= max_stop:
                 ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ", "status": pa1["status"], "rank": pa1["rank"], "oiBoost": False,
                         "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]), "distPct": pa1["distPct"],
-                        "pluses": f"Fib4H:{int(ctx['pos4']*100)}%, ATR:{int(ctx['atrPct'])}%, Объём↑, Стоп:{pa1['stopPct']:.1f}%", "minuses": "Чисто"}
+                        "pluses": f"Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Объём↑, Стоп:{pa1['stopPct']:.1f}%", "minuses": "Чисто"}
             elif len(c15) >= 45 and spy1h == "DOWN" and spy4h == "DOWN" and ctx["base1h"] and ctx["pos4"] <= 0.50:
                 pa15 = analyze_break("SHORT", c15, max_dist)
                 if pa15 and not pa15["mChop"] and min_stop <= pa15["stopPct"] <= max_stop:
@@ -613,7 +636,7 @@ def main():
                     live["TS"].append(ts_s)
 
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
-    btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {int(btc_ctx['atrPct'])}%{btc_oi_s} | Сессия: {sess_name}"
+    btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     payload = {
         "secret": WEBHOOK_SECRET,
         "meta": {

@@ -533,6 +533,7 @@ def main():
 
     live = {"BTC": [], "CL": [], "CS": [], "TL": [], "TS": []}
 
+    btc_min_stop = min(min_stop, 0.8)
     if (not is_toxic) and btc_1d and btc_4h and btc_1h and min_atr <= btc_ctx["atrPct"] <= max_atr:
         oi_reg = btc_agg["regime"] if btc_agg else "NONE"
         oi_tag = f"({btc_agg['src']} {btc_agg['oiChg']:+.2f}%)" if btc_agg else ""
@@ -543,7 +544,7 @@ def main():
             cvd = analyze_cvd(c_e)
             brk = analyze_break("SHORT", c_e, max_dist)
             if brk and not brk["mChop"] and btc_ctx["d1Dn"] and oi_reg != "LONG_LIQ":
-                if (btc_ctx["base1h"] or brk["stopPct"] > 1.5) and min_stop <= brk["stopPct"] <= max_stop:
+                if (btc_ctx["base1h"] or brk["stopPct"] > 1.5) and btc_min_stop <= brk["stopPct"] <= max_stop:
                     pl = ["1D↓", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk['stopPct']:.1f}%"]
                     if oi_reg == "NEW_SHORTS":
                         pl.insert(0, f"\U0001f525 BTC OI: NEW_SHORTS {oi_tag}")
@@ -554,7 +555,7 @@ def main():
                         "distPct": brk["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                     })
             lp = analyze_lp("SHORT", c_e)
-            if lp and not lp["mChop"] and btc_ctx["pos4"] >= 0.382 and cvd["dir"] == "UP" and min_stop <= lp["stopPct"] <= 1.8:
+            if lp and not lp["mChop"] and btc_ctx["pos4"] >= 0.382 and cvd["dir"] == "UP" and btc_min_stop <= lp["stopPct"] <= 1.8:
                 pl = ["CVD↑", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{lp['stopPct']:.1f}%"]
                 live["BTC"].append({
                     "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ЛП / ОТБОЙ",
@@ -755,6 +756,13 @@ def main():
                     live["TL"].append(tl_s)
                 if ts_s:
                     live["TS"].append(ts_s)
+
+    # Маркируем [ТОП-1] / [ТОП-2] по суммарной ликвидности 3 бирж (защита cap=1..2 от кластерного риска)
+    for k_side in ("CL", "CS"):
+        elite = [s for s in live[k_side] if s.get("oiBoost")]
+        elite.sort(key=lambda s: (s.get("qv", 0) + ext_vol24.get(s.get("sym", ""), 0.0)), reverse=True)
+        for idx, s in enumerate(elite[:2], start=1):
+            s["pluses"] = f"\U0001f3c6 [ТОП-{idx}] " + s["pluses"]
 
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"

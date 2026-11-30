@@ -1399,6 +1399,8 @@ def main():
         print("CRYPTO WORKER ERRORS (sample):", c_errs)
 
     checked_t, checked_s = 0, 0
+    is_us_cash_now = (14 <= h_utc < 21)
+    is_asia_cash_now = (0 <= h_utc < 8)
     is_asia_tf = (0 <= h_utc < 7)
     is_ny_eve_tf = (17 <= h_utc < 21)
 
@@ -1484,9 +1486,9 @@ def main():
             is_as = is_asia_stock(sym)
             # ЖЁСТКОЕ ПРАВИЛО СЕССИЙ: вне регулярной биржевой сессии акцию не торгуем (исключаем оранжевый баннер Bitunix!)
             if is_as and (not is_asia_cash_now):
-                return "ok", None, None
+                return "off_session", None, None
             if (not is_as) and (not is_us_cash_now):
-                return "ok", None, None
+                return "off_session", None, None
 
             c1d = fetch_klines(sym, "1d", 35)
             c1h_full = fetch_klines(sym, "1h", 160)
@@ -1665,7 +1667,8 @@ def main():
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
-    diag_s = f"v20.6 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
+    st_sess_note = " (пауза сессии)" if (not is_us_cash_now and not is_asia_cash_now) else (" (Азия)" if is_asia_cash_now else " (США)")
+    diag_s = f"v20.7 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)}{st_sess_note} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

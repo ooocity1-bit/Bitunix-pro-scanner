@@ -1,1741 +1,1244 @@
-#!/usr/bin/env python3
-"""
-Bitunix PRO v20.0 (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
-1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
-2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
-3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
-"""
-import os
-import sys
-import time
-import random
-import threading
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import requests
-from requests.adapters import HTTPAdapter
+/**
+ * ВОРОНКА КОНТЕКСТА PRO v16.0 — ФИБОНАЧЧИ + ИМПУЛЬСЫ + 100 ЦИКЛОВ WALK-FORWARD (45 353 сделки Bitunix)
+ *
+ * Главные улучшения v16.0 (проверено на 3-ступенчатом слепом тесте Train 50% / Val 25% / Blind 25%):
+ * 1. Встроены зоны коррекции Фибоначчи по 4H (Fib 0.236–0.786 / 0.382–0.618 / <=0.50 / >=0.50).
+ * 2. Учтена анатомия зарождения сильных импульсов >=5R (BTC 1H/4H, ATR<50%, база 1H для SHORT, без климакса).
+ * 3. Разблокирована 4-я воронка TradFi SHORT (ПРОБОЙ 1H PF 8.78 + ПРОБОЙ 15M PF 3.03 + ЛП 1H PF 3.52).
+ * 4. Исключены все нерабочие схемы, не прошедшие слепой 25% тест (1M, Крипто LONG 4H Пробой, 15M/5M ЛП).
+ * 5. Расширен список TradFi (добавлены QCOM, ASML, SNOW, CIEN, UVXY, OPENAI, TTWO, *STOCKUSDT и др.).
+ * 6. Сохранены: ячейка мин. объёма B3, встроенный фильтр, прямые ссылки Bitunix, защита от незакрытых свечей.
+ */
 
-BASE = "https://fapi.bitunix.com"
-WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
-WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "bitunix_v148").strip()
+const TAB7_BTC = '0. BTC PRO (Спец-воронка)';
+const TAB7_CL = '1. Крипто LONG';
+const TAB7_CS = '2. Крипто SHORT';
+const TAB7_TL = '3. TradFi LONG';
+const TAB7_TS = '4. TradFi SHORT';
+const TAB7_SL = '5. Акции LONG';
+const TAB7_SS = '6. Акции SHORT';
 
-_TLS = threading.local()
+const OBSOLETE_TABS_V7 = [
+  'Лист1', 'Sheet1', 'Тест воронки (сделки)', 'Перспектива (Живой сканер)',
+  'Перспектива — Крипто', 'Перспектива — TradFi', 'Тест воронки (Bitunix)',
+  '_Данные_бэктеста_v4', '_Данные_бэктеста_v5'
+];
 
+const TRADFI_SET_V7 = {
+  CLUSDT:1, DKNGUSDT:1, SKHYUSDT:1, EWZSUSDT:1, NGUSDT:1, BRENTUSDT:1, WTIUSDT:1, XAGUSDT:1, XAUUSDT:1, XAUTUSDT:1, SPXUSDT:1, NDXUSDT:1, US30USDT:1, US100USDT:1, US500USDT:1,
+  NVDAUSDT: 1, TSLAUSDT: 1, GOOGLUSDT: 1, AMDUSDT: 1, INTCUSDT: 1, MSTRUSDT: 1, COINUSDT: 1,
+  SPYUSDT: 1, QQQUSDT: 1, TQQQUSDT: 1, SQQQUSDT: 1, SOXLUSDT: 1, SOXSUSDT: 1,
+  XAUUSDT: 1, XAUTUSDT: 1, XAGUSDT: 1, XPTUSDT: 1, XPDUSDT: 1, COPPERUSDT: 1,
+  CLUSDT: 1, BZUSDT: 1, NGUSDT: 1, NATGASUSDT: 1, PAXGUSDT: 1,
+  SAMSUNGUSDT: 1, SKHYNIXUSDT: 1, SKHYUSDT: 1, MUUSDT: 1, MUUUSDT: 1, SNDKUSDT: 1,
+  KORUUSDT: 1, SPCXUSDT: 1, ANTHROPICUSDT: 1, DELLUSDT: 1, CBRSUSDT: 1,
+  AAPLUSDT: 1, AMZNUSDT: 1, METAUSDT: 1, MSFTUSDT: 1, NFLXUSDT: 1, PLTRUSDT: 1,
+  CRCLUSDT: 1, NBISUSDT: 1, EWYUSDT: 1, BEUSDT: 1, IBITUSDT: 1, ORCLUSDT: 1,
+  AVGOUSDT: 1, SMCIUSDT: 1, ARMUSDT: 1, CRWVUSDT: 1, BABAUSDT: 1, COSTUSDT: 1,
+  WMTUSDT: 1, JPMUSDT: 1, VUSDT: 1, MAUSDT: 1, UNHUSDT: 1, LLYUSDT: 1,
+  XOMUSDT: 1, CVXUSDT: 1, BAUSDT: 1, DISUSDT: 1, UBERUSDT: 1, HOODUSDT: 1,
+  RBLXUSDT: 1, GMEUSDT: 1, AMCUSDT: 1, SLVUSDT: 1, GLDUSDT: 1, USOUSDT: 1,
+  TLTUSDT: 1, IWMUSDT: 1, DIAUSDT: 1, VIXUSDT: 1,
+  IRENUSDT: 1, AMATUSDT: 1, IONQUSDT: 1, CRWDUSDT: 1, PANWUSDT: 1, SHOPUSDT: 1,
+  PYPLUSDT: 1, MARAUSDT: 1, RIOTUSDT: 1, SONYUSDT: 1, TSMUSDT: 1, KLACUSDT: 1,
+  LITEUSDT: 1, AXTIUSDT: 1, DRAMUSDT: 1, QCOMUSDT: 1, PENGSTOCKUSDT: 1,
+  OPENAIUSDT: 1, CIENUSDT: 1, UVXYUSDT: 1, ASMLUSDT: 1, SNOWUSDT: 1, TTWOUSDT: 1,
+  CXMTUSDT: 1, SKDDUSDT: 1, SPXUSDT: 1, NDXUSDT: 1, NAS100USDT: 1, US30USDT: 1,
+  US500USDT: 1, DXYUSDT: 1, EURUSDT: 1, GBPUSDT: 1, JPYUSDT: 1,
+  FLEXUSDT: 1, NOWUSDT: 1, NVDLUSDT: 1, ZMUSDT: 1, VRTUSDT: 1, PAYPUSDT: 1, MSTUUSDT: 1, RIVNUSDT: 1, MINIMAXUSDT: 1
+};
 
-def get_session() -> requests.Session:
-    s = getattr(_TLS, "session", None)
-    if s is None:
-        s = requests.Session()
-        ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
-        s.mount("https://", ad)
-        s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v21.1-Scanner/1.0"})
-        _TLS.session = s
-    return s
+const SPECS_V7 = {
+  BTC: {
+    tab: TAB7_BTC,
+    title: 'ВОРОНКА №0: BTCUSDT PRO — v21.2 (Чистый 4H · Стоп 0.8–4.5% · БУ +1.2R · OOS PF ∞)',
+    stats: 'Честный бэктест v21.2 (Zero Lookahead, SL-First): N=6 · WR 83.3% · SL 16.7% · PF 8.04 (+8.3R) · DD 0.0R · IS 3.18 / OOS ∞',
+    rules: [
+      ['1. BTC 4H ПРОБОЙ / ЛП SHORT', 'Чистое 4H ядро: 1D ↓ + Fib 4H + ВЕТО LONG_LIQ (топ = NEW_SHORTS OI↑) + БУ +1.2R | 1H отключён (дал PF 0.39)'],
+      ['2. BTC 4H ЛП / ОТБОЙ LONG', 'Резервный лонг при развороте 1D ↑: CVD ↑ + ВЕТО NEW_SHORTS/LONG_LIQ + НЕ NY Вечер'],
+      ['3. 15M режим', 'Отключён по умолчанию (включается вручную в ⚙️ НАСТРОЙКИ → B20)'],
+      ['4. Фильтры риска', 'Стоп 0.8–4.5% · Чистый 5D ATR ≤ 100% · БУ +1.2R · 24/7']
+    ]
+  },
+  CL: {
+    tab: TAB7_CL,
+    title: 'ВОРОНКА №1: КРИПТО LONG — v21.2 (1H ЛП Хвост≥45% + 1H/15M Пробой + 4H SMC BOS)',
+    stats: 'Честный бэктест v21.2 (cap=2, БУ +1.2R): N=24 · WR 41.7% · SL 33.3% · PF 2.42 (+12.1R) · DD 2.2R · IS 2.97 / OOS 1.86',
+    rules: [
+      ['ТОП-1: 1H ЛП (Хвост ≥ 45%)', '1D ↑ + чистый хвост откупа ≥ 45% + ATR ≤ 100% + Стоп 0.8–4.5% + БУ +1.2R'],
+      ['ТОП-2: 1H / 15M ПРОБОЙ', 'BTC 1H ↑ + AGG OI NEW_LONGS + Fib 4H (1H: 0.382–0.618; 15M: ≤ 0.50 + ATR < 50%)'],
+      ['ТОП-3: 4H SMC BOS', 'Структура Swing ↑ + ВЕТО BTC 4H = DOWN + подтверждение AGG OI NEW_LONGS'],
+      ['Исключено по тесту', 'Кандидаты ранга B без OI полностью отключены (дали SL 71.4%, PF 0.48, OOS SL 92%)']
+    ]
+  },
+  CS: {
+    tab: TAB7_CS,
+    title: 'ВОРОНКА №2: КРИПТО SHORT — v21.2 (6 правил · 4H/1H/15M + AGG OI + SMC OB)',
+    stats: 'Честный бэктест v21.2 (cap=2, БУ +1.2R): N=289 · WR 43.3% · SL 36.7% · PF 2.21 (+134.9R) · DD 10.4R · IS 1.81 / OOS 3.00',
+    rules: [
+      ['Режим ПРОБОЙ (4H / 1H / 15M)', '1D ↓ + BTC 4H/1H ↓ + 15M LONG_LIQ / 4H Свинг-пробой + без запила + БУ +1.2R'],
+      ['Режим ЛП / ОТБОЙ (СНАЙПЕР)', '1H ЛП с AGG OI SHORT_SQUEEZE + CVD ↑ (без 1H базы) + 4H SMC OB Retest'],
+      ['Кандидаты [⭐ B] (без OI)', 'Управляются в ⚙️ НАСТРОЙКИ (B22): при «ДА» показываются «на заметку», при «НЕТ» — только элита [A+]'],
+      ['Исключено по тесту', 'Шорт у вершины 4H (Fib > 0.786), запил, перегретый ATR > 100%, микро-стопы < 0.8%']
+    ]
+  },
+  TL: {
+    tab: TAB7_TL,
+    title: 'ВОРОНКА №3: TRADFI LONG (44 ETF · СЫРЬЁ · МЕТАЛЛЫ · ИНДЕКСЫ) — v21.2',
+    stats: 'Честный бэктест v21.2 (cap=2, БУ +1.2R): N=24 · WR 58.3% · SL 37.5% · PF 2.49 (+15.7R) · DD 4.6R · IS 2.95 / OOS 1.94',
+    rules: [
+      ['ТОП-1: 4H ЛП / ОТБОЙ (NY Вечер)', 'СТРОГО NY Вечер (20:00–00:00 МСК) + волатильный день ATR > 100% + без запила + БУ +1.2R'],
+      ['Охват TradFi ETF/Сырьё', '44 инструмента: XAU, XAG, XPT, XPD, WTI, BRENT, NG, COPPER, TLT, GLD, SLV, SPY, QQQ, IWM, SOXL/SOXS, TQQQ/SQQQ, SMH, XLE, IBIT'],
+      ['Исключено по тесту', 'Сонный ATR ≤ 100% (дал −7.9R), Азия/Лондон/NY Open для 4H LONG (PF 0.51–0.70) и 1H LONG отключены'],
+      ['Выходные', 'Сб–Вс пауза (нет ликвидности TradFi)']
+    ]
+  },
+  TS: {
+    tab: TAB7_TS,
+    title: 'ВОРОНКА №4: TRADFI SHORT (44 ETF · СЫРЬЁ · МЕТАЛЛЫ · ИНДЕКСЫ) — v21.2',
+    stats: 'Честный бэктест v21.2 (cap=2, БУ +1.2R): N=47 · WR 42.6% · SL 40.4% · PF 1.66 (+15.0R) · DD 6.1R · IS 2.36 / OOS 0.88',
+    rules: [
+      ['ТОП-1: 1H ПРОБОЙ (Азия)', 'Сессия Азия (03:00–10:00 МСК) + ATR ≤ 100% + без запила + БУ +1.2R (PF 2.06, IS 2.12 / OOS 1.98)'],
+      ['ТОП-2: 4H ПРОБОЙ (NY Вечер)', 'Сессия NY Вечер (20:00–00:00 МСК) + ATR ≤ 100% + без запила + БУ +1.2R (OOS PF 1.60)'],
+      ['Охват TradFi ETF/Сырьё', '44 инструмента (золото, серебро, нефть, газ, медь, облигации, отраслевые и плечевые ETF)'],
+      ['Исключено по тесту', '15M SHORT ETF (PF 0.27) и 1H ЛП (PF 0.69) полностью отключены | Сб–Вс пауза']
+    ]
+  },
+  SL: {
+    tab: TAB7_SL,
+    title: 'ВОРОНКА №5: АКЦИИ LONG (181 АКЦИЯ · ЖЁСТКИЕ БИРЖЕВЫЕ СЕССИИ) — v21.2',
+    stats: 'Честный бэктест v21.2 (cap=2, БУ +1.2R): N=26 · WR 46.2% · SL 30.8% · PF 2.25 (+12.3R) · DD 4.1R · IS 1.79 / OOS 3.01',
+    rules: [
+      ['США (NYSE/NASDAQ 17:00–00:00 МСК)', 'ТОЛЬКО регулярная сессия США (17:00–00:00 МСК): 1H ЛП строго по тренду S&P 500 (SPY 4H = UP) + БУ +1.2R'],
+      ['Азия (KRX/HKEX/TSE 03:00–11:00 МСК)', 'ТОЛЬКО регулярная сессия Азии: 15M Свинг-пробой (WR 50%, PF 2.71, OOS 4.93) + БУ +1.2R'],
+      ['Жёсткий запрет вне сессии', 'Вне часов родной биржи (Лондон, ночь, Сб–Вс) акции ПОЛНОСТЬЮ ЗАБЛОКИРОВАНЫ (0 сигналов с оранжевым баннером Bitunix)'],
+      ['Исключено по тесту', 'Сырые пробои акций США в 17:00–00:00 МСК (PF 0.17–0.90), 5M/1M скальпинг (PF 0.39) отключены']
+    ]
+  },
+  SS: {
+    tab: TAB7_SS,
+    title: 'ВОРОНКА №6: АКЦИИ SHORT (181 АКЦИЯ × S&P 500 · ЖЁСТКИЕ СЕССИИ) — v21.2',
+    stats: 'Честный бэктест v21.2 (cap=2, БУ +1.2R): N=102 · WR 37.3% · SL 47.1% · PF 1.26 (+14.9R) · DD 11.2R · IS 1.44 / OOS 1.07',
+    rules: [
+      ['США (NYSE/NASDAQ 17:00–00:00 МСК)', '1H ЛП при SPY 4H ≠ UP (OOS PF 1.77) + 4H Слабость к SPY 4H ↑ строго в NY Вечер 20:00–00:00 МСК (OOS PF 1.74)'],
+      ['Азия (KRX/HKEX/TSE 03:00–11:00 МСК)', '1H Пробой / ЛП при ВЕТО SPY 4H = UP (PF 1.83, SL 35.3%, OOS PF 2.12) + БУ +1.2R'],
+      ['Жёсткий запрет вне сессии', 'Вне часов родной биржи (Лондон, ночь, Сб–Вс) акции ПОЛНОСТЬЮ ЗАБЛОКИРОВАНЫ (исключён тонкий стакан Bitunix)'],
+      ['Охват Акций', '181 акция Bitunix (США: NVDA, TSLA, AAPL, MSFT, META, PLTR, COIN, MSTR и др. | Азия: SAMSUNG, SKHYNIX, BYD, TENCENT, XIAOMI)']
+    ]
+  }
+};
 
-_STAT_LOCK = threading.Lock()
-NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1h": 0}
-
-
-class BitunixRateLimiter:
-    """Адаптивный потокобезопасный AIMD-ограничитель для Bitunix (сам подстраивается под лимит биржи)."""
-    def __init__(self, init_gap: float = 0.095, min_gap: float = 0.088, max_gap: float = 0.145):
-        self._lock = threading.Lock()
-        self._gap = init_gap
-        self._min_gap = min_gap
-        self._max_gap = max_gap
-        self._next_t = 0.0
-        self._ok_streak = 0
-
-    def acquire(self):
-        with self._lock:
-            now = time.monotonic()
-            wait = self._next_t - now
-            if wait > 0:
-                self._next_t = now + wait + self._gap
-            else:
-                wait = 0.0
-                self._next_t = now + self._gap
-        if wait > 0:
-            time.sleep(wait)
-
-    def on_ok(self):
-        with self._lock:
-            self._ok_streak += 1
-            if self._ok_streak >= 35 and self._gap > self._min_gap:
-                self._gap = max(self._min_gap, self._gap - 0.005)
-                self._ok_streak = 0
-
-    def on_429(self, cooldown: float = 0.25):
-        with self._lock:
-            self._ok_streak = 0
-            self._gap = min(self._max_gap, self._gap + 0.008)
-            now = time.monotonic()
-            self._next_t = max(self._next_t, now + cooldown)
-
-
-BITUNIX_LIMITER = BitunixRateLimiter()
-
-
-def _bump_stat(key: str, n: int = 1):
-    with _STAT_LOCK:
-        NET_STATS[key] = NET_STATS.get(key, 0) + n
-
-
-def round_price(p: float) -> float:
-    """Точное адаптивное округление цены (от мемкоинов 0.00001 до BTC 100000)."""
-    p = float(p)
-    ap = abs(p)
-    if ap >= 1000:
-        return round(p, 2)
-    if ap >= 10:
-        return round(p, 3)
-    if ap >= 1:
-        return round(p, 4)
-    if ap >= 0.01:
-        return round(p, 5)
-    if ap >= 0.0001:
-        return round(p, 6)
-    return round(p, 8)
-
-DEFAULT_CFG = {
-    "minVolCrypto": 0.0,
-    "minVolTradfi": 0.0,
-    "minStopPct": 1.2,
-    "maxStopPct": 3.5,
-    "minAtrPct": 50.0,
-    "maxAtrPct": 100.0,
-    "rrMult": 2.0,
-    "strictOiLong": True,
-    "strictOiShort": True,
-    "strictBtcLeader": True,
-    "vetoToxicHours": False,
-    "vetoTradfiWeekend": True,
-    "btcInclude15m": False,
-    "maxDistPct": 0.8,
-    "atrLowMult": 0.5,
-    "atrHighMult": 2.0,
-    "minOiChgPct": 0.25,
-    "requireCvdShortLp": True,
-    "enableShort1hBrk": False,
-    "showGradeB": False,
-    "requireNoBaseShortLp": True,
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('⚡ Воронка Bitunix PRO v18.3')
+    .addItem('\uD83D\uDE80 Обновить через GitHub сейчас (25 сек)', 'triggerGitHubScanV161')
+    .addItem('⏱ Включить точный авто-скан GitHub (каждые 15 мин)', 'enableGitHubAuto15mV163')
+    .addItem('⏹ Остановить авто-скан GitHub', 'disableAutoScanV142')
+    .addItem('\uD83D\uDCE7 Тест письма на почту (и выдать права)', 'testEmailAlertV162')
+    .addItem('\uD83D\uDD11 Настроить токен GitHub (1 раз)', 'setGitHubTokenV161')
+    .addItem('⚙️ Обновить / восстановить вкладку НАСТРОЙКИ', 'resetSettingsTabV161')
+    .addSeparator()
+    .addItem('\uD83E\uDDF9 Удалить старые вкладки', 'cleanupOldTabsMenuV142')
+    .addToUi();
 }
 
-TRADFI_SET = {
-    "CLUSDT", "DKNGUSDT", "SKHYUSDT", "EWZSUSDT", "NGUSDT", "BRENTUSDT", "WTIUSDT",
-    "XAGUSDT", "XAUUSDT", "XAUTUSDT", "NDXUSDT", "US30USDT", "US100USDT", "US500USDT",
-    "SPYUSDT", "QQQUSDT", "IWMUSDT", "NVDAUSDT", "GPROUSDT", "AAPLUSDT", "TSLAUSDT", "MSFTUSDT",
-    "AMZNUSDT", "METAUSDT", "GOOGLUSDT", "NFLXUSDT", "AMDUSDT", "INTCUSDT", "AVGOUSDT", "PLTRUSDT",
-    "COINUSDT", "MSTRUSDT", "HOODUSDT", "SOXLUSDT", "SOXSUSDT", "TQQQUSDT", "SQQQUSDT", "UVXYUSDT",
-    "BABAUSDT", "JDUSDT", "PDDUSDT", "NIOUSDT", "BAUSDT", "DISUSDT", "NKEUSDT", "KOUSDT", "PEPUSDT",
-    "WMTUSDT", "COSTUSDT", "JPMUSDT", "BACUSDT", "GSUSDT", "VUSDT", "MAUSDT", "XOMUSDT", "CVXUSDT",
-    "LLYUSDT", "JNJUSDT", "PFEUSDT", "UNHUSDT", "MUUSDT", "MUUUSDT", "KORUUSDT", "TSMUSDT", "ASMLUSDT",
-    "SMCIUSDT", "ARMUSDT", "ORCLUSDT", "CRMUSDT", "ADBEUSDT", "PYPLUSDT", "UBERUSDT", "ABNBUSDT",
-    "RIVNUSDT", "LCIDUSDT", "GMEUSDT", "AMCUSDT", "TLTUSDT", "GLDUSDT", "SLVUSDT", "USOUSDT",
-    "ABBVUSDT", "ACNUSDT", "AMATUSDT", "AMGNUSDT", "ANETUSDT", "ANTHROPICUSDT", "APPUSDT", "BITOUSDT",
-    "BYDUSDT", "CCJUSDT", "CEGUSDT", "CIENUSDT", "COPPERUSDT", "CRCLUSDT", "CRWDUSDT", "CSCOUSDT",
-    "DDOGUSDT", "DELLUSDT", "DJTUSDT", "EWJUSDT", "EWTUSDT", "EWYUSDT", "EWZUSDT", "FUTUUSDT",
-    "GDXUSDT", "GEVUSDT", "GTLBUSDT", "HDUSDT", "HPEUSDT", "HYUNDAIUSDT", "IBITUSDT", "IBMUSDT",
-    "KLACUSDT", "LRCXUSDT", "MCDUSDT", "MDBUSDT", "MEITUANUSDT", "MELIUSDT", "MRKUSDT", "MRNAUSDT",
-    "MRVLUSDT", "MSTUUSDT", "NATGASUSDT", "NAVERUSDT", "NETUSDT", "NOKUSDT", "NOWUSDT", "NUUSDT",
-    "NVDLUSDT", "NVOUSDT", "OPENAIUSDT", "OXYUSDT", "PANWUSDT", "POPMARTUSDT", "QCOMUSDT", "RDDTUSDT",
-    "SAMSUNGUSDT", "SHEINUSDT", "SHOPUSDT", "SKHYNIXUSDT", "SMHUSDT", "SNOWUSDT", "SNPSUSDT", "SOFIUSDT",
-    "SONYUSDT", "SOXXUSDT", "TBTUSDT", "TEAMUSDT", "TENCENTUSDT", "TERUSDT", "TSLLUSDT", "TTWOUSDT",
-    "TXNUSDT", "TZAUSDT", "URNMUSDT", "VSTUSDT", "WDCUSDT", "XBIUSDT", "XIAOMIUSDT", "XLEUSDT",
-    "XPDUSDT", "XPTUSDT", "ZSUSDT",
-    "SAMSUNGEMUSDT", "BRKBUSDT", "CATERPILLARUSDT", "BWETUSDT", "LITEUSDT", "STXXUSDT",
-    "ETNUSDT", "COHRUSDT", "ALABUSDT", "VRTUSDT", "BEUSDT", "FRHCUSDT", "SPCXUSDT",
-    "HANMIUSDT", "BXUSDT", "CRDOUSDT", "UNITREEUSDT", "LGEUSDT", "TWSTUSDT", "EBAYUSDT",
-    "GLWUSDT", "STRCUSDT", "IGVUSDT", "CBRSUSDT", "MDTUSUSDT", "NBISUSDT", "BZUSDT",
-    "AKAMUSDT", "SNDKUSDT", "ZMUSDT", "ZHONGJIUSDT", "IBKRUSDT", "FLEXUSDT", "CVNAUSDT",
-    "KODEX200USDT", "ARTYUSDT", "SHLDUSDT", "TEMUSDT", "PENGUINSOLUTIONSUSDT", "HUTUSDT",
-    "MOONSHOTUSDT", "RKLBUSDT", "EQTUSDT", "OURAUSDT", "CRWVUSDT", "BSPUSDT", "ZHIPUUSDT",
-    "AAOIUSDT", "STMUSDT", "DRAMUSDT", "AXTIUSDT", "MPUSDT", "QNTXUSDT", "GIGADEVUSDT",
-    "AMDLUSDT", "VKTXUSDT", "TMFUSDT", "ASTSUSDT", "GAMESTOPUSDT", "IONQUSDT", "OKLOUSDT",
-    "ZCSHUSDT", "SHAZUSDT", "KSTRUSDT", "LYTEUSDT", "HIMSUSDT", "MINIMAXUSDT", "IRENUSDT",
-    "BMNRUSDT", "PAYPUSDT", "APLDUSDT", "PATHUSDT", "SKUUUSDT", "EIDOUSDT"
+const GH_OWNER_V161 = 'ooocity1-bit';
+const GH_REPO_V161 = 'Bitunix-pro-scanner';
+const GH_WORKFLOW_V161 = 'scan.yml';
+
+function setGitHubTokenV161() {
+  const ui = SpreadsheetApp.getUi();
+  const res = ui.prompt(
+    'Токен GitHub (сохраняется скрыто в свойствах скрипта)',
+    'Вставь свой GitHub Fine-grained Token (начинается с github_pat_... или ghp_...):',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (res.getSelectedButton() !== ui.Button.OK) return;
+  const tok = (res.getResponseText() || '').trim();
+  if (!tok) { ui.alert('Токен пустой — не сохранён.'); return; }
+  PropertiesService.getScriptProperties().setProperty('GH_TOKEN_V161', tok);
+  SpreadsheetApp.getActiveSpreadsheet().toast('Токен GitHub сохранён! Теперь жми «\uD83D\uDE80 Обновить через GitHub».', '✅ Готово', 6);
+}
+
+function triggerGitHubScanV161() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tok = PropertiesService.getScriptProperties().getProperty('GH_TOKEN_V161');
+  if (!tok) {
+    ss.toast('Сначала введи токен через меню: \uD83D\uDD11 Настроить токен GitHub (1 раз).', '⚠️ Нужен токен', 8);
+    setGitHubTokenV161();
+    return;
+  }
+  const url = 'https://api.github.com/repos/' + GH_OWNER_V161 + '/' + GH_REPO_V161 + '/actions/workflows/' + GH_WORKFLOW_V161 + '/dispatches';
+  const resp = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      Authorization: 'Bearer ' + tok,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28'
+    },
+    payload: JSON.stringify({ ref: 'main' }),
+    muteHttpExceptions: true
+  });
+  const code = resp.getResponseCode();
+  if (code === 204 || code === 200) {
+    ss.toast('Скан всех 742 пар запущен на GitHub! Через 25–30 секунд таблица обновится сама.', '\uD83D\uDE80 Запущено (0 квоты)', 10);
+  } else {
+    ss.toast('Ошибка GitHub (' + code + '): ' + resp.getContentText().slice(0, 140), '❌ Ошибка запуска', 12);
+  }
+}
+
+function triggerGitHubScanSilentV163() {
+  const tok = PropertiesService.getScriptProperties().getProperty('GH_TOKEN_V161');
+  if (!tok) return;
+  const url = 'https://api.github.com/repos/' + GH_OWNER_V161 + '/' + GH_REPO_V161 + '/actions/workflows/' + GH_WORKFLOW_V161 + '/dispatches';
+  UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      Authorization: 'Bearer ' + tok,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28'
+    },
+    payload: JSON.stringify({ ref: 'main' }),
+    muteHttpExceptions: true
+  });
+}
+
+function enableGitHubAuto15mV163() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tok = PropertiesService.getScriptProperties().getProperty('GH_TOKEN_V161');
+  if (!tok) {
+    ss.toast('Сначала введи токен через меню: Настроить токен GitHub (1 раз).', '⚠️ Нужен токен', 8);
+    setGitHubTokenV161();
+    return;
+  }
+  disableAutoScanV142(true);
+  ScriptApp.newTrigger('triggerGitHubScanSilentV163').timeBased().everyMinutes(15).create();
+  triggerGitHubScanV161();
+  ss.toast('Точный авто-скан GitHub каждые 15 минут включён! (96 из 20 000 запросов/день)', '✅ Авто 15 мин ВКЛ', 10);
+}
+
+function resetSettingsTabV161() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const old = ss.getSheetByName(TAB_SETTINGS_V150);
+  if (old) old.getRange('A1').setValue('');
+  ensureSettingsTabV150_(ss);
+  ss.toast('Вкладка ⚙️ НАСТРОЙКИ обновлена до 24 параметров (риск в $ + почта + история).', '✅ Готово', 6);
+}
+
+function cleanupOldTabsMenuV142() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const n = cleanupOldTabsV148_(ss);
+  SpreadsheetApp.getUi().alert('Удалено старых вкладок: ' + n);
+}
+
+function cleanupOldTabsV148_(ss) {
+  let removed = 0;
+  OBSOLETE_TABS_V7.forEach(name => {
+    const sh = ss.getSheetByName(name);
+    if (sh && ss.getSheets().length > 1) { ss.deleteSheet(sh); removed++; }
+  });
+  return removed;
+}
+
+function disableAutoScanV142(silent) {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  if (!silent) SpreadsheetApp.getUi().alert('Авто-обновление отключено.');
+}
+
+function parseVol1hV174_(s, pmText) {
+  if (s && Number(s.vol1h) > 0) return Math.round(Number(s.vol1h));
+  const txt = String(pmText || (s && s.pluses) || '');
+  const m = txt.match(/Объём\s*1ч:\s*\$?([\d.,]+)\s*([KMB])?/i);
+  if (!m) return 0;
+  let num = parseFloat(m[1].replace(/,/g, ''));
+  if (isNaN(num)) return 0;
+  const u = (m[2] || '').toUpperCase();
+  if (u === 'K') num *= 1e3;
+  else if (u === 'M') num *= 1e6;
+  else if (u === 'B') num *= 1e9;
+  return Math.round(num);
+}
+
+function renderTabsV148_(ss, liveObj) {
+  const nowStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  const m = liveObj.meta;
+  const btcText = m.btcBrief || ('BTC 1H/4H: ' + m.btc);
+  const NCOLS = 9;
+  const cfgTab = readSettingsV150_(ss);
+
+  ['BTC', 'CL', 'CS', 'TL', 'TS', 'SL', 'SS'].forEach(key => {
+    const spec = SPECS_V7[key];
+    let sh = ss.getSheetByName(spec.tab);
+    if (!sh) sh = ss.insertSheet(spec.tab);
+
+    const defaultMinVol = (key === 'CL' || key === 'CS') ? (cfgTab.minVolCrypto || 0) : ((key === 'TL' || key === 'TS' || key === 'SL' || key === 'SS') ? (cfgTab.minVolTradfi || 0) : 0);
+    const rawB3 = sh.getRange('B3').getValue();
+    const minVol = (rawB3 !== '' && rawB3 !== null && !isNaN(Number(rawB3))) ? Math.max(0, Number(rawB3)) : defaultMinVol;
+
+    if (sh.getFilter()) sh.getFilter().remove();
+    sh.clear();
+
+    const lStr = (key === 'BTC') ? ('BTC 1H/4H: ' + m.btc + ' | Спец-анализ 4H') : (key === 'CL' || key === 'CS')
+      ? ('BTC 1H/4H: ' + m.btc + ' | Проверено: ' + m.checkedC + '/' + m.totalC) : (key === 'SL' || key === 'SS')
+      ? ('SPY(S&P500) 1H/4H: ' + m.spy + ' | Проверено акций: ' + (m.checkedS || 0) + '/' + (m.totalS || 0))
+      : ('SPY(S&P500) 1H/4H: ' + m.spy + ' | Проверено ETF/Сырьё: ' + m.checkedT + '/' + m.totalT);
+
+    const pad = arr => { while (arr.length < NCOLS) arr.push(''); return arr; };
+    const rows = [
+      pad([spec.title]),
+      [spec.stats, '', '', '', '', lStr, '', 'Обновлено: ' + nowStr + (m.quotaHit ? ' (КВОТА!)' : ''), ''],
+      pad(['Мин. объём 24ч ($):', minVol, '← Впиши объём | Сессия: ' + (m.sessName || '')]),
+      pad([(key === 'TL' || key === 'TS' || key === 'SL' || key === 'SS') ? '\uD83D\uDCC8 КОНТЕКСТ S&P 500 (SPY)' : '\uD83E\uDDED КОНТЕКСТ BTC', (key === 'TL' || key === 'TS' || key === 'SL' || key === 'SS') ? (m.spyBrief || ('S&P 500 (SPY) 1H/4H: ' + m.spy)) : btcText]),
+      pad(['А. ПРАВИЛА ВОРОНКИ (ПРОБОЙ + ЛП / ОТБОЙ)', 'Условие'])
+    ];
+    spec.rules.forEach(r => rows.push(pad([r[0], r[1]])));
+
+    rows.push(pad(['']));
+    const liveHdr = rows.length + 1;
+    rows.push(['Б. ЖИВЫЕ СИГНАЛЫ', 'ПРОБОЙ / ЛП', 'ТФ', 'Статус / Бар', 'Цена', 'Объём 1ч ($)', 'Объём 24ч ($)', 'Плюсы (+) / Вето', 'График Bitunix']);
+
+    const enriched = (liveObj[key] || []).filter(s => s.qv >= minVol).map(s => {
+      const plusCnt = s.pluses ? s.pluses.split(',').length : 0;
+      const isAPlus = (!s.warnBg) && (s.oiBoost || (s.qv >= 1000000 && (s.rank === 1 || (s.rank === 2 && s.distPct <= 0.60 && (s.pluses.indexOf('Объём↑') >= 0 || plusCnt >= 4)))));
+      const vol1h = parseVol1hV174_(s, s.pluses);
+      return Object.assign({}, s, { grade: isAPlus ? '\uD83D\uDD25 A+' : '⭐ B', gRank: isAPlus ? 1 : 2, vol1h: vol1h });
+    });
+    const list = enriched.sort((a, b) => a.gRank - b.gRank || a.rank - b.rank || b.qv - a.qv).slice(0, 100);
+    if (list.length) {
+      list.forEach(s => {
+        const pm = '[' + s.grade + '] ' + s.pluses + (s.minuses !== 'Чисто' ? (' | ⚠ ' + s.minuses) : '');
+        const stShow = (s.distPct > 0 && s.status.indexOf('ГОТОВ') >= 0) ? (s.status + ' (' + s.distPct + '%)') : s.status;
+        rows.push([s.sym, s.mode, s.tf, stShow, s.price, s.vol1h || 0, s.qv, pm, '']);
+      });
+    } else {
+      rows.push(pad(['Сейчас нет монет, прошедших строгие правила этой воронки.']));
+    }
+
+    const totalRows = rows.length;
+    const allRange = sh.getRange(1, 1, totalRows, NCOLS);
+    allRange.setValues(rows)
+      .setFontFamily('Arial')
+      .setFontSize(10)
+      .setVerticalAlignment('middle')
+      .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+      .setBorder(true, true, true, true, true, true, '#E2E8F0', SpreadsheetApp.BorderStyle.SOLID);
+
+    sh.getRange(1, 1, 1, NCOLS).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11).setHorizontalAlignment('left');
+    sh.getRange(2, 1, 1, 5).merge().setHorizontalAlignment('left');
+    sh.getRange(2, 6, 1, 2).merge().setHorizontalAlignment('center');
+    sh.getRange(2, 8, 1, 2).merge().setHorizontalAlignment('right');
+    sh.getRange(2, 1, 1, NCOLS).setBackground('#DCFCE7').setFontColor('#0F172A').setFontWeight('bold').setFontSize(9);
+
+    sh.getRange(3, 1).setBackground('#334155').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('left');
+    sh.getRange(3, 2).setBackground('#FEF08A').setFontColor('#0F172A').setFontWeight('bold').setHorizontalAlignment('right').setNumberFormat('$#,##0')
+      .setBorder(true, true, true, true, false, false, '#0F172A', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+    sh.getRange(3, 3, 1, NCOLS - 2).merge().setBackground('#F8FAFC').setFontColor('#475569').setFontStyle('italic').setFontSize(9).setHorizontalAlignment('left');
+
+    sh.getRange(4, 1).setBackground('#1E3A8A').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(4, 2, 1, NCOLS - 1).merge().setBackground('#EFF6FF').setFontColor('#0F172A').setFontWeight('bold').setFontSize(9.5).setHorizontalAlignment('left')
+      .setBorder(true, true, true, true, false, false, '#1D4ED8', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+
+    sh.getRange(5, 1).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold');
+    sh.getRange(5, 2, 1, NCOLS - 1).merge().setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold');
+    for (let r = 6; r <= 9; r++) {
+      sh.getRange(r, 1).setBackground('#F1F5F9').setFontWeight('bold').setFontSize(9.5);
+      sh.getRange(r, 2, 1, NCOLS - 1).merge().setBackground('#FFFFFF').setFontSize(9.5);
+    }
+    sh.getRange(liveHdr - 1, 1, 1, NCOLS).setBackground('#FFFFFF').setBorder(false, false, false, false, false, false);
+    sh.getRange(liveHdr, 1, 1, NCOLS).setBackground('#1D4ED8').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+
+    if (list.length) {
+      sh.getRange(liveHdr + 1, 1, list.length, 1).setFontWeight('bold').setHorizontalAlignment('left');
+      sh.getRange(liveHdr + 1, 3, list.length, 1).setFontWeight('bold').setHorizontalAlignment('center');
+      sh.getRange(liveHdr + 1, 4, list.length, 1).setHorizontalAlignment('left');
+      sh.getRange(liveHdr + 1, 5, list.length, 1).setHorizontalAlignment('right');
+      sh.getRange(liveHdr + 1, 6, list.length, 2).setNumberFormat('$#,##0').setHorizontalAlignment('right');
+      sh.getRange(liveHdr + 1, 6, list.length, 1).setFontWeight('bold');
+      sh.getRange(liveHdr + 1, 8, list.length, 1).setFontSize(9).setHorizontalAlignment('left');
+      sh.getRange(liveHdr + 1, 9, list.length, 1).setHorizontalAlignment('center');
+      sh.getRange(liveHdr, 1, list.length + 1, NCOLS).createFilter();
+
+      const bgMat = [], fcMat = [], linkVals = [];
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        const rowBg = s.warnBg ? '#FEF9C3' : (s.gRank === 1 ? '#F0FDF4' : (i % 2 === 1 ? '#F8FAFC' : '#FFFFFF'));
+        const rowBgs = new Array(NCOLS).fill(rowBg);
+        const rowFcs = new Array(NCOLS).fill('#0F172A');
+        if (s.mode === 'ЛП / ОТБОЙ') { rowBgs[1] = '#EDE9FE'; rowFcs[1] = '#5B21B6'; }
+        else { rowBgs[1] = '#DCFCE7'; rowFcs[1] = '#166534'; }
+        rowBgs[5] = '#E0F2FE'; rowFcs[5] = '#0369A1'; // Объём 1ч ($)
+        rowFcs[8] = '#1D4ED8';
+        bgMat.push(rowBgs);
+        fcMat.push(rowFcs);
+        linkVals.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + s.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + s.sym).build()]);
+      }
+      sh.getRange(liveHdr + 1, 1, list.length, NCOLS).setBackgrounds(bgMat).setFontColors(fcMat);
+      sh.getRange(liveHdr + 1, 2, list.length, 1).setFontWeight('bold').setHorizontalAlignment('center');
+      sh.getRange(liveHdr + 1, 9, list.length, 1).setNumberFormat('@').setRichTextValues(linkVals);
+    } else {
+      sh.getRange(liveHdr + 1, 1, 1, NCOLS).merge().setHorizontalAlignment('center').setFontStyle('italic').setFontColor('#64748B');
+    }
+
+    try {
+      const maxC = sh.getMaxColumns();
+      if (maxC > NCOLS) sh.deleteColumns(NCOLS + 1, maxC - NCOLS);
+    } catch (ce) {}
+    const colWidths = [140, 110, 48, 200, 92, 116, 120, 440, 138];
+    for (let c = 0; c < colWidths.length; c++) sh.setColumnWidth(c + 1, colWidths[c]);
+
+    sh.setRowHeight(1, 32);
+    sh.setRowHeight(2, 34);
+    sh.setRowHeight(3, 28);
+    sh.setRowHeight(4, 60);
+    sh.setRowHeight(5, 26);
+    sh.setRowHeights(6, 4, 28);
+    sh.setRowHeight(liveHdr - 1, 12);
+    sh.setRowHeight(liveHdr, 30);
+    if (totalRows > liveHdr) sh.setRowHeights(liveHdr + 1, totalRows - liveHdr, 36);
+    sh.setFrozenRows(liveHdr);
+  });
+  cleanupOldTabsV148_(ss);
+  try {
+    processDailyArchiveAndEmailV162_(ss, liveObj);
+    try { ensureTabOrderV175_(ss); } catch (eo) {}
+  } catch (alertErr) {
+    Logger.log('v17.4 Archive/Email error: ' + alertErr);
+  }
+  try {
+    processListingsAndDelistingsV164_(ss, liveObj);
+  } catch (listErr) {
+    Logger.log('v17.4 Listing/Delisting error: ' + listErr);
+  }
+}
+const WEBHOOK_SECRET_V148 = 'bitunix_v148';
+const TAB_SETTINGS_V150 = '⚙️ НАСТРОЙКИ';
+const DAILY_TAB_PREFIX_V162 = '\uD83D\uDCC5 ';
+
+function ensureTabOrderV175_(ss) {
+  const desired = [
+    TAB7_BTC, TAB7_CL, TAB7_CS, TAB7_TL, TAB7_TS, TAB7_SL, TAB7_SS,
+    TAB_SETTINGS_V150, TAB_HISTORY_V166, TAB_LISTINGS_V164
+  ];
+  let pos = 1;
+  desired.forEach(name => {
+    const sh = ss.getSheetByName(name);
+    if (sh) {
+      try {
+        if (sh.getIndex() !== pos) {
+          ss.setActiveSheet(sh);
+          ss.moveActiveSheet(pos);
+        }
+      } catch (e) {}
+      pos++;
+    }
+  });
+}
+
+function ensureSettingsTabV150_(ss) {
+  let sh = ss.getSheetByName(TAB_SETTINGS_V150);
+  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.3') >= 0) return sh;
+
+  // Сохраняем уже настроенные пользователем значения при обновлении с v16.0/v16.1 до v16.2
+  let prevVals = null;
+  if (sh && sh.getLastRow() >= 23) {
+    try {
+      const a4 = String(sh.getRange('A4').getValue() || '');
+      if (a4.indexOf('Мин. объём') >= 0) {
+        const lastR = Math.min(sh.getLastRow(), 28);
+        prevVals = sh.getRange(4, 2, lastR - 3, 1).getValues().map(r => r[0]);
+      }
+    } catch (e) {}
+  }
+
+  if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V150, 0);
+  sh.clear();
+  const rows = [
+    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.3 (24/7 GitHub · v21.2 · Почта · История)', '', ''],
+    ['Меняй числа или переключай выпадающие списки ДА/НЕТ в колонке B — GitHub и почта подхватят всё автоматически!', '', ''],
+    ['Параметр', 'Значение', 'Что делает (подсказка трейдера)'],
+    ['1. Мин. объём 24ч Крипто ($)', 0, '0 = сканировать ВСЕ 791 USDT-M пары Bitunix | либо 1000000 / 5000000'],
+    ['2. Мин. объём 24ч TradFi ($)', 0, '0 = сканировать все акции/ETF Bitunix'],
+    ['3. Мин. стоп (%)', 0.8, 'Отсекает микро-стопы (<0.8% дали 0W/4L на тесте)'],
+    ['4. Макс. стоп (%)', 4.5, 'Отсекает слишком широкие стопы'],
+    ['5. Макс. дистанция до уровня «ГОТОВ» (%)', 0.8, 'На каком расстоянии от уровня показывать «ГОТОВ К ПРОБОЮ»'],
+    ['6. Мин. чистый 5D ATR Крипто (%)', 40, 'Режет сонный рынок <40% (SL 55–61%) | золотая зона 40–100%'],
+    ['7. Макс. чистый 5D ATR Крипто (%)', 100, 'ВЕТО на перегретый 5D ATR >100% (SL 68–77%)'],
+    ['8. Порог паранормально малого дня (×медианы)', 0.5, 'Дни меньше 0.5x медианы исключаются из 5D ATR и заменяются'],
+    ['9. Порог паранормально большого дня (×медианы)', 2.0, 'Дни больше 2.0x медианы исключаются из 5D ATR и заменяются'],
+    ['10. Строгий AGG OI для Крипто LONG', 'ДА', 'ДА = только с OKX+Gate NEW_LONGS (WR 57.9%) | НЕТ = все'],
+    ['11. Строгий AGG OI для Крипто SHORT', 'ДА', 'ДА = только с LONG_LIQ / SHORT_SQUEEZE | НЕТ = все'],
+    ['12. Мин. сдвиг AGG OI (%)', 0.25, 'Порог изменения OI OKX+Gate для определения режима (0.25% / 1.0%)'],
+    ['13. Требовать CVD ↑ для 1H SHORT ЛП', 'ДА', 'ДА = классическая ловушка покупателей (WR 56%) | НЕТ = любой CVD'],
+    ['14. Строгий поводырь BTC 1H', 'ДА', 'ДА = не пускать пробои против BTC 1H | НЕТ = пускать'],
+    ['15. ВЕТО на время 20:00–03:00 МСК', 'НЕТ', 'НЕТ = работа 24/7 | ДА = пауза в вечер/ночь'],
+    ['16. ВЕТО на TradFi в выходные (Сб–Вс)', 'ДА', 'ДА = пауза по акциям на выходных | НЕТ = 24/7'],
+    ['17. Включить 15M в 0. BTC PRO', 'НЕТ', 'НЕТ = чистое 4H ядро (WR 83.3%, PF 8.04) | ДА = добавить 15M'],
+    ['18. Резерв (1H ПРОБОЙ в 2. Крипто SHORT)', 'НЕТ', 'В v21.2 1H Пробой включён в базовое ядро 6 правил Крипто SHORT (поле резервное)'],
+    ['19. Показывать кандидатов без OI (ранг B)', 'НЕТ', 'ДА = показывать и [⭐ B] «на заметку», чтобы видеть рынок в тихий час'],
+    ['20. Для Крипто SHORT 1H ЛП строго БЕЗ 1H базы', 'ДА', 'ДА = ЛП без накопления (PF 1.47 vs 1.10 с базой) | НЕТ = любой'],
+    ['21. Уведомления на почту при новых сигналах', 'ДА', 'ДА = слать письмо сразу при появлении нового сигнала (без спама повторами)'],
+    ['22. Email для уведомлений (пусто = твоя почта)', '', 'Оставь пустым для отправки на твой Gmail, либо впиши другой email (можно через запятую)'],
+    ['23. Хранить историю дней в \uD83D\uDCC5 ИСТОРИЯ СИГНАЛОВ (дней, 0 = вечно)', 14, 'Все сигналы сохраняются в единой вкладке \uD83D\uDCC5 ИСТОРИЯ СИГНАЛОВ со сворачиванием по датам'],
+    ['24. Риск (стоп) на 1 сделку ($)', 1, 'Справочный параметр риска ($) — колонки Стоп/Тейк/Позиция скрыты по запросу'],
+    ['25. Соотношение риск/прибыль RR (2 = 1:2, 3 = 1:3)', 2, 'Используется внутри сканера для расчёта БУ +1.2R и фильтров стопа (2 = 1:2)']
+  ];
+
+  // Восстанавливаем прежние настройки пользователя
+  if (prevVals && prevVals.length) {
+    for (let i = 0; i < Math.min(prevVals.length, rows.length - 3); i++) {
+      if (prevVals[i] !== '' && prevVals[i] !== null && prevVals[i] !== undefined) {
+        rows[i + 3][1] = prevVals[i];
+      }
+    }
+  }
+
+  sh.getRange(1, 1, rows.length, 3).setValues(rows)
+    .setFontFamily('Arial').setFontSize(10).setVerticalAlignment('middle')
+    .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+    .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+  sh.getRange(1, 1, 1, 3).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11);
+  sh.getRange(2, 1, 1, 3).merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold');
+  sh.getRange(3, 1, 1, 3).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold');
+  sh.getRange(4, 1, 25, 1).setBackground('#F8FAFC').setFontWeight('bold');
+  sh.getRange(4, 2, 25, 1).setBackground('#FEF08A').setFontWeight('bold').setHorizontalAlignment('center');
+  sh.getRange(4, 2, 2, 1).setNumberFormat('#,##0');
+  sh.getRange(26, 2, 1, 1).setNumberFormat('#,##0');
+  sh.getRange(27, 2, 1, 1).setNumberFormat('$#,##0').setBackground('#FDE047');
+  sh.getRange(4, 3, 25, 1).setBackground('#FFFFFF').setFontColor('#475569');
+
+  // Подсветка блока Почты и Дневных вкладок (строки 24..26)
+  sh.getRange(24, 1, 4, 1).setBackground('#ECFDF5').setFontColor('#065F46');
+
+  // Выпадающие списки ДА / НЕТ в 1 клик для всех переключателей!
+  const ynRule = SpreadsheetApp.newDataValidation().requireValueInList(['ДА', 'НЕТ'], true).setAllowInvalid(false).build();
+  [13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24].forEach(r => sh.getRange(r, 2).setDataValidation(ynRule));
+
+  sh.setColumnWidth(1, 345);
+  sh.setColumnWidth(2, 185);
+  sh.setColumnWidth(3, 520);
+  sh.setFrozenRows(3);
+  return sh;
+}
+
+function readSettingsV150_(ss) {
+  const sh = ensureSettingsTabV150_(ss);
+  const vals = sh.getRange('B4:B28').getValues().map(r => r[0]);
+  const num = (v, d) => (v !== '' && v !== null && !isNaN(Number(v))) ? Number(v) : d;
+  const yes = (v, d) => {
+    if (v === true) return true;
+    if (v === false) return false;
+    const s = String(v || '').trim().toUpperCase();
+    if (s === 'ДА' || s === 'YES' || s === 'TRUE' || s === '1') return true;
+    if (s === 'НЕТ' || s === 'NO' || s === 'FALSE' || s === '0') return false;
+    return d;
+  };
+  return {
+    minVolCrypto: Math.max(0, num(vals[0], 0)),
+    minVolTradfi: Math.max(0, num(vals[1], 0)),
+    minStopPct: Math.max(0.1, num(vals[2], 0.8)),
+    maxStopPct: Math.max(1.0, num(vals[3], 4.5)),
+    maxDistPct: Math.max(0.2, num(vals[4], 0.8)),
+    minAtrPct: Math.max(0, num(vals[5], 40)),
+    maxAtrPct: Math.max(40, num(vals[6], 100)),
+    atrLowMult: Math.max(0.1, num(vals[7], 0.5)),
+    atrHighMult: Math.max(1.2, num(vals[8], 2.0)),
+    strictOiLong: yes(vals[9], true),
+    strictOiShort: yes(vals[10], true),
+    minOiChgPct: Math.max(0.05, num(vals[11], 0.25)),
+    requireCvdShortLp: yes(vals[12], true),
+    strictBtcLeader: yes(vals[13], true),
+    vetoToxicHours: yes(vals[14], false),
+    vetoTradfiWeekend: yes(vals[15], true),
+    btcInclude15m: yes(vals[16], false),
+    enableShort1hBrk: yes(vals[17], false),
+    showGradeB: yes(vals[18], false),
+    requireNoBaseShortLp: yes(vals[19], true),
+    emailEnabled: yes(vals[20], true),
+    emailTo: String(vals[21] || '').trim(),
+    keepDailyDays: Math.max(0, Math.round(num(vals[22], 14))),
+    riskUsd: Math.max(1, num(vals[23], 100)),
+    rrMult: Math.max(1.5, Math.min(5, num(vals[24], 2)))
+  };
+}
+
+// ===================== ЕДИНАЯ ВКЛАДКА «\uD83D\uDCC5 ИСТОРИЯ СИГНАЛОВ» (SL/TP/Позиция $ + 3 колонки факта, v17.0) =====================
+const TAB_HISTORY_V166 = '\uD83D\uDCC5 ИСТОРИЯ СИГНАЛОВ';
+const HIST_COLS_V167 = 15;
+
+function ensureHistoryTabV166_(ss, dateStr, nowTimeStr, btcText) {
+  let sh = ss.getSheetByName(TAB_HISTORY_V166);
+  const needInit = (!sh) || (String(sh.getRange('I3').getValue() || '').indexOf('Объём 1ч') < 0);
+  if (!sh) {
+    const insertIdx = Math.min(8, ss.getSheets().length);
+    sh = ss.insertSheet(TAB_HISTORY_V166, insertIdx);
+  }
+  if (needInit) {
+    try { sh.setRowGroupControlPosition(SpreadsheetApp.GroupControlTogglePosition.BEFORE); } catch (e) {}
+    const maxC = Math.min(sh.getMaxColumns(), Math.max(sh.getLastColumn(), HIST_COLS_V167));
+    sh.getRange(1, 1, 3, maxC).breakApart().clear();
+    const hdr = [
+      ['\uD83D\uDCC5 ИСТОРИЯ СИГНАЛОВ ПО ДНЯМ (папки LONG и SHORT сворачиваются по + / − слева)', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Обновлено: ' + dateStr + ' ' + nowTimeStr, btcText || '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Время (перв. → посл.)', 'Воронка', 'Тикер', 'Ранг', 'ПРОБОЙ / ЛП', 'ТФ', 'Статус', 'Цена', 'Объём 1ч ($)', 'Объём 24ч ($)', 'Плюсы (+) / Вето', 'График Bitunix', 'Взял (ДА/НЕТ)', 'Факт. вход', 'Итог (R)']
+    ];
+    sh.getRange(1, 1, 3, HIST_COLS_V167).setValues(hdr)
+      .setFontFamily('Arial').setFontSize(10).setVerticalAlignment('middle')
+      .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+      .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+    sh.getRange(1, 1, 1, HIST_COLS_V167).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11);
+    sh.getRange(2, 1).setBackground('#DCFCE7').setFontColor('#0F172A').setFontWeight('bold').setFontSize(9);
+    sh.getRange(2, 2, 1, HIST_COLS_V167 - 1).merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold').setFontSize(9);
+    sh.getRange(3, 1, 1, 12).setBackground('#1D4ED8').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(3, 13, 1, 3).setBackground('#065F46').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+
+    const widths = [118, 132, 120, 66, 106, 46, 180, 90, 114, 118, 420, 132, 95, 88, 78];
+    for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
+    sh.setRowHeight(1, 30);
+    sh.setRowHeight(2, 32);
+    sh.setRowHeight(3, 28);
+    sh.setFrozenRows(3);
+  } else {
+    sh.getRange(2, 1).setValue('Обновлено: ' + dateStr + ' ' + nowTimeStr);
+    if (btcText) sh.getRange(2, 2).setValue(btcText);
+  }
+  return sh;
+}
+
+function readAllHistoryBlocksV166_(ss, histSh) {
+  const byDate = {};
+  if (!histSh) return byDate;
+  const lastR = histSh.getLastRow();
+  if (lastR < 4) return byDate;
+
+  const hI3 = String(histSh.getRange('I3').getValue() || '');
+  const hJ3 = String(histSh.getRange('J3').getValue() || '');
+  const isV174 = hI3.indexOf('Объём 1ч') >= 0;
+  const isV167 = (!isV174) && (hJ3.indexOf('Стоп') >= 0);
+  const readCols = isV174 ? 15 : (isV167 ? 18 : 12);
+
+  const addRow = (dStr, vals) => {
+    if (!dStr || !vals || !vals[2]) return;
+    if (!byDate[dStr]) byDate[dStr] = [];
+    const key = String(vals[1]) + '|' + String(vals[2]) + '|' + String(vals[4]) + '|' + String(vals[5]);
+    if (byDate[dStr].find(x => x.sigKey === key)) return;
+    const tStr = (vals[0] instanceof Date) ? Utilities.formatDate(vals[0], ss.getSpreadsheetTimeZone() || 'UTC', 'HH:mm') : String(vals[0] || '');
+    if (isV174) {
+      byDate[dStr].push({
+        time: tStr, funnel: String(vals[1] || ''), sym: String(vals[2] || ''),
+        grade: String(vals[3] || ''), mode: String(vals[4] || ''), tf: String(vals[5] || ''),
+        status: String(vals[6] || ''), price: Number(vals[7]) || 0,
+        vol1h: Number(vals[8]) || parseVol1hV174_(null, vals[10]),
+        qv: Number(vals[9]) || 0, pm: String(vals[10] || ''),
+        taken: vals[12] || '', factEntry: vals[13] || '', factR: vals[14] || '',
+        sigKey: key
+      });
+    } else if (isV167) {
+      byDate[dStr].push({
+        time: tStr, funnel: String(vals[1] || ''), sym: String(vals[2] || ''),
+        grade: String(vals[3] || ''), mode: String(vals[4] || ''), tf: String(vals[5] || ''),
+        status: String(vals[6] || ''), price: Number(vals[7]) || 0,
+        vol1h: parseVol1hV174_(null, vals[13]),
+        qv: Number(vals[12]) || 0, pm: String(vals[13] || ''),
+        taken: vals[15] || '', factEntry: vals[16] || '', factR: vals[17] || '',
+        sigKey: key
+      });
+    } else {
+      byDate[dStr].push({
+        time: tStr, funnel: String(vals[1] || ''), sym: String(vals[2] || ''),
+        grade: String(vals[3] || ''), mode: String(vals[4] || ''), tf: String(vals[5] || ''),
+        status: String(vals[6] || ''), price: Number(vals[7]) || 0,
+        vol1h: parseVol1hV174_(null, vals[10]),
+        qv: Number(vals[9]) || 0, pm: String(vals[10] || ''),
+        taken: '', factEntry: '', factR: '', sigKey: key
+      });
+    }
+  };
+
+  const data = histSh.getRange(4, 1, lastR - 3, Math.min(readCols, histSh.getLastColumn())).getValues();
+  let curDate = '';
+  for (let i = 0; i < data.length; i++) {
+    const c0 = String(data[i][0] || '');
+    const m = c0.match(/(\d{4}-\d{2}-\d{2})/);
+    if (m && (c0.indexOf('Сигналов:') >= 0 || c0.indexOf('Всего:') >= 0) && c0.indexOf('ПАПКА') < 0) {
+      curDate = m[1];
+      if (!byDate[curDate]) byDate[curDate] = [];
+    } else if (c0.indexOf('ПАПКА LONG') >= 0 || c0.indexOf('ПАПКА SHORT') >= 0) {
+      continue;
+    } else if (curDate && data[i][2]) {
+      addRow(curDate, data[i]);
+    }
+  }
+  return byDate;
+}
+
+function renderHistoryTabV166_(sh, byDate, todayStr, keepDays) {
+  let dates = Object.keys(byDate).sort().reverse();
+  if (keepDays && keepDays > 0) {
+    const cutoff = Utilities.formatDate(new Date(Date.now() - keepDays * 24 * 3600 * 1000), sh.getParent().getSpreadsheetTimeZone() || 'UTC', 'yyyy-MM-dd');
+    dates = dates.filter(d => d >= cutoff || d === todayStr);
+  }
+  if (dates.indexOf(todayStr) < 0) dates.unshift(todayStr);
+
+  const padH = arr => { while (arr.length < HIST_COLS_V167) arr.push(''); return arr; };
+  const isSigLong = s => String(s.funnel || '').indexOf('LONG') >= 0 || String(s.status || '').indexOf('(LONG)') >= 0;
+
+  const outVals = [];
+  const dayBlocks = [];
+
+  dates.forEach(dStr => {
+    const items = byDate[dStr] || [];
+    const longItems = items.filter(isSigLong);
+    const shortItems = items.filter(s => !isSigLong(s));
+
+    const hdrRowNum = 4 + outVals.length;
+    const label = '\uD83D\uDCC5 ' + dStr + (dStr === todayStr ? ' (СЕГОДНЯ)' : '') +
+      '   |   Всего: ' + items.length + ' (\uD83D\uDFE2 LONG: ' + longItems.length + ' · \uD83D\uDD34 SHORT: ' + shortItems.length + ')';
+    outVals.push(padH([label]));
+    const dayStartRow = 4 + outVals.length;
+    const folders = [];
+
+    if (items.length) {
+      const pushFolder = (side, list) => {
+        if (!list.length) return;
+        const fHdrRow = 4 + outVals.length;
+        const fLabel = (side === 'LONG' ? '\uD83D\uDFE2 ПАПКА LONG' : '\uD83D\uDD34 ПАПКА SHORT') +
+          ' — ' + dStr + '   |   Сделок: ' + list.length;
+        outVals.push(padH([fLabel]));
+        const fStartRow = 4 + outVals.length;
+        list.forEach(s => {
+          outVals.push([s.time, s.funnel, s.sym, s.grade, s.mode, s.tf, s.status, s.price, s.vol1h || 0, s.qv, s.pm, '', s.taken || '', s.factEntry || '', s.factR || '']);
+        });
+        folders.push({ side: side, hdrRow: fHdrRow, startRow: fStartRow, count: list.length, items: list });
+      };
+      pushFolder('LONG', longItems);
+      pushFolder('SHORT', shortItems);
+    } else {
+      outVals.push(padH(['—', 'За этот день сигналов пока нет']));
+    }
+    const dayCount = (4 + outVals.length) - dayStartRow;
+    dayBlocks.push({ hdrRow: hdrRowNum, startRow: dayStartRow, count: dayCount, hasItems: items.length > 0, isToday: dStr === todayStr, folders: folders });
+  });
+
+  if (!outVals.length) return;
+  const prevLast = sh.getLastRow();
+  if (prevLast >= 4) {
+    try {
+      for (let r = 4; r <= prevLast; r++) {
+        const d = sh.getRowGroupDepth(r);
+        if (d > 0) sh.getRange(r, 1).shiftRowGroupDepth(-d);
+      }
+    } catch (e) {}
+    sh.getRange(4, 1, prevLast - 3, Math.max(sh.getLastColumn(), 18)).breakApart().clear();
+  }
+  try {
+    const maxC = sh.getMaxColumns();
+    if (maxC > HIST_COLS_V167) sh.deleteColumns(HIST_COLS_V167 + 1, maxC - HIST_COLS_V167);
+  } catch (ce) {}
+  sh.getRange(4, 1, outVals.length, 1).setNumberFormat('@');
+  const fullRng = sh.getRange(4, 1, outVals.length, HIST_COLS_V167);
+  fullRng.setValues(outVals)
+    .setFontFamily('Arial').setFontSize(10).setVerticalAlignment('middle')
+    .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+    .setBorder(true, true, true, true, true, true, '#E2E8F0', SpreadsheetApp.BorderStyle.SOLID);
+
+  try { sh.setRowGroupControlPosition(SpreadsheetApp.GroupControlTogglePosition.BEFORE); } catch (e) {}
+  const ynRule = SpreadsheetApp.newDataValidation().requireValueInList(['ДА', 'НЕТ'], true).setAllowInvalid(true).build();
+
+  dayBlocks.forEach(blk => {
+    sh.getRange(blk.hdrRow, 1, 1, HIST_COLS_V167).merge()
+      .setBackground(blk.isToday ? '#1E3A8A' : '#334155')
+      .setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10.5).setHorizontalAlignment('left');
+    sh.setRowHeight(blk.hdrRow, 28);
+
+    if (blk.hasItems) {
+      blk.folders.forEach(fld => {
+        sh.getRange(fld.hdrRow, 1, 1, HIST_COLS_V167).merge()
+          .setBackground(fld.side === 'LONG' ? '#166534' : '#991B1B')
+          .setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10).setHorizontalAlignment('left');
+        sh.setRowHeight(fld.hdrRow, 24);
+
+        const bgs = [], fcs = [], links = [];
+        fld.items.forEach(s => {
+          const isA = String(s.grade || '').indexOf('A+') >= 0;
+          const rowBg = isA ? '#F0FDF4' : '#FFFFFF';
+          const rb = new Array(HIST_COLS_V167).fill(rowBg);
+          const rf = new Array(HIST_COLS_V167).fill('#0F172A');
+          if (s.mode === 'ЛП / ОТБОЙ') { rb[4] = '#EDE9FE'; rf[4] = '#5B21B6'; }
+          else { rb[4] = '#DCFCE7'; rf[4] = '#166534'; }
+          rb[8] = '#E0F2FE'; rf[8] = '#0369A1'; // Объём 1ч ($)
+          rf[11] = '#1D4ED8';
+          rb[12] = '#F8FAFC'; rb[13] = '#F8FAFC'; rb[14] = '#F8FAFC';
+          bgs.push(rb); fcs.push(rf);
+          links.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + s.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + s.sym).build()]);
+        });
+        sh.getRange(fld.startRow, 1, fld.count, HIST_COLS_V167).setBackgrounds(bgs).setFontColors(fcs);
+        sh.getRange(fld.startRow, 1, fld.count, 1).setHorizontalAlignment('center');
+        sh.getRange(fld.startRow, 3, fld.count, 1).setFontWeight('bold');
+        sh.getRange(fld.startRow, 4, fld.count, 3).setFontWeight('bold').setHorizontalAlignment('center');
+        sh.getRange(fld.startRow, 8, fld.count, 1).setHorizontalAlignment('right');
+        sh.getRange(fld.startRow, 9, fld.count, 2).setNumberFormat('$#,##0').setHorizontalAlignment('right');
+        sh.getRange(fld.startRow, 9, fld.count, 1).setFontWeight('bold');
+        sh.getRange(fld.startRow, 11, fld.count, 1).setFontSize(9);
+        sh.getRange(fld.startRow, 12, fld.count, 1).setNumberFormat('@').setHorizontalAlignment('center').setRichTextValues(links);
+        sh.getRange(fld.startRow, 13, fld.count, 1).setHorizontalAlignment('center').setDataValidation(ynRule);
+        sh.getRange(fld.startRow, 14, fld.count, 2).setHorizontalAlignment('right');
+        sh.setRowHeights(fld.startRow, fld.count, 34);
+      });
+    } else {
+      sh.getRange(blk.startRow, 2, 1, HIST_COLS_V167 - 1).merge().setFontStyle('italic').setFontColor('#64748B');
+      sh.getRange(blk.startRow, 1, 1, HIST_COLS_V167).setBackground('#F8FAFC');
+      sh.setRowHeight(blk.startRow, 24);
+    }
+
+    try {
+      sh.getRange(blk.startRow, 1, blk.count, 1).shiftRowGroupDepth(1);
+      if (blk.hasItems) {
+        blk.folders.forEach(fld => {
+          sh.getRange(fld.startRow, 1, fld.count, 1).shiftRowGroupDepth(1);
+        });
+      }
+      const grp = sh.getRowGroup(blk.startRow, 1);
+      if (grp) {
+        if (blk.isToday) grp.expand();
+        else grp.collapse();
+      }
+    } catch (ge) {}
+  });
+}
+function processDailyArchiveAndEmailV162_(ss, liveObj) {
+  const cfg = readSettingsV150_(ss);
+  const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
+  const now = new Date();
+  const dateStr = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  const timeStr = Utilities.formatDate(now, tz, 'HH:mm');
+  const m = liveObj.meta || {};
+  const btcText = m.btcBrief || ('BTC 1H/4H: ' + (m.btc || ''));
+
+  const existingHist = ss.getSheetByName(TAB_HISTORY_V166);
+  const byDate = readAllHistoryBlocksV166_(ss, existingHist);
+  const histSh = ensureHistoryTabV166_(ss, dateStr, timeStr, btcText);
+  if (!byDate[dateStr]) byDate[dateStr] = [];
+
+  const funnelLabels = {
+    BTC: '0. BTC PRO',
+    CL: '1. Крипто LONG',
+    CS: '2. Крипто SHORT',
+    TL: '3. TradFi LONG',
+    TS: '4. TradFi SHORT',
+    SL: '5. Акции LONG',
+    SS: '6. Акции SHORT'
+  };
+  const allCurrent = [];
+  ['BTC', 'CL', 'CS', 'TL', 'TS', 'SL', 'SS'].forEach(key => {
+    const spec = SPECS_V7[key];
+    const isLong = (key === 'CL' || key === 'TL' || key === 'SL');
+    const tabSh = ss.getSheetByName(spec.tab);
+    const defaultMinVol = (key === 'CL' || key === 'CS') ? (cfg.minVolCrypto || 0) : ((key === 'TL' || key === 'TS' || key === 'SL' || key === 'SS') ? (cfg.minVolTradfi || 0) : 0);
+    const rawB3 = tabSh ? tabSh.getRange('B3').getValue() : '';
+    const minVol = (rawB3 !== '' && rawB3 !== null && !isNaN(Number(rawB3))) ? Math.max(0, Number(rawB3)) : defaultMinVol;
+
+    (liveObj[key] || []).filter(s => s.qv >= minVol).forEach(s => {
+      const plusCnt = s.pluses ? s.pluses.split(',').length : 0;
+      const isAPlus = (!s.warnBg) && (s.oiBoost || (s.qv >= 1000000 && (s.rank === 1 || (s.rank === 2 && s.distPct <= 0.60 && (s.pluses.indexOf('Объём↑') >= 0 || plusCnt >= 4)))));
+      const grade = isAPlus ? '\uD83D\uDD25 A+' : '⭐ B';
+      const stShow = (s.distPct > 0 && String(s.status || '').indexOf('ГОТОВ') >= 0) ? (s.status + ' (' + s.distPct + '%)') : String(s.status || '');
+      const pm = '[' + grade + '] ' + (s.pluses || '') + (s.minuses && s.minuses !== 'Чисто' ? (' | ⚠ ' + s.minuses) : '');
+      const vol1h = parseVol1hV174_(s, s.pluses);
+      allCurrent.push({
+        time: timeStr, funnel: funnelLabels[key], sym: String(s.sym || ''),
+        grade: grade, isAPlus: isAPlus, mode: String(s.mode || ''), tf: String(s.tf || ''),
+        status: stShow, price: s.price || 0, vol1h: vol1h,
+        qv: s.qv || 0, pm: pm, taken: '', factEntry: '', factR: '',
+        sigKey: funnelLabels[key] + '|' + String(s.sym || '') + '|' + String(s.mode || '') + '|' + String(s.tf || '')
+      });
+    });
+  });
+
+  const props = PropertiesService.getScriptProperties();
+  const sentPropKey = 'SENT_SIGS_' + dateStr;
+  let sentSet = {};
+  try { sentSet = JSON.parse(props.getProperty(sentPropKey) || '{}'); } catch (e) { sentSet = {}; }
+
+  const newForEmail = [];
+  allCurrent.forEach(item => {
+    const ex = byDate[dateStr].find(x => x.sigKey === item.sigKey);
+    if (ex) {
+      const firstT = String(ex.time || '').split('→')[0].trim() || timeStr;
+      ex.time = (firstT === timeStr) ? firstT : (firstT + ' → ' + timeStr);
+      ex.status = item.status;
+      ex.price = item.price;
+      ex.grade = item.grade;
+      ex.isAPlus = item.isAPlus;
+      if (item.vol1h > 0) ex.vol1h = item.vol1h;
+      if (item.qv > 0) ex.qv = item.qv;
+      if (item.pm) ex.pm = item.pm;
+    } else {
+      byDate[dateStr].push(item);
+      if (!sentSet[item.sigKey]) {
+        newForEmail.push(item);
+        sentSet[item.sigKey] = timeStr;
+      }
+    }
+  });
+
+  renderHistoryTabV166_(histSh, byDate, dateStr, cfg.keepDailyDays);
+
+  if (newForEmail.length) {
+    try {
+      let ser = JSON.stringify(sentSet);
+      if (ser.length > 8000) {
+        const ks = Object.keys(sentSet);
+        const trimmed = {};
+        ks.slice(-120).forEach(k => { trimmed[k] = sentSet[k]; });
+        ser = JSON.stringify(trimmed);
+      }
+      props.setProperty(sentPropKey, ser);
+      Object.keys(props.getProperties()).forEach(pk => {
+        if (pk.indexOf('SENT_SIGS_') === 0 && pk !== sentPropKey) props.deleteProperty(pk);
+      });
+    } catch (pe) {
+      Logger.log('SENT_SIGS save error: ' + pe);
+    }
+    if (cfg.emailEnabled) {
+      try {
+        if (MailApp.getRemainingDailyQuota() > 0) {
+          sendSignalEmailV162_(ss, cfg, newForEmail, dateStr + ' ' + timeStr, btcText);
+        }
+      } catch (me) {
+        Logger.log('Email quota/send error: ' + me);
+      }
+    }
+  }
+}
+
+function escHtmlV162_(v) {
+  return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function sendSignalEmailV162_(ss, cfg, signals, whenStr, btcText) {
+  const recipient = cfg.emailTo || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
+  if (!recipient) return;
+
+  const tickers = signals.slice(0, 4).map(s => s.sym + ' (' + s.tf + ')').join(', ') + (signals.length > 4 ? ' +' + (signals.length - 4) : '');
+  const subject = '\uD83D\uDD25 Bitunix PRO: ' + signals.length + ' нов. сигнал(ов) — ' + tickers;
+
+  const rowsHtml = signals.map(s => {
+    const url = 'https://www.bitunix.com/contract-trade/' + encodeURIComponent(s.sym);
+    const bg = s.isAPlus ? '#f0fdf4' : '#ffffff';
+    return '<tr style="background:' + bg + ';">' +
+      '<td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">' + escHtmlV162_(s.funnel) + '</td>' +
+      '<td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">' + escHtmlV162_(s.sym + ' ' + s.grade) + '</td>' +
+      '<td style="padding:8px;border:1px solid #cbd5e1;">' + escHtmlV162_(s.mode + ' · ' + s.tf) + '</td>' +
+      '<td style="padding:8px;border:1px solid #cbd5e1;">' + escHtmlV162_(s.status) + '</td>' +
+      '<td style="padding:8px;border:1px solid #cbd5e1;text-align:right;">Цена: <b>' + escHtmlV162_(s.price) + '</b><br>Объём 1ч: <b style="color:#0369a1;">$' + escHtmlV162_(Math.round(s.vol1h || 0).toLocaleString('en-US')) + '</b><br>Объём 24ч: $' + escHtmlV162_(Math.round(s.qv || 0).toLocaleString('en-US')) + '</td>' +
+      '<td style="padding:8px;border:1px solid #cbd5e1;font-size:12px;">' + escHtmlV162_(s.pm) + '</td>' +
+      '<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;"><a href="' + url + '" style="color:#1d4ed8;font-weight:bold;">Открыть</a></td>' +
+    '</tr>';
+  }).join('');
+
+  const htmlBody =
+    '<div style="font-family:Arial,sans-serif;color:#0f172a;">' +
+      '<h2 style="margin:0 0 8px;">⚡ Новые сигналы Bitunix PRO v18.3 (' + escHtmlV162_(whenStr) + ')</h2>' +
+      '<p style="margin:0 0 12px;padding:10px;background:#eff6ff;border-left:4px solid #1d4ed8;font-size:13px;"><b>\uD83E\uDDED Контекст BTC:</b> ' + escHtmlV162_(btcText || '—') + '</p>' +
+      '<table style="border-collapse:collapse;width:100%;font-size:13px;">' +
+        '<thead><tr style="background:#1e293b;color:#ffffff;">' +
+          '<th style="padding:8px;border:1px solid #cbd5e1;">Воронка</th>' +
+          '<th style="padding:8px;border:1px solid #cbd5e1;">Тикер</th>' +
+          '<th style="padding:8px;border:1px solid #cbd5e1;">Режим / ТФ</th>' +
+          '<th style="padding:8px;border:1px solid #cbd5e1;">Статус</th>' +
+          '<th style="padding:8px;border:1px solid #cbd5e1;">Цена / Объёмы</th>' +
+          '<th style="padding:8px;border:1px solid #cbd5e1;">Плюсы / OI</th>' +
+          '<th style="padding:8px;border:1px solid #cbd5e1;">График</th>' +
+        '</tr></thead>' +
+        '<tbody>' + rowsHtml + '</tbody>' +
+      '</table>' +
+      '<p style="margin:14px 0 0;font-size:13px;">\uD83D\uDCCA <a href="' + ss.getUrl() + '" style="color:#1d4ed8;font-weight:bold;">Открыть таблицу «Тест воронки Bitunix»</a> (сигнал также сохранён в дневной вкладке \uD83D\uDCC5).</p>' +
+    '</div>';
+
+  const plainBody = signals.map(s =>
+    s.funnel + ' | ' + s.sym + ' ' + s.grade + ' | ' + s.mode + ' ' + s.tf + ' | ' + s.status + ' | Цена: ' + s.price + ' | Объём 1ч: $' + Math.round(s.vol1h || 0) + ' | Объём 24ч: $' + Math.round(s.qv || 0) + ' | ' + s.pm + ' | https://www.bitunix.com/contract-trade/' + s.sym
+  ).join('\n');
+
+  MailApp.sendEmail({
+    to: recipient,
+    subject: subject,
+    body: 'Новые сигналы Bitunix PRO (' + whenStr + '):\n\n' + plainBody + '\n\nТаблица: ' + ss.getUrl(),
+    htmlBody: htmlBody
+  });
+}
+
+function testEmailAlertV162() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const cfg = readSettingsV150_(ss);
+  const recipient = cfg.emailTo || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
+  const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
+  const nowStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+
+  // Сразу создадим и проверим сегодняшнюю дневную вкладку \uD83D\uDCC5
+  const hSh = ensureHistoryTabV166_(ss, nowStr.slice(0, 10), nowStr.slice(11), 'Проверка единой вкладки истории и почты');
+  const byD = readAllHistoryBlocksV166_(ss, hSh);
+  renderHistoryTabV166_(hSh, byD, nowStr.slice(0, 10), cfg.keepDailyDays);
+
+  MailApp.sendEmail({
+    to: recipient,
+    subject: '✅ Тест уведомлений Bitunix PRO v16.2 работает!',
+    body: 'Почтовые уведомления Bitunix PRO v16.2 подключены (' + nowStr + '). Таблица: ' + ss.getUrl(),
+    htmlBody:
+      '<div style="font-family:Arial,sans-serif;color:#0f172a;">' +
+        '<h3>✅ Почтовые уведомления Bitunix PRO v16.2 подключены!</h3>' +
+        '<p>Время проверки: <b>' + nowStr + '</b></p>' +
+        '<p>Теперь при каждом новом сигнале с GitHub (24/7) тебе сразу придёт письмо, а сам сигнал навсегда сохранится в дневной вкладке <b>\uD83D\uDCC5 ' + nowStr.slice(0, 10) + '</b>.</p>' +
+        '<p><a href="' + ss.getUrl() + '">Открыть таблицу Bitunix PRO</a></p>' +
+      '</div>'
+  });
+  ss.toast('Тестовое письмо отправлено на ' + recipient + ' + создана вкладка \uD83D\uDCC5 ' + nowStr.slice(0, 10), '✅ Готово', 8);
 }
 
 
-ETF_COMM_SET = {
-    "CLUSDT", "NGUSDT", "BRENTUSDT", "WTIUSDT", "NATGASUSDT", "COPPERUSDT", "USOUSDT",
-    "XAGUSDT", "XAUUSDT", "XAUTUSDT", "XPTUSDT", "XPDUSDT", "GLDUSDT", "SLVUSDT",
-    "SPYUSDT", "QQQUSDT", "IWMUSDT", "TLTUSDT", "TBTUSDT", "TMFUSDT",
-    "SOXLUSDT", "SOXSUSDT", "TQQQUSDT", "SQQQUSDT", "UVXYUSDT", "AMDLUSDT", "NVDLUSDT", "TSLLUSDT", "MSTUUSDT", "TZAUSDT",
-    "SMHUSDT", "SOXXUSDT", "XLEUSDT", "XBIUSDT", "GDXUSDT", "URNMUSDT", "IGVUSDT", "SHLDUSDT", "ARTYUSDT",
-    "EWJUSDT", "EWYUSDT", "EWTUSDT", "EWZUSDT", "EWZSUSDT", "EIDOUSDT", "KODEX200USDT",
-    "IBITUSDT", "BITOUSDT", "BWETUSDT"
+// ===================== ОТСЛЕЖИВАНИЕ ЛИСТИНГОВ И ДЕЛИСТИНГОВ BITUNIX (v16.4) =====================
+const TAB_LISTINGS_V164 = '\uD83C\uDD95 ЛИСТИНГ / ДЕЛИСТИНГ';
+
+function saveChunkedPropV164_(props, prefix, text) {
+  const chunkSize = 6000;
+  const oldKeys = Object.keys(props.getProperties()).filter(k => k.indexOf(prefix) === 0);
+  const chunks = [];
+  for (let i = 0; i < text.length; i += chunkSize) chunks.push(text.slice(i, i + chunkSize));
+  const payload = {};
+  payload[prefix + 'COUNT'] = String(chunks.length);
+  for (let i = 0; i < chunks.length; i++) payload[prefix + i] = chunks[i];
+  props.setProperties(payload, false);
+  oldKeys.forEach(k => { if (!(k in payload)) props.deleteProperty(k); });
 }
 
-
-def is_tradfi(sym: str) -> bool:
-    if sym in ("SPXUSDT", "DIAUSDT") or sym.startswith("TEST"):
-        return False
-    return (
-        sym in TRADFI_SET
-        or sym.startswith(("CSOP", "KODEX", "SAMSUNG"))
-        or sym.endswith(("STOCKUSDT", "SOLUTIONSUSDT"))
-    )
-
-
-def is_etf_comm(sym: str) -> bool:
-    return sym in ETF_COMM_SET or sym.startswith(("CSOP", "KODEX"))
-
-
-ASIA_STOCKS_SET = {
-    "SAMSUNGUSDT", "SAMSUNGEMUSDT", "SKHYNIXUSDT", "SKHYUSDT", "HYUNDAIUSDT", "NAVERUSDT",
-    "LGEUSDT", "HANMIUSDT", "BYDUSDT", "TENCENTUSDT", "XIAOMIUSDT", "MEITUANUSDT",
-    "POPMARTUSDT", "SONYUSDT", "BABAUSDT", "JDUSDT", "PDDUSDT", "NIOUSDT", "FUTUUSDT",
-    "ZHIPUUSDT", "MINIMAXUSDT", "UNITREEUSDT", "ZHONGJIUSDT", "BZUSDT", "SHEINUSDT",
-    "TSMUSDT", "KORUUSDT"
+function loadChunkedPropV164_(props, prefix) {
+  const cnt = Number(props.getProperty(prefix + 'COUNT') || 0);
+  if (!cnt) return '';
+  let out = '';
+  for (let i = 0; i < cnt; i++) out += (props.getProperty(prefix + i) || '');
+  return out;
 }
 
+function ensureListingsTabV164_(ss, statusLine) {
+  let sh = ss.getSheetByName(TAB_LISTINGS_V164);
+  if (!sh) {
+    sh = ss.insertSheet(TAB_LISTINGS_V164, ss.getSheets().length);
+    const hdr = [
+      ['\uD83C\uDD95 МОНИТОРИНГ ЛИСТИНГОВ И ДЕЛИСТИНГОВ BITUNIX (новые монеты добавляются в анализ автоматически!)', '', '', '', '', ''],
+      [statusLine || 'Отслеживание активно 24/7', '', '', '', '', ''],
+      ['Дата и время', 'Событие', 'Тикер', 'Рынок', 'Статус анализа', 'График Bitunix']
+    ];
+    sh.getRange(1, 1, 3, 6).setValues(hdr)
+      .setFontFamily('Arial').setFontSize(10).setVerticalAlignment('middle')
+      .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+      .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+    sh.getRange(1, 1, 1, 6).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11);
+    sh.getRange(2, 1, 1, 6).merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold').setFontSize(9.5);
+    sh.getRange(3, 1, 1, 6).setBackground('#1D4ED8').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    const widths = [145, 140, 145, 95, 310, 145];
+    for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
+    sh.setRowHeight(1, 30);
+    sh.setRowHeight(2, 26);
+    sh.setRowHeight(3, 28);
+    sh.setFrozenRows(3);
+  } else if (statusLine) {
+    sh.getRange(2, 1).setValue(statusLine);
+  }
+  return sh;
+}
 
-def is_asia_stock(sym: str) -> bool:
-    return sym in ASIA_STOCKS_SET or sym.startswith(("SAMSUNG", "SKHY"))
+function processListingsAndDelistingsV164_(ss, liveObj) {
+  const m = liveObj.meta || {};
+  const cSyms = Array.isArray(m.cryptoSyms) ? m.cryptoSyms : [];
+  const tSyms = Array.isArray(m.tradfiSyms) ? m.tradfiSyms : [];
+  const totalNow = cSyms.length + tSyms.length;
+  // Защита от временного сбоя API Bitunix (не шлём ложные делистинги при неполном ответе)
+  if (totalNow < 400) return;
 
+  const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
+  const nowStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+  const statusLine = 'Активно на бирже Bitunix: ' + cSyms.length + ' Крипто + ' + tSyms.length + ' TradFi = ' + totalNow + ' пар | Проверено: ' + nowStr;
+  const sh = ensureListingsTabV164_(ss, statusLine);
 
-def resample_4h_from_1h(c1h):
-    """Точная сборка закрытых 4H-свечей из 1H (экономит ~220 HTTP-запросов для TradFi без потерь)."""
-    if not c1h:
-        return []
-    buckets = {}
-    for x in c1h:
-        b = (x["t"] // 14400000) * 14400000
-        if b not in buckets:
-            buckets[b] = {"t": b, "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"], "v": x["v"], "cnt": 1}
-        else:
-            cur = buckets[b]
-            if x["h"] > cur["h"]: cur["h"] = x["h"]
-            if x["l"] < cur["l"]: cur["l"] = x["l"]
-            cur["c"] = x["c"]
-            cur["v"] += x["v"]
-            cur["cnt"] += 1
-    out = [buckets[k] for k in sorted(buckets.keys()) if buckets[k]["cnt"] == 4]
-    return out
+  const curMap = {};
+  cSyms.forEach(s => { curMap[s] = 'Крипто'; });
+  tSyms.forEach(s => { curMap[s] = 'TradFi'; });
 
+  const props = PropertiesService.getScriptProperties();
+  const prevRaw = loadChunkedPropV164_(props, 'BITUNIX_UNIV_V164_');
+  const curSerialized = Object.keys(curMap).sort().map(s => s + ':' + curMap[s]).join(',');
 
-def resample_1d_from_4h(c4h, forming_bar=None):
-    """Точная сборка 1D-свечей из 200 свечей 4H (~33 дня); forming_bar обновляет только текущий день today_tr (фикс 03–07 МСК)."""
-    if not c4h:
-        return []
-    buckets = {}
-    src = list(c4h) + ([forming_bar] if forming_bar else [])
-    for x in src:
-        b = (x["t"] // 86400000) * 86400000
-        if b not in buckets:
-            buckets[b] = {"t": b, "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"], "v": x["v"], "cnt": 1}
-        else:
-            cur = buckets[b]
-            if x["h"] > cur["h"]: cur["h"] = x["h"]
-            if x["l"] < cur["l"]: cur["l"] = x["l"]
-            cur["c"] = x["c"]
-            cur["v"] += x["v"]
-            cur["cnt"] += 1
-    ks = sorted(buckets.keys())
-    return [buckets[k] for i, k in enumerate(ks) if buckets[k]["cnt"] == 6 or i == len(ks) - 1]
+  if (!prevRaw) {
+    // Первый запуск — сохраняем базовый снимок без спама
+    saveChunkedPropV164_(props, 'BITUNIX_UNIV_V164_', curSerializedSafe);
+    return;
+  }
 
+  const prevMap = {};
+  prevRaw.split(',').forEach(pair => {
+    const idx = pair.indexOf(':');
+    if (idx > 0) prevMap[pair.slice(0, idx)] = pair.slice(idx + 1);
+  });
 
-def get_json(url: str, timeout: int = 10, retries: int = 4):
-    is_bitunix = url.startswith(BASE)
-    delays = (0.5, 1.1, 2.0, 3.2)
-    for attempt in range(retries + 1):
-        if is_bitunix:
-            BITUNIX_LIMITER.acquire()
-        _bump_stat("req")
-        try:
-            r = get_session().get(url, timeout=timeout)
-            if r.status_code == 200:
-                j = r.json()
-                if is_bitunix and isinstance(j, dict) and j.get("code") not in (None, 0, "0"):
-                    code_s = str(j.get("code") or "")
-                    msg_s = str(j.get("msg") or j.get("message") or "").lower()
-                    is_rl = ("429" in code_s) or ("limit" in msg_s) or ("too many" in msg_s) or ("frequent" in msg_s) or ("rate" in msg_s)
-                    if is_rl:
-                        _bump_stat("http_429")
-                        BITUNIX_LIMITER.on_429(0.25)
-                        if attempt < retries:
-                            time.sleep(delays[min(attempt, len(delays) - 1)] + random.uniform(0.05, 0.35))
-                            continue
-                    _bump_stat("http_err")
-                    return None
-                if is_bitunix:
-                    BITUNIX_LIMITER.on_ok()
-                _bump_stat("ok")
-                return j
-            if r.status_code == 429:
-                _bump_stat("http_429")
-                if is_bitunix:
-                    BITUNIX_LIMITER.on_429(0.30)
-                if attempt < retries:
-                    ra = r.headers.get("Retry-After")
-                    base_w = float(ra) if (ra and ra.replace(".", "", 1).isdigit()) else delays[min(attempt, len(delays) - 1)]
-                    time.sleep(min(base_w, 8.0) + random.uniform(0.05, 0.35))
-                    continue
-                return None
-            if r.status_code >= 500:
-                _bump_stat("http_err")
-                if attempt < retries:
-                    time.sleep(delays[min(attempt, len(delays) - 1)] + random.uniform(0.05, 0.3))
-                    continue
-                return None
-            _bump_stat("http_err")
-            return None
-        except Exception:
-            _bump_stat("exc")
-            if attempt < retries:
-                time.sleep(delays[min(attempt, len(delays) - 1)] + random.uniform(0.05, 0.3))
-                continue
-    return None
+  const added = [];
+  const removedRaw = [];
+  Object.keys(curMap).forEach(s => { if (!prevMap[s]) added.push({ sym: s, mkt: curMap[s] }); });
+  Object.keys(prevMap).forEach(s => { if (!curMap[s]) removedRaw.push({ sym: s, mkt: prevMap[s] }); });
 
-
-def load_sheet_config():
-    cfg = dict(DEFAULT_CFG)
-    if not WEBHOOK_URL:
-        return cfg
-    for attempt in range(3):
-        try:
-            r = get_session().get(WEBHOOK_URL, params={"action": "config", "secret": WEBHOOK_SECRET}, timeout=18)
-            if r.status_code == 200:
-                j = r.json()
-                if isinstance(j, dict) and j.get("ok") and isinstance(j.get("config"), dict):
-                    cfg.update(j["config"])
-                    print("Loaded config from Sheet ⚙️ НАСТРОЙКИ:", cfg)
-                    return cfg
-        except Exception as e:
-            print(f"Config fetch attempt {attempt + 1} failed:", e)
-        if attempt < 2:
-            time.sleep(2.0 * (attempt + 1))
-    print("Config fetch fallback to defaults")
-    return cfg
-
-
-def post_webhook_with_retry(payload):
-    if not WEBHOOK_URL:
-        return
-    for attempt in range(4):
-        try:
-            r = get_session().post(WEBHOOK_URL, json=payload, timeout=35)
-            txt = (r.text or "")[:200]
-            if r.status_code == 200 and '"ok":true' in txt.replace(" ", "").lower():
-                print("Webhook OK:", r.status_code, txt)
-                return
-            print(f"Webhook attempt {attempt + 1} non-ok:", r.status_code, txt)
-        except Exception as e:
-            print(f"Webhook attempt {attempt + 1} error:", e)
-        if attempt < 3:
-            time.sleep(2.5 * (attempt + 1))
-    print("ERROR: All 4 webhook attempts failed — failing job so GitHub alerts user!")
-    sys.exit(1)
-
-
-def fetch_klines(sym: str, interval: str, limit: int, return_forming: bool = False):
-    j = get_json(f"{BASE}/api/v1/futures/market/kline?symbol={sym}&interval={interval}&limit={limit}")
-    if not j or not isinstance(j.get("data"), list):
-        return ([], None) if return_forming else []
-    iv_ms = {"15m": 900000, "1h": 3600000, "4h": 14400000, "1d": 86400000}.get(interval, 3600000)
-    now_ms = int(time.time() * 1000)
-    out = []
-    for k in j["data"]:
-        try:
-            t = int(k.get("time", 0))
-            o, h, l, c = float(k["open"]), float(k["high"]), float(k["low"]), float(k["close"])
-            qv_bar = float(k.get("quoteVol") or 0.0)
-            v = qv_bar if qv_bar > 0 else (float(k.get("baseVol") or 0.0) * c)
-            if o > 0 and h >= l:
-                out.append({"t": t, "o": o, "h": h, "l": l, "c": c, "v": v})
-        except Exception:
-            continue
-    out.sort(key=lambda x: x["t"])
-    forming = None
-    if out and (now_ms - out[-1]["t"]) < iv_ms * 0.98 and interval != "1d":
-        forming = out.pop()
-    return (out, forming) if return_forming else out
-
-
-def calc_ema(vals, period: int):
-    if not vals:
-        return []
-    k = 2.0 / (period + 1)
-    out = [vals[0]]
-    for x in vals[1:]:
-        out.append(x * k + out[-1] * (1.0 - k))
-    return out
-
-
-def calc_atr(candles, period: int = 14):
-    n = len(candles)
-    if n == 0:
-        return []
-    tr = [candles[0]["h"] - candles[0]["l"]]
-    for i in range(1, n):
-        h, l, pc = candles[i]["h"], candles[i]["l"], candles[i - 1]["c"]
-        tr.append(max(h - l, abs(h - pc), abs(l - pc)))
-    out = [tr[0]]
-    for i in range(1, n):
-        if i < period:
-            out.append(sum(tr[: i + 1]) / (i + 1))
-        else:
-            out.append((out[-1] * (period - 1) + tr[i]) / period)
-    return out
-
-
-def fmt_atr_num(val: float) -> str:
-    if val >= 100:
-        return f"{val:,.0f}"
-    if val >= 10:
-        return f"{val:.2f}"
-    if val >= 0.1:
-        return f"{val:.3f}"
-    return f"{val:.5f}"
-
-
-def fmt_vol_usd(val: float) -> str:
-    if val >= 1e9:
-        return f"${val/1e9:.2f}B"
-    if val >= 1e6:
-        return f"${val/1e6:.2f}M"
-    if val >= 1e3:
-        return f"${val/1e3:.0f}K"
-    return f"${val:.0f}"
-
-
-def calc_vol_1h_val(c15, c1h) -> float:
-    """Точный проторгованный объём в USD за последний час по закрытым барам (4×15M или закрытый 1H)."""
-    if c15 and len(c15) >= 4:
-        return round(sum(float(x.get("v") or 0.0) for x in c15[-4:]))
-    if c1h and len(c1h) >= 1:
-        return round(float(c1h[-1].get("v") or 0.0))
-    return 0.0
-
-
-def calc_clean_daily_atr5(c1d, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False) -> float:
-    """Модифицированный 5-дневный ATR (True Range по UTC-дням TV) без паранормальных баров и выходных TradFi."""
-    if not c1d or len(c1d) < 7:
-        return 0.0
-    closed_cnt = len(c1d) - 1
-    valid_trs = []
-    for i in range(1, closed_cnt):
-        bar = c1d[i]
-        if is_tradfi and bar.get("t", 0) > 0:
-            wd = datetime.fromtimestamp(bar["t"] / 1000.0, tz=timezone.utc).weekday()
-            if wd >= 5:  # Сб/Вс исключаем из расчёта базового 5D ATR для акций/ETF
-                continue
-        pc = c1d[i - 1]["c"]
-        tr = max(bar["h"] - bar["l"], abs(bar["h"] - pc), abs(bar["l"] - pc))
-        if tr > 0:
-            valid_trs.append(tr)
-    if not valid_trs:
-        return 0.0
-    ref = valid_trs[-20:]
-    sr = sorted(ref)
-    mid = len(sr) // 2
-    med = sr[mid] if len(sr) % 2 == 1 else (sr[mid - 1] + sr[mid]) / 2.0
-    if med <= 0:
-        return 0.0
-    lo, hi = med * lo_m, med * hi_m
-    clean = []
-    for tr in reversed(valid_trs):
-        if len(clean) >= 5:
-            break
-        if lo <= tr <= hi:
-            clean.append(tr)
-    if len(clean) < 3:
-        return 0.0  # Недостаточно реальных нормальных дней — без подмены медианой!
-    return sum(clean) / float(len(clean))
-
-
-def analyze_cvd(candles):
-    """Точная реализация Cumulative Delta Volume (LonesomeTheBlue + Heikin Ashi) по эталону TradingView."""
-    n = len(candles)
-    if n < 15:
-        return {"dir": "FLAT", "haDir": "FLAT", "bullDiv": False, "bearDiv": False}
-    cvd, cum = [], 0.0
-    ha_open = None
-    ha_close_prev = None
-    ha_bull = False
-    for c in candles:
-        h, l, o, cl, v = c["h"], c["l"], c["o"], c["c"], c["v"]
-        prev_cum = cum
-        if v > 0:
-            tw = max(h - max(o, cl), 0.0)
-            bw = max(min(o, cl) - l, 0.0)
-            body = abs(cl - o)
-            denom = tw + bw + body
-            rate = (0.5 * (tw + bw + 2.0 * body) / denom) if denom > 0 else 0.5
-            delta = (v * rate) if cl >= o else (-v * rate)
-            cum += delta
-        cvd.append(cum)
-        co, cc = prev_cum, cum
-        ch, cl_v = max(co, cc), min(co, cc)
-        ha_close = (co + ch + cl_v + cc) / 4.0
-        if ha_open is None:
-            ha_open = (co + cc) / 2.0
-        else:
-            ha_open = (ha_open + ha_close_prev) / 2.0
-        ha_close_prev = ha_close
-        ha_bull = (ha_open <= ha_close)
-    ha_d = "UP" if ha_bull else "DOWN"
-    d = "UP" if cvd[-1] > cvd[-7] else ("DOWN" if cvd[-1] < cvd[-7] else "FLAT")
-    p1, p2, c1, c2 = candles[-14:-7], candles[-7:], cvd[-14:-7], cvd[-7:]
-    bull_div = min(x["l"] for x in p2) < min(x["l"] for x in p1) and min(c2) > min(c1)
-    bear_div = max(x["h"] for x in p2) > max(x["h"] for x in p1) and max(c2) < max(c1)
-    return {"dir": d, "haDir": ha_d, "bullDiv": bull_div, "bearDiv": bear_div}
-
-
-def trend_from_klines(candles, fast: int = 9, slow: int = 21) -> str:
-    if len(candles) < max(25, slow + 2):
-        return "FLAT"
-    closes = [x["c"] for x in candles]
-    ef, es = calc_ema(closes, fast)[-1], calc_ema(closes, slow)[-1]
-    return "UP" if ef > es * 1.001 else ("DOWN" if ef < es * 0.999 else "FLAT")
-
-
-def get_context_4h1d(c1d, c4h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False):
-    """Быстрый контекст по 1D+4H без запроса 1H (экономит ~400 HTTP-запросов Bitunix без единого пропуска)."""
-    if (not c1d) or (not c4h) or len(c1d) < 7 or len(c4h) < 10:
-        return None
-    dc = [x["c"] for x in c1d[:-1]] if len(c1d) >= 22 else [x["c"] for x in c1d]
-    df, ds = calc_ema(dc, 7)[-1], calc_ema(dc, 21)[-1]
-    a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
-    day_bar = c1d[-1]
-    prev_c = c1d[-2]["c"] if len(c1d) >= 2 else day_bar["o"]
-    today_tr = max(day_bar["h"] - day_bar["l"], abs(day_bar["h"] - prev_c), abs(day_bar["l"] - prev_c))
-    if a1d <= 0:
-        return None
-    atr_pct = (today_tr / a1d) * 100.0
-    atr_txt = f"{int(round(atr_pct))}% ({fmt_atr_num(today_tr)}/{fmt_atr_num(a1d)})"
-    lb4 = c4h[-25:]
-    hi4, lo4 = max(x["h"] for x in lb4), min(x["l"] for x in lb4)
-    if hi4 <= lo4:
-        return None
-    price = c4h[-1]["c"]
-    pos4 = (price - lo4) / (hi4 - lo4)
-    return {"atrPct": atr_pct, "atr5d": a1d, "todayTr": today_tr, "atrTxt": atr_txt, "d1Up": df > ds, "d1Dn": df < ds, "pos4": pos4}
-
-
-def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False):
-    if (not c1d) or (not c4h) or (not c1h) or len(c1d) < 7 or len(c4h) < 10 or len(c1h) < 22:
-        return None
-    dc = [x["c"] for x in c1d[:-1]] if len(c1d) >= 22 else [x["c"] for x in c1d]
-    df, ds = calc_ema(dc, 7)[-1], calc_ema(dc, 21)[-1]
-    a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
-    day_bar = c1d[-1]
-    prev_c = c1d[-2]["c"] if len(c1d) >= 2 else day_bar["o"]
-    today_tr = max(day_bar["h"] - day_bar["l"], abs(day_bar["h"] - prev_c), abs(day_bar["l"] - prev_c))
-    if a1d <= 0:
-        return None
-    atr_pct = (today_tr / a1d) * 100.0
-    atr_txt = f"{int(round(atr_pct))}% ({fmt_atr_num(today_tr)}/{fmt_atr_num(a1d)})"
-    hc = [x["c"] for x in c1h]
-    hf, hs = calc_ema(hc, 9)[-1], calc_ema(hc, 21)[-1]
-    a1h = calc_atr(c1h, 14)[-1]
-    lb4 = c4h[-25:]
-    hi4, lo4 = max(x["h"] for x in lb4), min(x["l"] for x in lb4)
-    if hi4 <= lo4 or a1h <= 0:
-        return None  # Мёртвый/плоский график — отсеиваем без подмены pos4=0.5!
-    pos4 = (price - lo4) / (hi4 - lo4)
-    b_slice = c1h[-7:-1]
-    base1h = (max(x["h"] for x in b_slice) - min(x["l"] for x in b_slice)) <= (a1h * 1.65)
-    return {"atrPct": atr_pct, "atr5d": a1d, "todayTr": today_tr, "atrTxt": atr_txt, "d1Up": df > ds, "d1Dn": df < ds, "h1Up": hf > hs, "h1Dn": hf < hs, "pos4": pos4, "base1h": base1h}
-
-
-def analyze_break(direction: str, candles, max_dist_pct: float = 0.8, rr_mult: float = 2.0):
-    if len(candles) < 40:
-        return None
-    a = calc_atr(candles, 14)[-1]
-    if a <= 0:
-        return None
-    bar, prev = candles[-1], candles[-2]
-    lb = candles[-37:-1]
-    lvl = max(x["h"] for x in lb) if direction == "LONG" else min(x["l"] for x in lb)
-    price = bar["c"]
-    dist_pct = abs(price - lvl) / price * 100.0
-    if direction == "LONG":
-        broke = bar["c"] > lvl and prev["c"] <= lvl * 1.002
-        near = (lvl >= bar["c"]) and ((lvl - bar["c"]) / bar["c"] <= max_dist_pct / 100.0)
-    else:
-        broke = bar["c"] < lvl and prev["c"] >= lvl * 0.998
-        near = (bar["c"] >= lvl) and ((bar["c"] - lvl) / bar["c"] <= max_dist_pct / 100.0)
-    if not (broke or near):
-        return None
-    last6 = candles[-6:]
-    rng6 = max(x["h"] for x in last6) - min(x["l"] for x in last6)
-    avg_b = sum(x["h"] - x["l"] for x in last6) / 6.0
-    m_chop = (rng6 < a * 1.15) or (avg_b < a * 0.45)
-    vols = [x["v"] for x in candles[-21:-1] if x["v"] > 0]
-    avg_v = sum(vols) / len(vols) if vols else 0.0
-    vol_r = (bar["v"] / avg_v) if (avg_v > 0 and bar["v"] > 0) else 0.0
-    p_big = (bar["h"] - bar["l"]) >= a * 1.25
-    b3 = candles[-4:-1]
-    p_podzh = (b3[0]["l"] <= b3[1]["l"] <= b3[2]["l"]) if direction == "LONG" else (b3[0]["h"] >= b3[1]["h"] >= b3[2]["h"])
-    pa_brk = (abs(bar["c"] - bar["o"]) >= (bar["h"] - bar["l"]) * 0.55) if (bar["h"] > bar["l"]) else False
-    stop_p = (min(bar["l"], prev["l"]) - 0.15 * a) if direction == "LONG" else (max(bar["h"], prev["h"]) + 0.15 * a)
-    stop_pct = abs(price - stop_p) / price * 100.0
-    tp_p = (price + rr_mult * (price - stop_p)) if direction == "LONG" else (price - rr_mult * (stop_p - price))
-    return {
-        "lvl": lvl, "price": price, "stopP": stop_p, "tpP": tp_p, "distPct": round(dist_pct, 2),
-        "status": "ВХОД (Пробой)" if broke else "ГОТОВ К ПРОБОЮ",
-        "rank": 1 if broke else 2, "mChop": m_chop, "volRatio": vol_r,
-        "pBigBars": p_big, "pPodzh": p_podzh, "paBrk": pa_brk, "stopPct": stop_pct
+  // Анти-фликер защита: делистинг подтверждается ТОЛЬКО если тикер отсутствовал 2 запуска подряд!
+  const missPrev = {};
+  (props.getProperty('BITUNIX_MISS_V172_') || '').split(',').forEach(s => { if (s) missPrev[s] = true; });
+  const removed = [];
+  const missNext = [];
+  removedRaw.forEach(x => {
+    if (missPrev[x.sym]) {
+      removed.push(x);
+    } else {
+      missNext.push(x.sym);
+      curMap[x.sym] = x.mkt; // сохраняем в снимке до 2-го подтверждения
     }
+  });
+  props.setProperty('BITUNIX_MISS_V172_', missNext.join(','));
+  const curSerializedSafe = Object.keys(curMap).sort().map(s => s + ':' + curMap[s]).join(',');
 
-
-def analyze_lp(direction: str, candles, rr_mult: float = 2.0):
-    if len(candles) < 40:
-        return None
-    a = calc_atr(candles, 14)[-1]
-    if a <= 0:
-        return None
-    bar, prev = candles[-1], candles[-2]
-    lb = candles[-37:-1]
-    lvl = min(x["l"] for x in lb) if direction == "LONG" else max(x["h"] for x in lb)
-    price = bar["c"]
-    if direction == "LONG":
-        is_lp = (bar["l"] < lvl and bar["c"] > lvl) or (prev["l"] < lvl and bar["c"] > lvl and bar["c"] > bar["o"])
-        stop_p = min(bar["l"], prev["l"]) - 0.15 * a
-    else:
-        is_lp = (bar["h"] > lvl and bar["c"] < lvl) or (prev["h"] > lvl and bar["c"] < lvl and bar["c"] < bar["o"])
-        stop_p = max(bar["h"], prev["h"]) + 0.15 * a
-    if not is_lp:
-        return None
-    last6 = candles[-6:]
-    m_chop = (max(x["h"] for x in last6) - min(x["l"] for x in last6)) < a * 1.1
-    vols = [x["v"] for x in candles[-21:-1] if x["v"] > 0]
-    avg_v = sum(vols) / len(vols) if vols else 0.0
-    vol_r = (bar["v"] / avg_v) if (avg_v > 0 and bar["v"] > 0) else 0.0
-    m_sharp = (prev["h"] - prev["l"]) > a * 1.9
-    b3 = candles[-4:-1]
-    p_bez = all(x["c"] < x["o"] for x in b3) if direction == "LONG" else all(x["c"] > x["o"] for x in b3)
-    rng_b = bar["h"] - bar["l"]
-    if rng_b > 0:
-        wick_r = ((min(bar["o"], bar["c"]) - bar["l"]) / rng_b) if direction == "LONG" else ((bar["h"] - max(bar["o"], bar["c"])) / rng_b)
-    else:
-        wick_r = 0.0
-    stop_pct = abs(price - stop_p) / price * 100.0
-    tp_p = (price + rr_mult * (price - stop_p)) if direction == "LONG" else (price - rr_mult * (stop_p - price))
-    return {
-        "lvl": lvl, "price": price, "stopP": stop_p, "tpP": tp_p, "distPct": round(abs(price - lvl) / price * 100.0, 2),
-        "status": "ВХОД (ЛП / Отбой)", "rank": 1, "mChop": m_chop,
-        "volRatio": vol_r, "mSharp": m_sharp, "pBez": p_bez, "stopPct": stop_pct, "wickRatio": round(wick_r, 3)
+  if (!added.length && !removed.length) {
+    if (curSerialized !== prevRaw) saveChunkedPropV164_(props, 'BITUNIX_UNIV_V164_', curSerializedSafe);
+    if (sh.getLastRow() < 4) {
+      sh.getRange(4, 1, 1, 6).setValues([[nowStr, 'Мониторинг 24/7', '—', 'Все (' + totalNow + ')', 'Новых листингов и делистингов пока не было (базовый снимок сохранён)', '']])
+        .setFontFamily('Arial').setFontSize(10).setFontStyle('italic').setFontColor('#64748B').setBackground('#F8FAFC');
+      sh.setRowHeight(4, 24);
     }
+    return;
+  }
 
+  // Если в 4-й строке стояла заглушка мониторинга — удаляем перед вставкой реального события
+  if (sh.getLastRow() >= 4 && String(sh.getRange(4, 2).getValue() || '') === 'Мониторинг 24/7') {
+    sh.deleteRow(4);
+  }
 
+  // Обновляем снимок
+  saveChunkedPropV164_(props, 'BITUNIX_UNIV_V164_', curSerializedSafe);
 
+  // Записываем события в таблицу (свежие сверху, начиная со строки 4)
+  const events = [];
+  added.forEach(x => events.push({
+    ev: '\uD83D\uDFE2 ЛИСТИНГ', sym: x.sym, mkt: x.mkt,
+    note: 'Автоматически добавлен в 24/7 анализ Bitunix', bg: '#F0FDF4', fc: '#166534'
+  }));
+  removed.forEach(x => events.push({
+    ev: '\uD83D\uDD34 ДЕЛИСТИНГ', sym: x.sym, mkt: x.mkt,
+    note: 'Удалён с биржи Bitunix (исключён из анализа)', bg: '#FEF2F2', fc: '#991B1B'
+  }));
 
-def analyze_swing_break_4h(direction: str, candles, max_dist_pct: float = 0.8, rr_mult: float = 2.0):
-    """Точная 1-в-1 копия бэктеста: пробой последнего подтверждённого 4H-свинга (k=3, Zero Lookahead)."""
-    n = len(candles)
-    if n < 30:
-        return None
-    a = calc_atr(candles, 14)[-1]
-    if a <= 0:
-        return None
-    # Находим последний подтверждённый свинг (индекс p <= n-5, подтверждён 3 правыми закрытыми свечами до n-2)
-    sw_lvl = None
-    for p in range(n - 5, 3, -1):
-        if direction == "LONG":
-            if candles[p]["h"] == max(candles[j]["h"] for j in range(p - 3, p + 4)):
-                sw_lvl = candles[p]["h"]
-                break
-        else:
-            if candles[p]["l"] == min(candles[j]["l"] for j in range(p - 3, p + 4)):
-                sw_lvl = candles[p]["l"]
-                break
-    if sw_lvl is None:
-        return None
-    bar, prev = candles[-1], candles[-2]
-    price = bar["c"]
-    dist_pct = abs(price - sw_lvl) / price * 100.0
-    if direction == "LONG":
-        broke = bar["c"] > sw_lvl and prev["c"] <= sw_lvl * 1.002
-        near = (sw_lvl >= bar["c"]) and ((sw_lvl - bar["c"]) / bar["c"] <= max_dist_pct / 100.0)
-        stop_p = min(bar["l"], prev["l"])
-    else:
-        broke = bar["c"] < sw_lvl and prev["c"] >= sw_lvl * 0.998
-        near = (bar["c"] >= sw_lvl) and ((bar["c"] - sw_lvl) / bar["c"] <= max_dist_pct / 100.0)
-        stop_p = max(bar["h"], prev["h"])
-    if not (broke or near):
-        return None
-    last6 = candles[-6:]
-    rng6 = max(x["h"] for x in last6) - min(x["l"] for x in last6)
-    sum6 = sum(x["h"] - x["l"] for x in last6)
-    m_chop = (rng6 > 0 and (sum6 / rng6) >= 3.2)
-    stop_pct = abs(price - stop_p) / price * 100.0
-    tp_p = (price + rr_mult * (price - stop_p)) if direction == "LONG" else (price - rr_mult * (stop_p - price))
-    return {
-        "lvl": sw_lvl, "price": price, "stopP": stop_p, "tpP": tp_p, "distPct": round(dist_pct, 2),
-        "status": "ВХОД (4H Свинг-пробой)" if broke else "ГОТОВ К 4H ПРОБОЮ",
-        "rank": 1 if broke else 2, "mChop": m_chop, "stopPct": stop_pct
+  sh.insertRowsBefore(4, events.length);
+  const vals = events.map(e => [nowStr, e.ev, e.sym, e.mkt, e.note, '']);
+  const rng = sh.getRange(4, 1, vals.length, 6);
+  rng.setValues(vals)
+    .setFontFamily('Arial').setFontSize(10).setVerticalAlignment('middle')
+    .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+    .setBorder(true, true, true, true, true, true, '#E2E8F0', SpreadsheetApp.BorderStyle.SOLID);
+
+  const bgs = events.map(e => [e.bg, e.bg, e.bg, e.bg, e.bg, e.bg]);
+  const fcs = events.map(e => ['#0F172A', e.fc, '#0F172A', '#0F172A', '#334155', '#1D4ED8']);
+  const links = events.map(e => [SpreadsheetApp.newRichTextValue().setText('Bitunix ' + e.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + e.sym).build()]);
+  rng.setBackgrounds(bgs).setFontColors(fcs);
+  sh.getRange(4, 1, vals.length, 2).setHorizontalAlignment('center');
+  sh.getRange(4, 2, vals.length, 2).setFontWeight('bold');
+  sh.getRange(4, 4, vals.length, 1).setHorizontalAlignment('center');
+  sh.getRange(4, 6, vals.length, 1).setHorizontalAlignment('center').setRichTextValues(links);
+  sh.setRowHeights(4, vals.length, 32);
+
+  // Уведомление на почту (если включено в ⚙️ НАСТРОЙКИ)
+  const cfg = readSettingsV150_(ss);
+  if (cfg.emailEnabled) {
+    const recipient = cfg.emailTo || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
+    if (recipient) {
+      const subj = '\uD83C\uDD95 Bitunix: ' +
+        (added.length ? ('+' + added.length + ' листинг ') : '') +
+        (removed.length ? ('-' + removed.length + ' делистинг') : '');
+      const listHtml = events.map(e =>
+        '<li style="margin:4px 0;"><b>' + escHtmlV162_(e.ev) + '</b> — <b>' + escHtmlV162_(e.sym) + '</b> (' + escHtmlV162_(e.mkt) + ') · ' +
+        '<a href="https://www.bitunix.com/contract-trade/' + encodeURIComponent(e.sym) + '">Открыть на Bitunix</a></li>'
+      ).join('');
+      if (MailApp.getRemainingDailyQuota() > 0) MailApp.sendEmail({
+        to: recipient,
+        subject: subj.trim(),
+        body: 'Изменения списка инструментов Bitunix (' + nowStr + '):\n' + events.map(e => e.ev + ' ' + e.sym + ' (' + e.mkt + ')').join('\n') + '\n\nТаблица: ' + ss.getUrl(),
+        htmlBody: '<div style="font-family:Arial,sans-serif;color:#0f172a;"><h3>\uD83C\uDD95 Изменения на бирже Bitunix (' + escHtmlV162_(nowStr) + ')</h3><ul>' + listHtml + '</ul><p>Новые монеты уже автоматически включены в 24/7 сканирование. <a href="' + ss.getUrl() + '">Открыть таблицу</a></p></div>'
+      });
     }
+  }
+}
 
-
-def analyze_luxalgo_smc_4h(candles, swing_len: int = 35, int_len: int = 5):
-    """Точная Zero-Lookahead реализация LuxAlgo Smart Money Concepts на закрытых 4H-свечах.
-    Возвращает словарь с активными на последнем закрытом баре сигналами:
-    - long_int_bos: Internal Bullish BOS по Swing Trend UP
-    - short_ob_retest: Ретест немитигированного Bearish Internal OB по Swing Trend DOWN
-    - short_int_choch: Internal Bearish CHoCH по Swing Trend DOWN
-    """
-    n = len(candles)
-    if n < swing_len + 15:
-        return None
-    h = [x["h"] for x in candles]
-    l = [x["l"] for x in candles]
-    c = [x["c"] for x in candles]
-    a14 = calc_atr(candles, 14)
-    a_vol = calc_atr(candles, min(100, max(20, n // 2)))
-    if not a14 or a14[-1] <= 0:
-        return None
-
-    p_high = [l[i] if (h[i] - l[i]) >= 2.0 * a_vol[i] else h[i] for i in range(n)]
-    p_low  = [h[i] if (h[i] - l[i]) >= 2.0 * a_vol[i] else l[i] for i in range(n)]
-
-    sw_leg = 0
-    in_leg = 0
-    sw_hi = None; sw_hi_cr = False
-    sw_lo = None; sw_lo_cr = False
-    in_hi = None; in_hi_idx = 0; in_hi_cr = False
-    in_lo = None; in_lo_idx = 0; in_lo_cr = False
-    sw_bias = 0
-    in_bias = 0
-    int_obs = []
-
-    res = {"swBias": 0, "longIntBos": None, "shortObRetest": None, "shortIntChoch": None}
-    for i in range(swing_len + 2, n):
-        prev_sw = sw_leg
-        if h[i - swing_len] > max(h[i - swing_len + 1:i + 1]):
-            sw_leg = 0
-        elif l[i - swing_len] < min(l[i - swing_len + 1:i + 1]):
-            sw_leg = 1
-        if sw_leg != prev_sw:
-            if sw_leg == 1:
-                sw_lo = l[i - swing_len]; sw_lo_cr = False
-            else:
-                sw_hi = h[i - swing_len]; sw_hi_cr = False
-
-        prev_in = in_leg
-        if h[i - int_len] > max(h[i - int_len + 1:i + 1]):
-            in_leg = 0
-        elif l[i - int_len] < min(l[i - int_len + 1:i + 1]):
-            in_leg = 1
-        if in_leg != prev_in:
-            if in_leg == 1:
-                in_lo = l[i - int_len]; in_lo_idx = i - int_len; in_lo_cr = False
-            else:
-                in_hi = h[i - int_len]; in_hi_idx = i - int_len; in_hi_cr = False
-
-        is_last = (i == n - 1)
-        if in_hi is not None and (not in_hi_cr) and c[i - 1] <= in_hi and c[i] > in_hi:
-            tag = "CHOCH" if in_bias == -1 else "BOS"
-            in_hi_cr = True
-            in_bias = 1
-            slc = p_low[in_hi_idx:i]
-            if slc:
-                ob_i = in_hi_idx + slc.index(min(slc))
-                int_obs.insert(0, {"hi": p_high[ob_i], "lo": p_low[ob_i], "bias": 1, "idx": ob_i})
-                if len(int_obs) > 10:
-                    int_obs.pop()
-            if is_last and tag == "BOS" and sw_bias == 1:
-                stp = min(l[i], l[i - 1])
-                sp = (c[i] - stp) / c[i] * 100.0 if c[i] > stp else 0.0
-                if 0.8 <= sp <= 5.0:
-                    res["longIntBos"] = {"price": c[i], "lvl": in_hi, "stopP": stp, "stopPct": sp}
-
-        if in_lo is not None and (not in_lo_cr) and c[i - 1] >= in_lo and c[i] < in_lo:
-            tag = "CHOCH" if in_bias == 1 else "BOS"
-            in_lo_cr = True
-            in_bias = -1
-            slc = p_high[in_lo_idx:i]
-            if slc:
-                ob_i = in_lo_idx + slc.index(max(slc))
-                int_obs.insert(0, {"hi": p_high[ob_i], "lo": p_low[ob_i], "bias": -1, "idx": ob_i})
-                if len(int_obs) > 10:
-                    int_obs.pop()
-            if is_last and tag == "CHOCH" and sw_bias == -1:
-                stp = max(h[i], h[i - 1])
-                sp = (stp - c[i]) / c[i] * 100.0 if stp > c[i] else 0.0
-                if 0.8 <= sp <= 5.0:
-                    res["shortIntChoch"] = {"price": c[i], "lvl": in_lo, "stopP": stp, "stopPct": sp}
-
-        if sw_hi is not None and (not sw_hi_cr) and c[i - 1] <= sw_hi and c[i] > sw_hi:
-            sw_hi_cr = True; sw_bias = 1
-        if sw_lo is not None and (not sw_lo_cr) and c[i - 1] >= sw_lo and c[i] < sw_lo:
-            sw_lo_cr = True; sw_bias = -1
-
-        new_obs = []
-        for ob in int_obs:
-            if ob["bias"] == 1:
-                if l[i] < ob["lo"]:
-                    continue
-                if l[i] <= ob["hi"] and c[i] > ob["lo"] and (i - ob["idx"]) >= 2:
-                    continue
-            else:
-                if h[i] > ob["hi"]:
-                    continue
-                if h[i] >= ob["lo"] and c[i] < ob["hi"] and (i - ob["idx"]) >= 2:
-                    if is_last and sw_bias == -1 and res["shortObRetest"] is None:
-                        stp = ob["hi"] + 0.1 * a14[i]
-                        sp = (stp - c[i]) / c[i] * 100.0 if stp > c[i] else 0.0
-                        if 0.8 <= sp <= 5.0:
-                            res["shortObRetest"] = {"price": c[i], "lvl": ob["lo"], "stopP": stp, "stopPct": sp}
-                    continue
-            new_obs.append(ob)
-        int_obs = new_obs
-    res["swBias"] = sw_bias
-    return res
-
-
-def fetch_ext_24h_volumes():
-    """Параллельный 24ч объём в USD по всем фьючерсам OKX и Gate.io (возвращает (dict, both_ok))."""
-    ext = {}
-    j_okx = get_json("https://www.okx.com/api/v5/market/tickers?instType=SWAP", 10)
-    okx_ok = bool(j_okx and isinstance(j_okx.get("data"), list) and len(j_okx["data"]) > 50)
-    if okx_ok:
-        for x in j_okx["data"]:
-            inst = str(x.get("instId") or "")
-            if inst.endswith("-USDT-SWAP"):
-                sym = inst.replace("-USDT-SWAP", "USDT")
-                try:
-                    v_usd = float(x.get("volCcy24h") or 0) * float(x.get("last") or 0)
-                    if v_usd > 0:
-                        ext[sym] = ext.get(sym, 0.0) + v_usd
-                except Exception:
-                    pass
-    j_gate = get_json("https://api.gateio.ws/api/v4/futures/usdt/tickers", 10)
-    gate_ok = bool(isinstance(j_gate, list) and len(j_gate) > 50)
-    if gate_ok:
-        for x in j_gate:
-            con = str(x.get("contract") or "")
-            if con.endswith("_USDT"):
-                sym = con.replace("_USDT", "USDT")
-                try:
-                    v_usd = float(x.get("volume_24h_quote") or x.get("volume_24h_settle") or 0)
-                    if v_usd > 0:
-                        ext[sym] = ext.get(sym, 0.0) + v_usd
-                except Exception:
-                    pass
-    return ext, (okx_ok and gate_ok)
-
-
-def _parse_okx_candles(j):
-    if not j or not isinstance(j.get("data"), list):
-        return []
-    out = []
-    for r in reversed(j["data"]):
-        try:
-            if len(r) >= 9 and str(r[8]) != "1":
-                continue
-            out.append({"o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4]), "v": float(r[7] if len(r) > 7 else r[5])})
-        except Exception:
-            pass
-    return out
-
-
-def _parse_gate_candles(arr, iv_sec: int = 3600):
-    if not isinstance(arr, list):
-        return []
-    out = []
-    now_sec = int(time.time())
-    for d in arr:
-        try:
-            t = int(d.get("t", 0))
-            if t + iv_sec > now_sec:  # Строго только 100% закрытые свечи Gate.io!
-                continue
-            out.append({"o": float(d["o"]), "h": float(d["h"]), "l": float(d["l"]), "c": float(d["c"]), "v": float(d.get("sum") or d.get("v") or 0)})
-        except Exception:
-            pass
-    return out
-
-
-def _calc_vol_ratio(candles):
-    if len(candles) < 10:
-        return None
-    vols = [x["v"] for x in candles[-15:-1] if x["v"] > 0]
-    if not vols:
-        return None
-    avg_v = sum(vols) / len(vols)
-    return round(candles[-1]["v"] / avg_v, 2) if avg_v > 0 else None
-
-
-_OI_CACHE_LOCK = threading.Lock()
-_OI_CACHE = {}
-_EXT_VOL_KNOWN = set()
-
-
-def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback_p_up: bool = None, bitunix_cvd: str = "FLAT"):
-    """Честный агрегированный OI (в контрактах на OKX+Gate, без искажения ценой), CVD и объём свечи по 3 биржам."""
-    if _EXT_VOL_KNOWN and (sym not in _EXT_VOL_KNOWN):
-        return None
-    ckey = (sym, tf_label)
-    with _OI_CACHE_LOCK:
-        if ckey in _OI_CACHE:
-            return _OI_CACHE[ckey]
-    base = sym[:-4]
-    okx_inst, gate_con = f"{base}-USDT-SWAP", f"{base}_USDT"
-    okx_per = "15m" if tf_label == "15M" else ("4H" if tf_label == "4H" else "1H")
-    gate_iv = "15m" if tf_label == "15M" else ("4h" if tf_label == "4H" else "1h")
-
-    j_okx_oi = get_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId={okx_inst}&period={okx_per}&limit=8", 6)
-    j_gate_oi = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract={gate_con}&interval={gate_iv}&limit=8", 6)
-    j_okx_c = get_json(f"https://www.okx.com/api/v5/market/candles?instId={okx_inst}&bar={okx_per}&limit=20", 6)
-    j_gate_c = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={gate_con}&interval={gate_iv}&limit=20", 6)
-
-    oi_chgs, oi1_chgs, srcs = [], [], []
-    if j_okx_oi and isinstance(j_okx_oi.get("data"), list) and len(j_okx_oi["data"]) >= 4:
-        arr = list(reversed(j_okx_oi["data"]))
-        v0, v_prev, v1 = float(arr[-4][1]), float(arr[-2][1]), float(arr[-1][1])  # Чистый OI в контрактах
-        if v0 > 0:
-            oi_chgs.append((v1 - v0) / v0 * 100.0)
-            srcs.append("OKX")
-        if v_prev > 0:
-            oi1_chgs.append((v1 - v_prev) / v_prev * 100.0)
-    if isinstance(j_gate_oi, list) and len(j_gate_oi) >= 4:
-        # СТРОГО чистый OI в контрактах (open_interest), без подмены на open_interest_usd!
-        v0 = float(j_gate_oi[-4].get("open_interest") or 0)
-        v_prev = float(j_gate_oi[-2].get("open_interest") or 0)
-        v1 = float(j_gate_oi[-1].get("open_interest") or 0)
-        if v0 > 0:
-            oi_chgs.append((v1 - v0) / v0 * 100.0)
-            srcs.append("Gate")
-        if v_prev > 0:
-            oi1_chgs.append((v1 - v_prev) / v_prev * 100.0)
-    if not oi_chgs:
-        with _OI_CACHE_LOCK:
-            _OI_CACHE[ckey] = None
-        return None
-
-    k_okx = _parse_okx_candles(j_okx_c)
-    gate_iv_sec = 900 if tf_label == "15M" else (14400 if tf_label == "4H" else 3600)
-    k_gate = _parse_gate_candles(j_gate_c, gate_iv_sec)
-
-    # Направление цены по OKX + Gate + Bitunix (устраняет баг залипания p_up=True для монет только на Gate!)
-    p_votes = []
-    for kc in (k_okx, k_gate):
-        if len(kc) >= 4:
-            p_votes.append(1 if kc[-1]["c"] >= kc[-4]["c"] else -1)
-    if p_votes:
-        p_up = sum(p_votes) >= 0
-    elif fallback_p_up is not None:
-        p_up = bool(fallback_p_up)
-    else:
-        return None  # Нет реальных свечей для направления цены — не угадываем!
-
-    # Параллельный CVD и всплеск объёма свечи (Bitunix + OKX + Gate)
-    cvd_votes = []
-    if bitunix_cvd in ("UP", "DOWN"):
-        cvd_votes.append(1 if bitunix_cvd == "UP" else -1)
-    ext_vrs = []
-    for kc in (k_okx, k_gate):
-        if len(kc) >= 15:
-            cd = analyze_cvd(kc)["dir"]
-            if cd in ("UP", "DOWN"):
-                cvd_votes.append(1 if cd == "UP" else -1)
-        vr = _calc_vol_ratio(kc)
-        if vr is not None:
-            ext_vrs.append(vr)
-    agg_cvd = "UP" if sum(cvd_votes) > 0 else ("DOWN" if sum(cvd_votes) < 0 else "FLAT")
-    ext_vol_r = round(sum(ext_vrs) / len(ext_vrs), 2) if ext_vrs else None
-
-    oi_chg = round(sum(oi_chgs) / len(oi_chgs), 2)
-    oi_dir = "UP" if oi_chg > min_oi_chg else ("DOWN" if oi_chg < -min_oi_chg else "FLAT")
-
-    if oi_dir == "FLAT":
-        regime = "NEUTRAL"
-    elif p_up and oi_dir == "UP":
-        regime = "NEW_LONGS"
-    elif p_up and oi_dir == "DOWN":
-        regime = "SHORT_SQUEEZE"
-    elif (not p_up) and oi_dir == "UP":
-        regime = "NEW_SHORTS"
-    else:
-        regime = "LONG_LIQ"
-
-    oi1_chg = round(sum(oi1_chgs) / len(oi1_chgs), 2) if oi1_chgs else 0.0
-    res_oi = {
-        "oiChg": oi_chg, "oi1Chg": oi1_chg, "regime": regime, "src": "+".join(srcs),
-        "aggCvd": agg_cvd, "extVolR": ext_vol_r
+function doGet(e) {
+  try {
+    const p = (e && e.parameter) ? e.parameter : {};
+    if (p.action === 'config') {
+      if (p.secret !== WEBHOOK_SECRET_V148) {
+        return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Bad secret' })).setMimeType(ContentService.MimeType.JSON);
+      }
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      const cfg = readSettingsV150_(ss);
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, config: cfg })).setMimeType(ContentService.MimeType.JSON);
     }
-    with _OI_CACHE_LOCK:
-        _OI_CACHE[ckey] = res_oi
-    return res_oi
+    return ContentService.createTextOutput('Bitunix PRO v18.3 CLEAN (GitHub v21.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
+  }
+}
 
-
-def main():
-    t0 = time.time()
-    cfg = load_sheet_config()
-    min_vol_c = float(cfg.get("minVolCrypto", 0))
-    min_vol_t = float(cfg.get("minVolTradfi", 0))
-    min_stop = float(cfg.get("minStopPct", 0.8))
-    max_stop = float(cfg.get("maxStopPct", 4.5))
-    min_atr = float(cfg.get("minAtrPct", 40.0))
-    max_atr = float(cfg.get("maxAtrPct", 100.0))
-    rr_mult = max(1.5, min(5.0, float(cfg.get("rrMult", 2.0))))
-    strict_oi_l = bool(cfg.get("strictOiLong", True))
-    strict_oi_s = bool(cfg.get("strictOiShort", True))
-    strict_btc = bool(cfg.get("strictBtcLeader", True))
-    veto_hours = bool(cfg.get("vetoToxicHours", False))
-    veto_tf_wknd = bool(cfg.get("vetoTradfiWeekend", True))
-    btc_15m = bool(cfg.get("btcInclude15m", False))
-    max_dist = float(cfg.get("maxDistPct", 0.8))
-    atr_lo = float(cfg.get("atrLowMult", 0.5))
-    atr_hi = float(cfg.get("atrHighMult", 2.0))
-    min_oi_chg = float(cfg.get("minOiChgPct", 0.25))
-    req_cvd_slp = bool(cfg.get("requireCvdShortLp", True))
-    show_b = bool(cfg.get("showGradeB", False))
-    req_nobase_slp = bool(cfg.get("requireNoBaseShortLp", True))
-
-    now_utc = datetime.now(timezone.utc)
-    h_utc = now_utc.hour
-    is_weekend = now_utc.weekday() >= 5
-    is_toxic = veto_hours and (17 <= h_utc <= 23)
-    sess_name = (
-        "Азия (03:00–10:00 МСК)" if h_utc < 7 else
-        "Лондон (10:00–16:00 МСК)" if h_utc < 13 else
-        "NY Open (16:00–20:00 МСК)" if h_utc < 17 else
-        "NY Вечер (20:00–00:00 МСК)" if h_utc < 21 else
-        "Ночь (00:00–03:00 МСК)"
-    )
-
-    tj = get_json(f"{BASE}/api/v1/futures/market/tickers", 12)
-    if not tj or not isinstance(tj.get("data"), list):
-        print("ERROR: Bitunix tickers unavailable")
-        sys.exit(1)
-    tp_j = get_json(f"{BASE}/api/v1/futures/market/trading_pairs", 12)
-
-    qv_map = {}
-    for x in tj["data"]:
-        s = str(x.get("symbol") or "")
-        if s.endswith("USDT") and (not s.startswith("TEST")):
-            qv_map[s] = float(x.get("quoteVol") or 0)
-    if tp_j and isinstance(tp_j.get("data"), list):
-        for x in tp_j["data"]:
-            s = str(x.get("symbol") or "")
-            if s.endswith("USDT") and (not s.startswith("TEST")) and s not in qv_map:
-                qv_map[s] = 0.0
-
-    cryptos_all, tradfis_all, stocks_all = [], [], []
-    for s, qv in qv_map.items():
-        if is_tradfi(s):
-            if is_etf_comm(s):
-                tradfis_all.append({"sym": s, "qv": qv})
-            else:
-                stocks_all.append({"sym": s, "qv": qv})
-        else:
-            cryptos_all.append({"sym": s, "qv": qv})
-
-    ext_vol24, ext_both_ok = fetch_ext_24h_volumes()
-    _EXT_VOL_KNOWN.clear()
-    if ext_both_ok:
-        _EXT_VOL_KNOWN.update(ext_vol24.keys())
-    _OI_CACHE.clear()
-    for p in cryptos_all:
-        p["extQv"] = ext_vol24.get(p["sym"], 0.0)
-    cryptos_all.sort(key=lambda x: x["qv"], reverse=True)
-    tradfis_all.sort(key=lambda x: x["qv"], reverse=True)
-    stocks_all.sort(key=lambda x: x["qv"], reverse=True)
-    cryptos = [p for p in cryptos_all if p["qv"] >= min_vol_c] if min_vol_c > 0 else cryptos_all
-    tradfis = [p for p in tradfis_all if p["qv"] >= min_vol_t] if min_vol_t > 0 else tradfis_all
-    stocks = [p for p in stocks_all if p["qv"] >= min_vol_t] if min_vol_t > 0 else stocks_all
-
-    btc_1d = fetch_klines("BTCUSDT", "1d", 35)
-    btc_4h = fetch_klines("BTCUSDT", "4h", 120)
-    btc_1h = fetch_klines("BTCUSDT", "1h", 60)
-    btc_15 = fetch_klines("BTCUSDT", "15m", 55) if btc_15m else []
-    spy_1d = fetch_klines("SPYUSDT", "1d", 35)
-    spy_1h = fetch_klines("SPYUSDT", "1h", 60) or fetch_klines("QQQUSDT", "1h", 60)
-    spy_4h = fetch_klines("SPYUSDT", "4h", 60) or fetch_klines("QQQUSDT", "4h", 60)
-    qqq_1h = fetch_klines("QQQUSDT", "1h", 60)
-    qqq_4h = fetch_klines("QQQUSDT", "4h", 60)
-
-    btc1h, btc4h = trend_from_klines(btc_1h, 9, 21), trend_from_klines(btc_4h, 20, 50)
-    spy1h, spy4h = trend_from_klines(spy_1h, 9, 21), trend_from_klines(spy_4h, 20, 50)
-    qqq1h, qqq4h = trend_from_klines(qqq_1h, 9, 21), trend_from_klines(qqq_4h, 20, 50)
-    spy_ctx = (get_context(spy_1h[-1]["c"], spy_1d, spy_4h, spy_1h, atr_lo, atr_hi, is_tradfi=True) if (spy_1d and spy_4h and spy_1h) else None) or {"atrTxt": "Н/Д"}
-    btc_agg = fetch_agg_oi_cvd("BTCUSDT", "1H", min_oi_chg, fallback_p_up=(btc_1h[-1]["c"] >= btc_1h[-4]["c"]) if len(btc_1h) >= 4 else None, bitunix_cvd=analyze_cvd(btc_1h)["dir"] if len(btc_1h) >= 15 else "FLAT")
-    btc_agg_4h = fetch_agg_oi_cvd("BTCUSDT", "4H", min_oi_chg, fallback_p_up=(btc_4h[-1]["c"] >= btc_4h[-4]["c"]) if len(btc_4h) >= 4 else None, bitunix_cvd=analyze_cvd(btc_4h)["dir"] if len(btc_4h) >= 15 else "FLAT")
-    btc_ctx = (get_context(btc_1h[-1]["c"], btc_1d, btc_4h, btc_1h, atr_lo, atr_hi) if (btc_1d and btc_4h and btc_1h) else None) or {"atrPct": -1, "atrTxt": "Н/Д"}
-    btc_qv = next((x["qv"] for x in cryptos_all if x["sym"] == "BTCUSDT"), 0.0)
-
-    live = {"BTC": [], "CL": [], "CS": [], "TL": [], "TS": [], "SL": [], "SS": []}
-    btc_v1h_val = calc_vol_1h_val(btc_15, btc_1h)
-    btc_v1h_tag = f"Объём 1ч:{fmt_vol_usd(btc_v1h_val)}" if btc_v1h_val > 0 else ""
-
-    btc_min_stop = min_stop
-    if (not is_toxic) and btc_1d and btc_4h and btc_1h and 0 <= btc_ctx["atrPct"] <= max_atr:
-        btc_oi_use = btc_agg_4h or btc_agg
-        oi_reg = btc_oi_use["regime"] if btc_oi_use else "NONE"
-        oi_tag = f"({btc_oi_use['src']} {btc_oi_use['oiChg']:+.2f}%)" if btc_oi_use else ""
-        # v20.2 аудит: 1H BTC PRO отключён (WR 16.7%, SL 66.7%, PF 0.39); оставлено чистое 4H-ядро (6W/0L, +11.4R!)
-        tfs_btc = [("4H", btc_4h)] + ([("15M", btc_15)] if btc_15m else [])
-        for tf_name, c_e in tfs_btc:
-            if len(c_e) < 40:
-                continue
-            cvd = analyze_cvd(c_e)
-            brk = analyze_swing_break_4h("SHORT", c_e, max_dist, rr_mult) if tf_name == "4H" else analyze_break("SHORT", c_e, max_dist, rr_mult)
-            if brk and not brk["mChop"] and btc_ctx["d1Dn"] and oi_reg != "LONG_LIQ":
-                if (btc_ctx["base1h"] or brk["stopPct"] > 1.5) and btc_min_stop <= brk["stopPct"] <= max_stop:
-                    be_b = round_price(brk["price"] - 1.2 * (brk["stopP"] - brk["price"]))
-                    pl = [f"Вход: Рынок | БУ +1.2R: {be_b}", "1D↓", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
-                    if oi_reg == "NEW_SHORTS":
-                        pl.insert(0, f"\U0001f525 BTC OI: NEW_SHORTS {oi_tag}")
-                    live["BTC"].append({
-                        "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "ПРОБОЙ",
-                        "status": brk["status"], "rank": brk["rank"], "oiBoost": oi_reg == "NEW_SHORTS",
-                        "price": round_price(brk["price"]), "lvl": round_price(brk["lvl"]), "stopP": round_price(brk["stopP"]), "tpP": round_price(brk["tpP"]), "stopPct": round(brk["stopPct"], 2),
-                        "distPct": brk["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
-                    })
-            if btc_ctx["d1Up"]:
-                brk_l = analyze_swing_break_4h("LONG", c_e, max_dist, rr_mult) if tf_name == "4H" else analyze_break("LONG", c_e, max_dist, rr_mult)
-                if brk_l and not brk_l["mChop"] and oi_reg == "NEW_LONGS" and btc_min_stop <= brk_l["stopPct"] <= max_stop:
-                    be_bl = round_price(brk_l["price"] + 1.2 * (brk_l["price"] - brk_l["stopP"]))
-                    pl = [f"\U0001f525 BTC LONG 1D↑ {oi_tag}", f"Вход: Рынок | БУ +1.2R: {be_bl}", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk_l['stopPct']:.1f}%"]
-                    live["BTC"].append({
-                        "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "ПРОБОЙ",
-                        "status": brk_l["status"] + " (LONG)", "rank": brk_l["rank"], "oiBoost": True,
-                        "price": round_price(brk_l["price"]), "lvl": round_price(brk_l["lvl"]), "stopP": round_price(brk_l["stopP"]), "tpP": round_price(brk_l["tpP"]), "stopPct": round(brk_l["stopPct"], 2),
-                        "distPct": brk_l["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
-                    })
-            lp = analyze_lp("SHORT", c_e, rr_mult)
-            if lp and not lp["mChop"] and btc_ctx["pos4"] >= 0.382 and cvd["haDir"] == "UP" and btc_min_stop <= lp["stopPct"] <= 2.5:
-                be_lp = round_price(lp["price"] - 1.2 * (lp["stopP"] - lp["price"]))
-                pl = [f"Вход: Рынок | БУ +1.2R: {be_lp}", "HA CDV↑", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{lp['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
-                live["BTC"].append({
-                    "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "ЛП / ОТБОЙ",
-                    "status": lp["status"], "rank": lp["rank"], "oiBoost": False,
-                    "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "stopP": round_price(lp["stopP"]), "tpP": round_price(lp["tpP"]), "stopPct": round(lp["stopPct"], 2),
-                    "distPct": lp["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
-                })
-            if not (17 <= h_utc < 21):
-                lp_l = analyze_lp("LONG", c_e, rr_mult)
-                if lp_l and not lp_l["mChop"] and cvd["haDir"] == "UP" and oi_reg not in ("NEW_SHORTS", "LONG_LIQ") and btc_min_stop <= lp_l["stopPct"] <= 2.5:
-                    be_lpl = round_price(lp_l["price"] + 1.2 * (lp_l["price"] - lp_l["stopP"]))
-                    pl = [f"Вход: Рынок | БУ +1.2R: {be_lpl}", "HA CDV↑", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{lp_l['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
-                    live["BTC"].append({
-                        "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "ЛП / ОТБОЙ",
-                        "status": lp_l["status"] + " (LONG)", "rank": lp_l["rank"], "oiBoost": oi_reg == "NEW_LONGS",
-                        "price": round_price(lp_l["price"]), "lvl": round_price(lp_l["lvl"]), "stopP": round_price(lp_l["stopP"]), "tpP": round_price(lp_l["tpP"]), "stopPct": round(lp_l["stopPct"], 2),
-                        "distPct": lp_l["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
-                    })
-
-    MAX_SCAN_SEC = 250.0
-
-    def scan_crypto_one(p):
-        if is_toxic:
-            return "toxic", None, None
-        if (time.time() - t0) >= MAX_SCAN_SEC:
-            return "budget", None, None
-        sym, qv = p["sym"], p["qv"]
-        c4h_full, c4h_forming = fetch_klines(sym, "4h", 200, return_forming=True)
-        if not c4h_full:
-            return "api_drop", None, None
-        if len(c4h_full) < 40:
-            return "short_hist", None, None
-        c1d = resample_1d_from_4h(c4h_full, forming_bar=c4h_forming)
-        c4h = c4h_full[-120:]
-        if len(c1d) < 25:
-            return "short_hist", None, None
-        ctx4 = get_context_4h1d(c1d, c4h, atr_lo, atr_hi)
-        if not ctx4:
-            return "no_ctx", None, None
-        if ctx4["atrPct"] > max(max_atr, 120.0):
-            _bump_stat("saved_1h")
-            return "ok", None, None
-
-        atr_in_range = (min_atr <= ctx4["atrPct"] <= max_atr)
-        btc_ok_l = (btc1h == "UP") or (not strict_btc)
-        btc_ok_s = (btc1h == "DOWN") or (not strict_btc)
-        utc_hr = datetime.now(timezone.utc).hour
-        cl_sig, cs_sig = None, None
-        c1h, c15 = None, None
-
-        # Сначала проверяем все 1H/15M триггеры, только если предварительные 1D+4H условия допускают вход (экономия ~400 запросов Bitunix!)
-        need_1h_l_brk = atr_in_range and btc_ok_l and (0.34 <= ctx4["pos4"] <= 0.66)
-        need_1h_l_lp = ctx4["d1Up"] and (ctx4["atrPct"] <= max_atr)
-        need_15m_s_brk = atr_in_range and btc_ok_s and ctx4["d1Dn"] and (ctx4["pos4"] >= 0.45)
-        need_1h_s_lp = ctx4["d1Dn"] and (ctx4["pos4"] >= 0.70) and (48.0 <= ctx4["atrPct"] <= 72.0)
-
-        ctx = ctx4
-        if need_1h_l_brk or need_1h_l_lp or need_15m_s_brk or need_1h_s_lp:
-            c1h = fetch_klines(sym, "1h", 60)
-            if not c1h:
-                return "api_drop", None, None
-            if len(c1h) < 45:
-                return "short_hist", None, None
-            ctx_full = get_context(c1h[-1]["c"], c1d, c4h, c1h, atr_lo, atr_hi)
-            if not ctx_full:
-                return "no_ctx", None, None
-            ctx = ctx_full
-            atr_in_range = (min_atr <= ctx["atrPct"] <= max_atr)
-        else:
-            _bump_stat("saved_1h")
-
-        # 1A: КРИПТО LONG 1H ПРОБОЙ
-        if c1h is not None and atr_in_range and btc_ok_l and (not ctx["base1h"]) and 0.382 <= ctx["pos4"] <= 0.618:
-            pa = analyze_break("LONG", c1h, max_dist, rr_mult)
-            cvd_l = analyze_cvd(c1h)
-            if pa and not pa["mChop"] and pa["pBigBars"] and pa["volRatio"] >= 1.2 and cvd_l["dir"] == "UP" and min_stop <= pa["stopPct"] <= max_stop:
-                p_up_1h = c1h[-1]["c"] >= c1h[-4]["c"]
-                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=p_up_1h, bitunix_cvd=cvd_l["dir"])
-                ext_vr_ok = (agg is None) or (agg.get("extVolR") is None) or (agg["extVolR"] >= 0.85)
-                has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and agg["aggCvd"] != "DOWN" and ext_vr_ok)
-                ext_v_s = f" | ExtVol:{agg['extVolR']}x" if (agg and agg.get("extVolR") is not None) else ""
-                if has_oi or (not strict_oi_l):  # v20.2: ранг B без OI в LONG отключён (SL 71%, -14.1R!)
-                    tag = f"\U0001f525 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%{ext_v_s}), " if has_oi else "Без OI (на заметку), "
-                    cl_sig = {
-                        "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
-                        "status": pa["status"] if has_oi else (pa["status"] + " (Нет OI)"),
-                        "rank": pa["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]), "stopP": round_price(pa["stopP"]), "tpP": round_price(pa["tpP"]), "stopPct": round(pa["stopPct"], 2),
-                        "distPct": pa["distPct"],
-                        "pluses": f"{tag}CVD↑, Об≥1.2x, БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{pa['stopPct']:.1f}%",
-                        "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
-                    }
-
-        # 1B-NEW (v19.5, 7.5/10): КРИПТО LONG 1H ЛП (1D↑ + Глубокий хвост >=45% + Рынок -> WR 47.8%, Blind PF 3.62, DD 2.1R!)
-        if c1h is not None and cl_sig is None and ctx["d1Up"] and ctx["atrPct"] <= max_atr:
-            lp_1hl = analyze_lp("LONG", c1h, rr_mult)
-            if lp_1hl and (not lp_1hl["mChop"]) and lp_1hl["wickRatio"] >= 0.45 and min_stop <= lp_1hl["stopPct"] <= max_stop:
-                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=(c1h[-1]["c"] >= c1h[-4]["c"]), bitunix_cvd=analyze_cvd(c1h)["dir"])
-                has_oi = bool(agg and agg["regime"] in ("NEW_LONGS", "SHORT_SQUEEZE"))
-                be_p = round_price(lp_1hl["price"] + 1.2 * (lp_1hl["price"] - lp_1hl["stopP"]))
-                tp_1hl = lp_1hl["price"] + rr_mult * (lp_1hl["price"] - lp_1hl["stopP"])
-                oi_s = f"AGG OI: {agg['regime']} ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else ""
-                cl_sig = {
-                    "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
-                    "status": "ВХОД: Рынок (Хвост≥45%)",
-                    "rank": 1, "oiBoost": True, "warnBg": False,
-                    "price": round_price(lp_1hl["price"]), "lvl": round_price(lp_1hl["lvl"]),
-                    "stopP": round_price(lp_1hl["stopP"]), "tpP": round_price(tp_1hl), "stopPct": round(lp_1hl["stopPct"], 2),
-                    "distPct": lp_1hl["distPct"],
-                    "pluses": f"\U0001f3c6 [ТОП-1 LONG ЛП] Вход: Рынок | БУ +1.2R: {be_p} | Хвост:{int(lp_1hl['wickRatio']*100)}%, 1D↑, {oi_s}ATR:{ctx['atrTxt']}, Стоп:{lp_1hl['stopPct']:.1f}%",
-                    "minuses": "Чисто"
-                }
-
-        # 1C-SMC (v19.5 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 2.84, DD 3.1R!)
-        smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=35, int_len=5) if len(c4h) >= 50 else None
-        if cl_sig is None and ctx["atrPct"] <= max_atr and (btc4h != "DOWN" or (not strict_btc)) and smc4 and smc4["longIntBos"] and min_stop <= smc4["longIntBos"]["stopPct"] <= max_stop:
-            lb = smc4["longIntBos"]
-            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
-            has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and agg.get("oi1Chg", 0.0) > 0)
-            if has_oi or (not strict_oi_l):  # v20.2: ранг B без OI в LONG отключён (OOS SL 92%!)
-                tp_sl = lb["price"] + rr_mult * (lb["price"] - lb["stopP"])
-                be_sl = round_price(lb["price"] + 1.2 * (lb["price"] - lb["stopP"]))
-                oi_lbl = f"\U0001f3c6 [SMC 4H LONG BOS] OI:NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "SMC 4H LONG BOS (без OI, ранг B), "
-                cl_sig = {
-                    "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
-                    "status": "ВХОД: Рынок (SMC BOS)" if has_oi else "SMC BOS (Нет OI)",
-                    "rank": 1 if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                    "price": round_price(lb["price"]), "lvl": round_price(lb["lvl"]),
-                    "stopP": round_price(lb["stopP"]), "tpP": round_price(tp_sl), "stopPct": round(lb["stopPct"], 2),
-                    "distPct": round(abs(lb["price"] - lb["lvl"]) / lb["price"] * 100.0, 2),
-                    "pluses": f"{oi_lbl}Вход: Рынок | БУ +1.2R: {be_sl} | Swing↑, ATR:{ctx['atrTxt']}, Стоп:{lb['stopPct']:.1f}%",
-                    "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
-                }
-
-        # 2.0-NEW (v19.5, 9/10 ГЛАВНЫЙ ЛОКОМОТИВ): КРИПТО SHORT 4H ПРОБОЙ (BTC4H↓ + 1D↓ + OI:NEW_SHORTS >=+1.5% или Ловушка >=+1.0%+CVD↑ + Рынок + БУ +1.2R -> SL 28.7%, PF 3.28!)
-        btc4_ok_s = (btc4h == "DOWN") or (not strict_btc)
-        if cs_sig is None and btc4_ok_s and ctx["d1Dn"] and ctx["atrPct"] <= max_atr and len(c4h) >= 40:
-            pa4s = analyze_swing_break_4h("SHORT", c4h, max_dist, rr_mult)
-            if pa4s and (not pa4s["mChop"]) and max(min_stop, 1.5) <= pa4s["stopPct"] <= max_stop:
-                p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
-                cvd4s = analyze_cvd(c4h)["dir"]
-                agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4s)
-                oi_val = agg["oiChg"] if (agg and agg.get("oiChg") is not None) else 0.0
-                oi1_val = agg.get("oi1Chg", 0.0) if agg else 0.0
-                is_top_ns = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.5 and oi1_val > 0)
-                is_trap = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.0 and oi1_val > 0 and cvd4s == "UP")
-                has_elite = is_top_ns or is_trap
-                if has_elite or (not strict_oi_s) or show_b:
-                    tp_4s = pa4s["price"] - rr_mult * (pa4s["stopP"] - pa4s["price"])
-                    be_4s = round_price(pa4s["price"] - 1.2 * (pa4s["stopP"] - pa4s["price"]))
-                    if is_trap:
-                        oi_lbl = f"\U0001f3c6 [ТОП-1 ЛОВУШКА] OI:NEW_SHORTS ({agg['src']} {oi_val:+.2f}%) + CVD↑, "
-                    elif is_top_ns:
-                        oi_lbl = f"\U0001f3c6 [ТОП-1 4H] OI:NEW_SHORTS ({agg['src']} {oi_val:+.2f}%), "
-                    else:
-                        oi_lbl = f"4H Пробой (слабый OI {oi_val:+.2f}%, ранг B), "
-                    cs_sig = {
-                        "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
-                        "status": "ВХОД: Рынок (4H ТОП-1)" if has_elite else (pa4s["status"] + " (Слабый OI)"),
-                        "rank": 1 if has_elite else 3, "oiBoost": has_elite, "warnBg": not has_elite,
-                        "price": round_price(pa4s["price"]), "lvl": round_price(pa4s["lvl"]),
-                        "stopP": round_price(pa4s["stopP"]), "tpP": round_price(tp_4s), "stopPct": round(pa4s["stopPct"], 2),
-                        "distPct": pa4s["distPct"],
-                        "pluses": f"{oi_lbl}Вход: Рынок | БУ +1.2R: {be_4s} | BTC4H↓, 1D↓, ATR:{ctx['atrTxt']}, Стоп:{pa4s['stopPct']:.1f}%",
-                        "minuses": "Чисто" if has_elite else "OI NEW_SHORTS < +1.5%"
-                    }
-
-        # 2.1-SMC (v19.5 TOP-6, 9/10): LuxAlgo 4H SHORT OB Retest (Swing↓ + OI:NEW_SHORTS + HA CDV↓ + БУ +1.2R -> PF 3.40, OOS SL 8.3%!)
-        if (cs_sig is None or not cs_sig.get("oiBoost")) and ctx["atrPct"] <= max_atr and smc4 and smc4["shortObRetest"] and min_stop <= smc4["shortObRetest"]["stopPct"] <= max_stop:
-            ob = smc4["shortObRetest"]
-            cvd_ob = analyze_cvd(c4h)
-            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=cvd_ob["dir"])
-            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS" and cvd_ob["haDir"] == "DOWN")
-            if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
-                tp_ob = ob["price"] - rr_mult * (ob["stopP"] - ob["price"])
-                be_ob = round_price(ob["price"] - 1.2 * (ob["stopP"] - ob["price"]))
-                oi_lbl = f"\U0001f3c6 [SMC 4H OB RETEST] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "SMC 4H OB Retest (без OI, ранг B), "
-                cs_sig = {
-                    "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
-                    "status": "ВХОД: Рынок (SMC OB)" if has_oi else "SMC OB (Нет OI)",
-                    "rank": 1 if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                    "price": round_price(ob["price"]), "lvl": round_price(ob["lvl"]),
-                    "stopP": round_price(ob["stopP"]), "tpP": round_price(tp_ob), "stopPct": round(ob["stopPct"], 2),
-                    "distPct": round(abs(ob["price"] - ob["lvl"]) / ob["price"] * 100.0, 2),
-                    "pluses": f"{oi_lbl}Вход: Рынок (откат OB) | БУ +1.2R: {be_ob} | Swing↓, ATR:{ctx['atrTxt']}, Стоп:{ob['stopPct']:.1f}%",
-                    "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
-                }
-
-        # 2.2-SMC (v19.5 TOP-6, 8.5/10): LuxAlgo 4H SHORT Internal CHoCH (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.11, OOS SL 30.3%!)
-        if (cs_sig is None or not cs_sig.get("oiBoost")) and ctx["atrPct"] <= max_atr and smc4 and smc4["shortIntChoch"] and min_stop <= smc4["shortIntChoch"]["stopPct"] <= max_stop:
-            ch = smc4["shortIntChoch"]
-            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
-            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS")
-            if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
-                tp_ch = ch["price"] - rr_mult * (ch["stopP"] - ch["price"])
-                be_ch = round_price(ch["price"] - 1.2 * (ch["stopP"] - ch["price"]))
-                oi_lbl = f"\U0001f3c6 [SMC 4H CHoCH] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "SMC 4H CHoCH (без OI, ранг B), "
-                cs_sig = {
-                    "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
-                    "status": "ВХОД: Рынок (SMC CHoCH)" if has_oi else "SMC CHoCH (Нет OI)",
-                    "rank": 1 if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                    "price": round_price(ch["price"]), "lvl": round_price(ch["lvl"]),
-                    "stopP": round_price(ch["stopP"]), "tpP": round_price(tp_ch), "stopPct": round(ch["stopPct"], 2),
-                    "distPct": round(abs(ch["price"] - ch["lvl"]) / ch["price"] * 100.0, 2),
-                    "pluses": f"{oi_lbl}Вход: Рынок (слом отката) | БУ +1.2R: {be_ch} | Swing↓, ATR:{ctx['atrTxt']}, Стоп:{ch['stopPct']:.1f}%",
-                    "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
-                }
-
-        # 2C-NEW (v19.5, 8/10): КРИПТО SHORT 4H ЛП NY (Fib4H>=60% + ВЕТО Лондон 08-15 UTC + Об 0.8-1.8x + HA CDV↑ + БУ +1.2R)
-        is_london_veto = (7 <= utc_hr <= 15)
-        is_ny_prime = (16 <= utc_hr <= 23)
-        if (cs_sig is None or (is_ny_prime and not cs_sig.get("oiBoost"))) and (not is_london_veto) and ctx["pos4"] >= 0.60 and ctx["atrPct"] <= 120.0 and len(c4h) >= 40:
-            lp4 = analyze_lp("SHORT", c4h, rr_mult)
-            cvd4_obj = analyze_cvd(c4h) if lp4 else None
-            if lp4 and (not lp4["mChop"]) and max(min_stop, 1.5) <= lp4["stopPct"] <= max_stop and 0.8 <= lp4["volRatio"] <= 1.8 and cvd4_obj["haDir"] == "UP":
-                p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
-                cvd4 = cvd4_obj["dir"]
-                agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4)
-                oi_s = f"OI:{agg['regime']} ({agg['src']} {agg['oiChg']:+.2f}%), " if (agg and agg.get("regime") not in (None, "NEUTRAL")) else ""
-                tp_4lp = lp4["price"] - rr_mult * (lp4["stopP"] - lp4["price"])
-                be_4lp = round_price(lp4["price"] - 1.2 * (lp4["stopP"] - lp4["price"]))
-                sess_tag = "NY 19:00–02:00 МСК" if is_ny_prime else "Азия 03:00–10:00 МСК"
-                cs_sig = {
-                    "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
-                    "status": f"ВХОД: Рынок (4H ЛП · {sess_tag})",
-                    "rank": 1 if is_ny_prime else 2, "oiBoost": is_ny_prime, "warnBg": not is_ny_prime,
-                    "price": round_price(lp4["price"]), "lvl": round_price(lp4["lvl"]),
-                    "stopP": round_price(lp4["stopP"]), "tpP": round_price(tp_4lp), "stopPct": round(lp4["stopPct"], 2),
-                    "distPct": lp4["distPct"],
-                    "pluses": f"\U0001f3c6 [ТОП-2 4H ЛП] Вход: Рынок ({sess_tag}) | БУ +1.2R: {be_4lp} | Об:{lp4['volRatio']:.1f}x, Fib4H:{int(ctx['pos4']*100)}%, {oi_s}ATR:{ctx['atrTxt']}, Стоп:{lp4['stopPct']:.1f}%",
-                    "minuses": "Чисто" if is_ny_prime else "Азия (лучше NY 19:00–02:00 МСК)"
-                }
-
-        # Бонусные редкие элитные снайперы v18.2 (2A: 15M ПРОБОЙ, 2B: 1H ЛП)
-        if c1h is not None and atr_in_range and (cs_sig is None or not cs_sig.get("oiBoost")) and btc_ok_s and ctx["d1Dn"] and ctx["h1Dn"] and ctx["pos4"] >= 0.50 and ctx["base1h"]:
-            if c15 is None:
-                c15 = fetch_klines(sym, "15m", 55)
-            pa15 = analyze_break("SHORT", c15, max_dist, rr_mult) if len(c15) >= 45 else None
-            if pa15 and not pa15["mChop"] and min_stop <= pa15["stopPct"] <= max_stop:
-                agg = fetch_agg_oi_cvd(sym, "15M", min_oi_chg, fallback_p_up=(c15[-1]["c"] >= c15[-4]["c"]), bitunix_cvd=analyze_cvd(c15)["dir"])
-                has_oi = bool(agg and agg["regime"] == "LONG_LIQ")
-                if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
-                    tag = f"\U0001f525 AGG OI: LONG_LIQ ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
-                    tp_15s = pa15["price"] - rr_mult * (pa15["stopP"] - pa15["price"])
-                    be_15s = round_price(pa15["price"] - 1.2 * (pa15["stopP"] - pa15["price"]))
-                    cs_sig = {
-                        "sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ",
-                        "status": pa15["status"] if has_oi else (pa15["status"] + " (Нет OI)"),
-                        "rank": pa15["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]),
-                        "stopP": round_price(pa15["stopP"]), "tpP": round_price(tp_15s), "stopPct": round(pa15["stopPct"], 2),
-                        "distPct": pa15["distPct"],
-                        "pluses": f"{tag}Вход: Рынок | БУ +1.2R: {be_15s} | 1D↓, 1H база, ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
-                        "minuses": "Чисто" if has_oi else "Нет AGG OI LONG_LIQ"
-                    }
-        if c1h is not None and (cs_sig is None or not cs_sig.get("oiBoost")) and ctx["d1Dn"] and ctx["pos4"] >= 0.75 and 50.0 <= ctx["atrPct"] <= 70.0 and ((not req_nobase_slp) or (not ctx["base1h"])):
-            lp1 = analyze_lp("SHORT", c1h, rr_mult)
-            cvd1 = analyze_cvd(c1h)
-            if lp1 and not lp1["mChop"] and lp1["volRatio"] >= 1.2 and (cvd1["dir"] == "UP" or (not req_cvd_slp)) and min_stop <= lp1["stopPct"] <= max_stop:
-                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=(c1h[-1]["c"] >= c1h[-4]["c"]), bitunix_cvd=cvd1["dir"])
-                ext_vr_ok = (agg is None) or (agg.get("extVolR") is None) or (agg["extVolR"] >= 0.85)
-                has_oi = bool(agg and agg["regime"] == "SHORT_SQUEEZE" and ext_vr_ok)
-                if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
-                    tag = f"\U0001f525 AGG OI: SHORT_SQUEEZE ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
-                    tp_1lp = lp1["price"] - rr_mult * (lp1["stopP"] - lp1["price"])
-                    be_1lp = round_price(lp1["price"] - 1.2 * (lp1["stopP"] - lp1["price"]))
-                    cs_sig = {
-                        "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
-                        "status": lp1["status"] if has_oi else (lp1["status"] + " (Нет OI)"),
-                        "rank": lp1["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(lp1["price"]), "lvl": round_price(lp1["lvl"]),
-                        "stopP": round_price(lp1["stopP"]), "tpP": round_price(tp_1lp), "stopPct": round(lp1["stopPct"], 2),
-                        "distPct": lp1["distPct"],
-                        "pluses": f"{tag}Вход: Рынок | БУ +1.2R: {be_1lp} | 1D↓, CVD↑, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{lp1['stopPct']:.1f}%",
-                        "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
-                    }
-        if (cl_sig or cs_sig) and c15 is None:
-            c15 = fetch_klines(sym, "15m", 10)
-        v1h_val = calc_vol_1h_val(c15 or [], c1h or []) if (cl_sig or cs_sig) else 0
-        if cl_sig:
-            cl_sig["vol1h"] = v1h_val
-        if cs_sig:
-            cs_sig["vol1h"] = v1h_val
-        ext_qv = p.get("extQv", 0.0)
-        if ext_qv > 0:
-            v_str = f"Vol24(O+G):{fmt_vol_usd(ext_qv)}"
-            if cl_sig:
-                cl_sig["pluses"] += ", " + v_str
-            if cs_sig:
-                cs_sig["pluses"] += ", " + v_str
-        return "ok", cl_sig, cs_sig
-
-    c_stat = {"ok": 0, "short_hist": 0, "no_ctx": 0, "api_drop": 0, "exc": 0, "toxic": 0, "budget": 0}
-    c_errs, c_retry = [], []
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        futs = {ex.submit(scan_crypto_one, p): p for p in cryptos}
-        for fut in as_completed(futs):
-            p_item = futs[fut]
-            try:
-                st, cl_s, cs_s = fut.result()
-                if st == "api_drop":
-                    c_retry.append(p_item)
-                else:
-                    c_stat[st] = c_stat.get(st, 0) + 1
-            except Exception as ex_err:
-                c_stat["exc"] += 1
-                if len(c_errs) < 5:
-                    c_errs.append(f"{p_item['sym']}: {type(ex_err).__name__}: {ex_err}")
-                continue
-            if cl_s:
-                live["CL"].append(cl_s)
-            if cs_s:
-                live["CS"].append(cs_s)
-    # 2-й спокойный проход добора для пар, попавших под 429 (сводим drop -> 0!)
-    if c_retry and (time.time() - t0) < (MAX_SCAN_SEC - 15.0):
-        time.sleep(2.0)
-        with ThreadPoolExecutor(max_workers=3) as ex2:
-            futs2 = {ex2.submit(scan_crypto_one, p): p for p in c_retry}
-            for fut in as_completed(futs2):
-                p_item = futs2[fut]
-                try:
-                    st, cl_s, cs_s = fut.result()
-                    c_stat[st] = c_stat.get(st, 0) + 1
-                except Exception as ex_err:
-                    c_stat["exc"] += 1
-                    continue
-                if cl_s:
-                    live["CL"].append(cl_s)
-                if cs_s:
-                    live["CS"].append(cs_s)
-    else:
-        c_stat["api_drop"] += len(c_retry)
-    if c_errs:
-        print("CRYPTO WORKER ERRORS (sample):", c_errs)
-
-    checked_t, checked_s = 0, 0
-    now_ny = now_utc.astimezone(ZoneInfo("America/New_York"))
-    h_ny = now_ny.hour
-    is_us_cash_now = (9 <= h_ny < 16)       # NYSE/NASDAQ 09:00-16:00 NY (авто-DST: 17-00 МСК зима / 16-23 МСК лето)
-    is_asia_cash_now = (0 <= h_utc < 8)     # KRX/HKEX/TSE 03:00-11:00 МСК
-    is_asia_tf = (0 <= h_utc < 7)           # Азия ETF 03:00-10:00 МСК
-    is_ny_eve_tf = (12 <= h_ny < 16)        # NY Вечер 12:00-16:00 NY (авто-DST: 20-00 МСК зима / 19-23 МСК лето)
-
-    if not (veto_tf_wknd and is_weekend):
-        # === ВОРОНКИ №3 и №4: TRADFI ETF / СЫРЬЁ / МЕТАЛЛЫ (44 инструмента) ===
-        def scan_tradfi_one(p):
-            if (time.time() - t0) >= MAX_SCAN_SEC:
-                return "budget", None, None
-            if not (is_asia_tf or is_ny_eve_tf):
-                return "off_session", None, None
-            sym, qv = p["sym"], p["qv"]
-            c1d = fetch_klines(sym, "1d", 35)
-            c1h_full = fetch_klines(sym, "1h", 180)
-            if (not c1d) or (not c1h_full):
-                return "api_drop", None, None
-            c4h = resample_4h_from_1h(c1h_full)
-            c1h = c1h_full[-60:]
-            if len(c1d) < 25 or len(c4h) < 22 or len(c1h) < 45:
-                return "short_hist", None, None
-            ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h, atr_lo, atr_hi, is_tradfi=True)
-            if not ctx:
-                return "no_ctx", None, None
-
-            tl_s, ts_s = None, None
-            # 3. TRADFI ETF LONG (v20.4): 4H ЛП перепролива (ATR > 100%) в NY Вечер (17-21 UTC) -> WR 58.3%, PF 2.49, OOS 1.94!
-            if is_ny_eve_tf and len(c4h) >= 40 and ctx["atrPct"] > 100.0:
-                lp4 = analyze_lp("LONG", c4h, rr_mult)
-                if lp4 and not lp4["mChop"] and min_stop <= lp4["stopPct"] <= max_stop:
-                    be_p = round_price(lp4["price"] + 1.2 * (lp4["price"] - lp4["stopP"]))
-                    tl_s = {
-                        "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
-                        "status": "ВХОД: Рынок (ETF NY Вечер)", "rank": 1, "oiBoost": True,
-                        "price": round_price(lp4["price"]), "lvl": round_price(lp4["lvl"]),
-                        "stopP": round_price(lp4["stopP"]), "tpP": round_price(lp4["tpP"]),
-                        "stopPct": round(lp4["stopPct"], 2), "distPct": lp4["distPct"],
-                        "pluses": f"\U0001f3c6 [TRADFI ETF LONG] NY Вечер 20:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp4['stopPct']:.1f}%",
-                        "minuses": "Чисто"
-                    }
-
-            # 4A. TRADFI ETF SHORT (ТОП-1): 1H Пробой в Азию (00-07 UTC) + БУ +1.2R (PF 2.06, SL 35.2%, DD 3.5R, OOS PF 1.98!)
-            if is_asia_tf and ctx["atrPct"] <= max_atr:
-                pa1 = analyze_swing_break_4h("SHORT", c1h, max_dist, rr_mult)
-                if pa1 and not pa1["mChop"] and min_stop <= pa1["stopPct"] <= max_stop:
-                    be_p = round_price(pa1["price"] - 1.2 * (pa1["stopP"] - pa1["price"]))
-                    ts_s = {
-                        "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
-                        "status": "ВХОД: Рынок (ETF 1H Азия)" if pa1["rank"] == 1 else "ГОТОВ К 1H ПРОБОЮ",
-                        "rank": pa1["rank"], "oiBoost": True,
-                        "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]),
-                        "stopP": round_price(pa1["stopP"]), "tpP": round_price(pa1["tpP"]),
-                        "stopPct": round(pa1["stopPct"], 2), "distPct": pa1["distPct"],
-                        "pluses": f"\U0001f3c6 [TRADFI 1H SHORT] Азия 03:00–10:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa1['stopPct']:.1f}%",
-                        "minuses": "Чисто"
-                    }
-
-            # 4B. TRADFI ETF SHORT (ТОП-2): 4H Пробой/ЛП в NY Вечер (17-21 UTC) + БУ +1.2R (PF 1.34, OOS PF 1.60)
-            if ts_s is None and is_ny_eve_tf and len(c4h) >= 40 and ctx["atrPct"] <= max_atr:
-                pa4 = analyze_swing_break_4h("SHORT", c4h, max_dist, rr_mult)
-                if pa4 and not pa4["mChop"] and min_stop <= pa4["stopPct"] <= max_stop:
-                    be_p = round_price(pa4["price"] - 1.2 * (pa4["stopP"] - pa4["price"]))
-                    ts_s = {
-                        "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
-                        "status": "ВХОД: Рынок (ETF 4H NY)" if pa4["rank"] == 1 else "ГОТОВ К 4H ПРОБОЮ",
-                        "rank": pa4["rank"], "oiBoost": True,
-                        "price": round_price(pa4["price"]), "lvl": round_price(pa4["lvl"]),
-                        "stopP": round_price(pa4["stopP"]), "tpP": round_price(pa4["tpP"]),
-                        "stopPct": round(pa4["stopPct"], 2), "distPct": pa4["distPct"],
-                        "pluses": f"\U0001f3c6 [TRADFI 4H SHORT] NY Вечер 20:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa4['stopPct']:.1f}%",
-                        "minuses": "Чисто"
-                    }
-
-            v1h_tf_val = calc_vol_1h_val([], c1h) if (tl_s or ts_s) else 0
-            if tl_s: tl_s["vol1h"] = v1h_tf_val
-            if ts_s: ts_s["vol1h"] = v1h_tf_val
-            return "ok", tl_s, ts_s
-
-        # === ВОРОНКИ №5 и №6: АКЦИИ (ЖЁСТКИЕ БИРЖЕВЫЕ СЕССИИ: США 14–21 UTC / АЗИЯ 00–08 UTC) ===
-        # Сессии is_us_cash_now (авто-DST NY) и is_asia_cash_now вычислены выше
-
-        def scan_stock_one(p):
-            if (time.time() - t0) >= MAX_SCAN_SEC:
-                return "budget", None, None
-            sym, qv = p["sym"], p["qv"]
-            is_as = is_asia_stock(sym)
-            # ЖЁСТКОЕ ПРАВИЛО СЕССИЙ: вне регулярной биржевой сессии акцию не торгуем (исключаем оранжевый баннер Bitunix!)
-            if is_as and (not is_asia_cash_now):
-                return "off_session", None, None
-            if (not is_as) and (not is_us_cash_now):
-                return "off_session", None, None
-
-            c1d = fetch_klines(sym, "1d", 35)
-            c1h_full = fetch_klines(sym, "1h", 180)
-            if (not c1d) or (not c1h_full):
-                return "api_drop", None, None
-            c4h = resample_4h_from_1h(c1h_full)
-            c1h = c1h_full[-60:]
-            if len(c1d) < 25 or len(c4h) < 22 or len(c1h) < 45:
-                return "short_hist", None, None
-            ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h, atr_lo, atr_hi, is_tradfi=True)
-            if not ctx:
-                return "no_ctx", None, None
-
-            sl_s, ss_s = None, None
-            c15 = None
-
-            if is_as:
-                # --- АЗИАТСКИЕ АКЦИИ (KRX/HKEX/TSE, 00–08 UTC) ---
-                # 5-ASIA LONG: 15M Пробой (WR 50%, SL 25%, PF 2.71, OOS 4.93!)
-                lb12 = c1h[-12:]
-                h12, l12 = max(x["h"] for x in lb12), min(x["l"] for x in lb12)
-                pos12 = (c1h[-1]["c"] - l12) / (h12 - l12) if h12 > l12 else 0.5
-                if ctx["atrPct"] <= max_atr and pos12 >= 0.45:
-                    c15 = fetch_klines(sym, "15m", 55)
-                    if c15 and len(c15) >= 45:
-                        pa15 = analyze_swing_break_4h("LONG", c15, max_dist, rr_mult)
-                        if pa15 and not pa15["mChop"] and min_stop <= pa15["stopPct"] <= max_stop:
-                            be_p = round_price(pa15["price"] + 1.2 * (pa15["price"] - pa15["stopP"]))
-                            sl_s = {
-                                "sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ",
-                                "status": "ВХОД: Рынок (Азия 15M)" if pa15["rank"] == 1 else "ГОТОВ К 15M ПРОБОЮ",
-                                "rank": pa15["rank"], "oiBoost": True,
-                                "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]),
-                                "stopP": round_price(pa15["stopP"]), "tpP": round_price(pa15["tpP"]),
-                                "stopPct": round(pa15["stopPct"], 2), "distPct": pa15["distPct"],
-                                "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ LONG] Сессия KRX/HKEX 03:00–11:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
-                                "minuses": "Чисто"
-                            }
-                # 6-ASIA SHORT: 1H Пробой/ЛП при SPY 4H != UP (PF 1.83, SL 35.3%, OOS 2.12!)
-                if spy4h != "UP" and ctx["atrPct"] <= max_atr:
-                    pa1s = analyze_swing_break_4h("SHORT", c1h, max_dist, rr_mult)
-                    if pa1s and not pa1s["mChop"] and min_stop <= pa1s["stopPct"] <= max_stop:
-                        be_p = round_price(pa1s["price"] - 1.2 * (pa1s["stopP"] - pa1s["price"]))
-                        ss_s = {
-                            "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
-                            "status": "ВХОД: Рынок (Азия 1H)" if pa1s["rank"] == 1 else "ГОТОВ К 1H ПРОБОЮ",
-                            "rank": pa1s["rank"], "oiBoost": True,
-                            "price": round_price(pa1s["price"]), "lvl": round_price(pa1s["lvl"]),
-                            "stopP": round_price(pa1s["stopP"]), "tpP": round_price(pa1s["tpP"]),
-                            "stopPct": round(pa1s["stopPct"], 2), "distPct": pa1s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ SHORT] Сессия 03:00–11:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa1s['stopPct']:.1f}%",
-                            "minuses": "Чисто"
-                        }
-                    if ss_s is None:
-                        lp1s = analyze_lp("SHORT", c1h, rr_mult)
-                        if lp1s and not lp1s["mChop"] and min_stop <= lp1s["stopPct"] <= max_stop:
-                            be_p = round_price(lp1s["price"] - 1.2 * (lp1s["stopP"] - lp1s["price"]))
-                            ss_s = {
-                                "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
-                                "status": "ВХОД: Рынок (Азия 1H ЛП)", "rank": 1, "oiBoost": True,
-                                "price": round_price(lp1s["price"]), "lvl": round_price(lp1s["lvl"]),
-                                "stopP": round_price(lp1s["stopP"]), "tpP": round_price(lp1s["tpP"]),
-                                "stopPct": round(lp1s["stopPct"], 2), "distPct": lp1s["distPct"],
-                                "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ ЛП] Сессия 03:00–11:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
-                                "minuses": "Чисто"
-                            }
-            else:
-                # --- АМЕРИКАНСКИЕ АКЦИИ (NYSE/NASDAQ, СТРОГО 14:00–21:00 UTC = 9:00–16:00 EST) ---
-                # 5-US LONG: 1H ЛП строго по тренду S&P 500 (SPY 4H = UP -> SL 38.9%, PF 1.29, OOS 1.54, DD 4.2R!)
-                if spy4h == "UP" and ctx["atrPct"] <= max_atr:
-                    lp1l = analyze_lp("LONG", c1h, rr_mult)
-                    if lp1l and not lp1l["mChop"] and min_stop <= lp1l["stopPct"] <= max_stop:
-                        be_p = round_price(lp1l["price"] + 1.2 * (lp1l["price"] - lp1l["stopP"]))
-                        sl_s = {
-                            "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
-                            "status": "ВХОД: Рынок (США 1H ЛП)", "rank": 1, "oiBoost": True,
-                            "price": round_price(lp1l["price"]), "lvl": round_price(lp1l["lvl"]),
-                            "stopP": round_price(lp1l["stopP"]), "tpP": round_price(lp1l["tpP"]),
-                            "stopPct": round(lp1l["stopPct"], 2), "distPct": lp1l["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США LONG × SPY↑] Сессия NYSE 17:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1l['stopPct']:.1f}%",
-                            "minuses": "Чисто"
-                        }
-
-                # 6A-US SHORT: 1H ЛП при SPY 4H != UP в сессию США (OOS PF 1.77!)
-                if spy4h != "UP" and ctx["atrPct"] <= max_atr:
-                    lp1s = analyze_lp("SHORT", c1h, rr_mult)
-                    if lp1s and not lp1s["mChop"] and min_stop <= lp1s["stopPct"] <= max_stop:
-                        be_p = round_price(lp1s["price"] - 1.2 * (lp1s["stopP"] - lp1s["price"]))
-                        ss_s = {
-                            "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
-                            "status": "ВХОД: Рынок (США 1H ЛП)", "rank": 1, "oiBoost": True,
-                            "price": round_price(lp1s["price"]), "lvl": round_price(lp1s["lvl"]),
-                            "stopP": round_price(lp1s["stopP"]), "tpP": round_price(lp1s["tpP"]),
-                            "stopPct": round(lp1s["stopPct"], 2), "distPct": lp1s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США SHORT ЛП] Сессия NYSE 17:00–00:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
-                            "minuses": "Чисто"
-                        }
-
-                # 6B-US SHORT: 4H Слабость к SPY 4H = UP строго в NY Вечер (17–21 UTC, PF 1.37, DD 4.3R, OOS 1.74!)
-                if ss_s is None and is_ny_eve_tf and spy4h == "UP" and len(c4h) >= 30 and ctx["atrPct"] <= max_atr:
-                    pa4s = analyze_swing_break_4h("SHORT", c4h, max_dist, rr_mult)
-                    if pa4s and not pa4s["mChop"] and min_stop <= pa4s["stopPct"] <= max_stop:
-                        be_p = round_price(pa4s["price"] - 1.2 * (pa4s["stopP"] - pa4s["price"]))
-                        ss_s = {
-                            "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
-                            "status": "ВХОД: Рынок (США Слабость)" if pa4s["rank"] == 1 else "ГОТОВ К 4H ПРОБОЮ",
-                            "rank": pa4s["rank"], "oiBoost": True,
-                            "price": round_price(pa4s["price"]), "lvl": round_price(pa4s["lvl"]),
-                            "stopP": round_price(pa4s["stopP"]), "tpP": round_price(pa4s["tpP"]),
-                            "stopPct": round(pa4s["stopPct"], 2), "distPct": pa4s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США 4H RelWeak] NY Вечер 20:00–00:00 МСК, SPY4H↑ | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa4s['stopPct']:.1f}%",
-                            "minuses": "Чисто"
-                        }
-
-            v1h_st_val = calc_vol_1h_val(c15 or [], c1h) if (sl_s or ss_s) else 0
-            if sl_s: sl_s["vol1h"] = v1h_st_val
-            if ss_s: ss_s["vol1h"] = v1h_st_val
-            return "ok", sl_s, ss_s
-
-        t_errs, s_errs, t_retry, s_retry = [], [], [], []
-        with ThreadPoolExecutor(max_workers=6) as ex:
-            futs_t = {ex.submit(scan_tradfi_one, p): p for p in tradfis}
-            for fut in as_completed(futs_t):
-                p_t = futs_t[fut]
-                try:
-                    st_t, tl_s, ts_s = fut.result()
-                    if st_t == "ok": checked_t += 1
-                    elif st_t == "api_drop": t_retry.append(p_t)
-                except Exception as ex_t:
-                    if len(t_errs) < 5: t_errs.append(f"{p_t['sym']}: {type(ex_t).__name__}: {ex_t}")
-                    continue
-                if tl_s: live["TL"].append(tl_s)
-                if ts_s: live["TS"].append(ts_s)
-
-            futs_s = {ex.submit(scan_stock_one, p): p for p in stocks}
-            for fut in as_completed(futs_s):
-                p_s = futs_s[fut]
-                try:
-                    st_s, sl_s, ss_s = fut.result()
-                    if st_s == "ok": checked_s += 1
-                    elif st_s == "api_drop": s_retry.append(p_s)
-                except Exception as ex_s:
-                    if len(s_errs) < 5: s_errs.append(f"{p_s['sym']}: {type(ex_s).__name__}: {ex_s}")
-                    continue
-                if sl_s: live["SL"].append(sl_s)
-                if ss_s: live["SS"].append(ss_s)
-
-        if (t_retry or s_retry) and (time.time() - t0) < (MAX_SCAN_SEC - 10.0):
-            time.sleep(2.0)
-            with ThreadPoolExecutor(max_workers=3) as ex2:
-                for fut in as_completed([ex2.submit(scan_tradfi_one, p) for p in t_retry]):
-                    try:
-                        st_t, tl_s, ts_s = fut.result()
-                        if st_t == "ok": checked_t += 1
-                        if tl_s: live["TL"].append(tl_s)
-                        if ts_s: live["TS"].append(ts_s)
-                    except Exception:
-                        pass
-                for fut in as_completed([ex2.submit(scan_stock_one, p) for p in s_retry]):
-                    try:
-                        st_s, sl_s, ss_s = fut.result()
-                        if st_s == "ok": checked_s += 1
-                        if sl_s: live["SL"].append(sl_s)
-                        if ss_s: live["SS"].append(ss_s)
-                    except Exception:
-                        pass
-        if t_errs: print("TRADFI WORKER ERRORS:", t_errs)
-        if s_errs: print("STOCKS WORKER ERRORS:", s_errs)
-
-    # Маркируем [ЛИДЕР-1] / [ЛИДЕР-2] по суммарной ликвидности 3 бирж (защита cap=1..2 от кластерного риска)
-    for k_side in ("CL", "CS"):
-        elite = [s for s in live[k_side] if s.get("oiBoost")]
-        elite.sort(key=lambda s: (s.get("qv", 0) + ext_vol24.get(s.get("sym", ""), 0.0)), reverse=True)
-        for idx, s in enumerate(elite[:2], start=1):
-            if not s["pluses"].startswith("\U0001f3c6 ["):
-                s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
-
-    checked_c_real = c_stat["ok"]
-    is_us_dst = bool(now_ny.dst() and now_ny.dst().total_seconds() > 0)
-    ny_eve_lbl = "19–23 МСК" if is_us_dst else "20–00 МСК"
-    us_cash_lbl = "16–23 МСК" if is_us_dst else "17–00 МСК"
-    tf_disp = f"{checked_t}/{len(tradfis)}" if (is_asia_tf or is_ny_eve_tf) else f"пауза (03–10/{ny_eve_lbl})"
-    st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else f"пауза (03–11/{us_cash_lbl})"
-    diag_s = f"v21.2 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
-    btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
-    btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
-    spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"
-    payload = {
-        "secret": WEBHOOK_SECRET,
-        "meta": {
-            "btc": f"{btc1h}/{btc4h}", "spy": f"{spy1h}/{spy4h}",
-            "checkedC": checked_c_real, "totalC": len(cryptos_all),
-            "checkedT": checked_t, "totalT": len(tradfis_all),
-            "checkedS": checked_s, "totalS": len(stocks_all),
-            "sessName": sess_name + (" (Выходной — TradFi/Акции пауза)" if (veto_tf_wknd and is_weekend) else "") + f" | {diag_s}",
-            "btcBrief": btc_brief, "spyBrief": spy_brief, "sec": round(time.time() - t0, 1),
-            "cryptoSyms": sorted([p["sym"] for p in cryptos_all]),
-            "tradfiSyms": sorted([p["sym"] for p in tradfis_all] + [p["sym"] for p in stocks_all])
-        },
-        "BTC": live["BTC"], "CL": live["CL"], "CS": live["CS"],
-        "TL": live["TL"], "TS": live["TS"], "SL": live["SL"], "SS": live["SS"]
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Busy (concurrent webhook skipped)' })).setMimeType(ContentService.MimeType.JSON);
+  }
+  try {
+    const data = JSON.parse(e.postData.contents);
+    if (data.secret !== WEBHOOK_SECRET_V148) {
+      return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Bad secret' })).setMimeType(ContentService.MimeType.JSON);
     }
-    print(f"DONE in {payload['meta']['sec']}s | {diag_s} | Signals: BTC={len(live['BTC'])}, CL={len(live['CL'])}, CS={len(live['CS'])}, TL={len(live['TL'])}, TS={len(live['TS'])}, SL={len(live['SL'])}, SS={len(live['SS'])}")
-    post_webhook_with_retry(payload)
-
-
-if __name__ == "__main__":
-    main()
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureSettingsTabV150_(ss);
+    const norm = arr => (arr || []).map(s => Object.assign({
+      sym: '', qv: 0, vol1h: 0, tf: '1H', mode: 'ПРОБОЙ', status: 'ВХОД',
+      rank: 1, warnBg: false, oiBoost: false, price: 0, lvl: 0, stopP: 0, tpP: 0, stopPct: 0, distPct: 0,
+      pluses: '', minuses: 'Чисто'
+    }, s));
+    const m = data.meta || {};
+    const live = {
+      BTC: norm(data.BTC),
+      CL: norm(data.CL),
+      CS: norm(data.CS),
+      TL: norm(data.TL),
+      TS: norm(data.TS),
+      SL: norm(data.SL),
+      SS: norm(data.SS),
+      meta: {
+        btc: m.btc || 'FLAT/FLAT',
+        spy: m.spy || 'FLAT/FLAT',
+        checkedC: m.checkedC || 0,
+        totalC: m.totalC || 0,
+        checkedT: m.checkedT || 0,
+        totalT: m.totalT || 0,
+        checkedS: m.checkedS || 0,
+        totalS: m.totalS || 0,
+        candC: m.candC || 0,
+        apiErrors: 0,
+        quotaHit: false,
+        btcBrief: m.btcBrief || '',
+        spyBrief: m.spyBrief || '',
+        sessName: (m.sessName || '') + ' · GitHub 24/7 (' + (m.sec || 0) + 'с)',
+        cryptoSyms: Array.isArray(m.cryptoSyms) ? m.cryptoSyms : [],
+        tradfiSyms: Array.isArray(m.tradfiSyms) ? m.tradfiSyms : []
+      }
+    };
+    renderTabsV148_(ss, live);
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, count: live.BTC.length + live.CL.length + live.CS.length + live.TL.length + live.TS.length + live.SL.length + live.SS.length })).setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    try { lock.releaseLock(); } catch (le) {}
+  }
+}
 

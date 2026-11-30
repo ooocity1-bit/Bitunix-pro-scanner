@@ -292,8 +292,9 @@ def analyze_break(direction: str, candles, max_dist_pct: float = 0.8):
     pa_brk = (abs(bar["c"] - bar["o"]) >= (bar["h"] - bar["l"]) * 0.55) if (bar["h"] > bar["l"]) else False
     stop_p = (min(bar["l"], prev["l"]) - 0.15 * a) if direction == "LONG" else (max(bar["h"], prev["h"]) + 0.15 * a)
     stop_pct = abs(price - stop_p) / price * 100.0
+    tp_p = (price + 3.0 * (price - stop_p)) if direction == "LONG" else (price - 3.0 * (stop_p - price))
     return {
-        "lvl": lvl, "price": price, "distPct": round(dist_pct, 2),
+        "lvl": lvl, "price": price, "stopP": stop_p, "tpP": tp_p, "distPct": round(dist_pct, 2),
         "status": "ВХОД (Пробой)" if broke else "ГОТОВ К ПРОБОЮ",
         "rank": 1 if broke else 2, "mChop": m_chop, "volRatio": vol_r,
         "pBigBars": p_big, "pPodzh": p_podzh, "paBrk": pa_brk, "stopPct": stop_pct
@@ -327,8 +328,9 @@ def analyze_lp(direction: str, candles):
     b3 = candles[-4:-1]
     p_bez = all(x["c"] < x["o"] for x in b3) if direction == "LONG" else all(x["c"] > x["o"] for x in b3)
     stop_pct = abs(price - stop_p) / price * 100.0
+    tp_p = (price + 3.0 * (price - stop_p)) if direction == "LONG" else (price - 3.0 * (stop_p - price))
     return {
-        "lvl": lvl, "price": price, "distPct": round(abs(price - lvl) / price * 100.0, 2),
+        "lvl": lvl, "price": price, "stopP": stop_p, "tpP": tp_p, "distPct": round(abs(price - lvl) / price * 100.0, 2),
         "status": "ВХОД (ЛП / Отбой)", "rank": 1, "mChop": m_chop,
         "volRatio": vol_r, "mSharp": m_sharp, "pBez": p_bez, "stopPct": stop_pct
     }
@@ -578,7 +580,7 @@ def main():
                     live["BTC"].append({
                         "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ПРОБОЙ",
                         "status": brk["status"], "rank": brk["rank"], "oiBoost": oi_reg == "NEW_SHORTS",
-                        "price": round_price(brk["price"]), "lvl": round_price(brk["lvl"]),
+                        "price": round_price(brk["price"]), "lvl": round_price(brk["lvl"]), "stopP": round_price(brk["stopP"]), "tpP": round_price(brk["tpP"]), "stopPct": round(brk["stopPct"], 2),
                         "distPct": brk["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                     })
             lp = analyze_lp("SHORT", c_e)
@@ -587,7 +589,7 @@ def main():
                 live["BTC"].append({
                     "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ЛП / ОТБОЙ",
                     "status": lp["status"], "rank": lp["rank"], "oiBoost": False,
-                    "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]),
+                    "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "stopP": round_price(lp["stopP"]), "tpP": round_price(lp["tpP"]), "stopPct": round(lp["stopPct"], 2),
                     "distPct": lp["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                 })
 
@@ -628,7 +630,7 @@ def main():
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
                         "status": pa["status"] if has_oi else (pa["status"] + " (Нет OI)"),
                         "rank": pa["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]),
+                        "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]), "stopP": round_price(pa["stopP"]), "tpP": round_price(pa["tpP"]), "stopPct": round(pa["stopPct"], 2),
                         "distPct": pa["distPct"],
                         "pluses": f"{tag}CVD↑, Об≥1.2x, БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{pa['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
@@ -645,7 +647,7 @@ def main():
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
                         "status": lp_l["status"] if has_oi else (lp_l["status"] + " (Нет OI)"),
                         "rank": lp_l["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(lp_l["price"]), "lvl": round_price(lp_l["lvl"]),
+                        "price": round_price(lp_l["price"]), "lvl": round_price(lp_l["lvl"]), "stopP": round_price(lp_l["stopP"]), "tpP": round_price(lp_l["tpP"]), "stopPct": round(lp_l["stopPct"], 2),
                         "distPct": lp_l["distPct"],
                         "pluses": f"{tag}БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{lp_l['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
@@ -663,7 +665,7 @@ def main():
                         "sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ",
                         "status": pa15["status"] if has_oi else (pa15["status"] + " (Нет OI)"),
                         "rank": pa15["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]),
+                        "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]), "stopP": round_price(pa15["stopP"]), "tpP": round_price(pa15["tpP"]), "stopPct": round(pa15["stopPct"], 2),
                         "distPct": pa15["distPct"],
                         "pluses": f"{tag}1D↓, 1H база, ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI LONG_LIQ"
@@ -679,7 +681,7 @@ def main():
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
                         "status": pa1["status"] if has_oi else (pa1["status"] + " (Нет OI)"),
                         "rank": pa1["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]),
+                        "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]), "stopP": round_price(pa1["stopP"]), "tpP": round_price(pa1["tpP"]), "stopPct": round(pa1["stopPct"], 2),
                         "distPct": pa1["distPct"],
                         "pluses": f"{tag}1D↓, 1H база, ATR:{ctx['atrTxt']}, Стоп:{pa1['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI"
@@ -697,7 +699,7 @@ def main():
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
                         "status": lp1["status"] if has_oi else (lp1["status"] + " (Нет OI)"),
                         "rank": lp1["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(lp1["price"]), "lvl": round_price(lp1["lvl"]),
+                        "price": round_price(lp1["price"]), "lvl": round_price(lp1["lvl"]), "stopP": round_price(lp1["stopP"]), "tpP": round_price(lp1["tpP"]), "stopPct": round(lp1["stopPct"], 2),
                         "distPct": lp1["distPct"],
                         "pluses": f"{tag}1D↓, CVD↑, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{lp1['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
@@ -716,7 +718,7 @@ def main():
                         "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
                         "status": lp4["status"] if has_oi else (lp4["status"] + " (Нет OI)"),
                         "rank": lp4["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(lp4["price"]), "lvl": round_price(lp4["lvl"]),
+                        "price": round_price(lp4["price"]), "lvl": round_price(lp4["lvl"]), "stopP": round_price(lp4["stopP"]), "tpP": round_price(lp4["tpP"]), "stopPct": round(lp4["stopPct"], 2),
                         "distPct": lp4["distPct"],
                         "pluses": f"{tag}4H ЛП, 1D↓, БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{lp4['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
@@ -732,7 +734,7 @@ def main():
                         "sym": sym, "qv": round(qv), "tf": "15M", "mode": "ЛП / ОТБОЙ",
                         "status": lp15["status"] if has_oi else (lp15["status"] + " (Нет OI)"),
                         "rank": lp15["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(lp15["price"]), "lvl": round_price(lp15["lvl"]),
+                        "price": round_price(lp15["price"]), "lvl": round_price(lp15["lvl"]), "stopP": round_price(lp15["stopP"]), "tpP": round_price(lp15["tpP"]), "stopPct": round(lp15["stopPct"], 2),
                         "distPct": lp15["distPct"],
                         "pluses": f"{tag}1D↓, ATR:{ctx['atrTxt']}, Стоп:{lp15['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
@@ -778,30 +780,30 @@ def main():
                 pa = analyze_break("LONG", c15)
                 if pa and not pa["mChop"] and pa["pPodzh"] and pa["volRatio"] >= 1.2 and pa["paBrk"] and min_stop <= pa["stopPct"] <= max_stop:
                     tl_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ", "status": pa["status"], "rank": pa["rank"], "oiBoost": False,
-                            "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]), "distPct": pa["distPct"],
+                            "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]), "stopP": round_price(pa["stopP"]), "tpP": round_price(pa["tpP"]), "stopPct": round(pa["stopPct"], 2), "distPct": pa["distPct"],
                             "pluses": f"Поджатие, ATR:{ctx['atrTxt']}, Объём↑, Стоп:{pa['stopPct']:.1f}%", "minuses": "Чисто"}
                 else:
                     lp = analyze_lp("LONG", c15)
                     if lp and not lp["mChop"] and ctx["atrPct"] < 50 and (not ctx["base1h"]) and ctx["pos4"] <= 0.80 and lp["pBez"] and min_stop <= lp["stopPct"] <= max_stop:
                         tl_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ЛП / ОТБОЙ", "status": lp["status"], "rank": lp["rank"], "oiBoost": False,
-                                "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "distPct": lp["distPct"],
+                                "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "stopP": round_price(lp["stopP"]), "tpP": round_price(lp["tpP"]), "stopPct": round(lp["stopPct"], 2), "distPct": lp["distPct"],
                                 "pluses": f"Безоткат, ATR:{ctx['atrTxt']}, Стоп:{lp['stopPct']:.1f}%", "minuses": "Чисто"}
             pa1 = analyze_break("SHORT", c1h)
             if pa1 and not pa1["mChop"] and ctx["pos4"] <= 0.25 and ctx["atrPct"] < 70 and pa1["volRatio"] >= 1.2 and min_stop <= pa1["stopPct"] <= max_stop:
                 ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ", "status": pa1["status"], "rank": pa1["rank"], "oiBoost": False,
-                        "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]), "distPct": pa1["distPct"],
+                        "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]), "stopP": round_price(pa1["stopP"]), "tpP": round_price(pa1["tpP"]), "stopPct": round(pa1["stopPct"], 2), "distPct": pa1["distPct"],
                         "pluses": f"Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Объём↑, Стоп:{pa1['stopPct']:.1f}%", "minuses": "Чисто"}
             elif len(c15) >= 45 and spy1h == "DOWN" and spy4h == "DOWN" and ctx["base1h"] and ctx["pos4"] <= 0.50:
                 pa15 = analyze_break("SHORT", c15, max_dist)
                 if pa15 and not pa15["mChop"] and min_stop <= pa15["stopPct"] <= max_stop:
                     ts_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ", "status": pa15["status"], "rank": pa15["rank"], "oiBoost": False,
-                            "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]), "distPct": pa15["distPct"],
+                            "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]), "stopP": round_price(pa15["stopP"]), "tpP": round_price(pa15["tpP"]), "stopPct": round(pa15["stopPct"], 2), "distPct": pa15["distPct"],
                             "pluses": f"SPY↓, 1H база, Стоп:{pa15['stopPct']:.1f}%", "minuses": "Чисто"}
             elif 0.236 <= ctx["pos4"] <= 0.786 and not ctx["base1h"] and 40 <= ctx["atrPct"] <= 100:
                 lp1 = analyze_lp("SHORT", c1h)
                 if lp1 and not lp1["mChop"] and not lp1["mSharp"] and lp1["volRatio"] >= 0.8 and min_stop <= lp1["stopPct"] <= max_stop:
                     ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ", "status": lp1["status"], "rank": lp1["rank"], "oiBoost": False,
-                            "price": round_price(lp1["price"]), "lvl": round_price(lp1["lvl"]), "distPct": lp1["distPct"],
+                            "price": round_price(lp1["price"]), "lvl": round_price(lp1["lvl"]), "stopP": round_price(lp1["stopP"]), "tpP": round_price(lp1["tpP"]), "stopPct": round(lp1["stopPct"], 2), "distPct": lp1["distPct"],
                             "pluses": f"ATR:{ctx['atrTxt']}, Нет 1H базы, Стоп:{lp1['stopPct']:.1f}%", "minuses": "Чисто"}
             v1h_tf = calc_vol_1h_tag(c15, c1h)
             if v1h_tf:

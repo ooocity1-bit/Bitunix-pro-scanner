@@ -250,11 +250,15 @@ def get_json(url: str, timeout: int = 10, retries: int = 4):
             if r.status_code == 200:
                 j = r.json()
                 if is_bitunix and isinstance(j, dict) and j.get("code") not in (None, 0, "0"):
-                    _bump_stat("http_429")
-                    BITUNIX_LIMITER.on_429(0.25)
-                    if attempt < retries:
-                        time.sleep(delays[min(attempt, len(delays) - 1)] + random.uniform(0.05, 0.35))
-                        continue
+                    code_s = str(j.get("code") or "")
+                    msg_s = str(j.get("msg") or j.get("message") or "").lower()
+                    is_rl = ("429" in code_s) or ("limit" in msg_s) or ("too many" in msg_s) or ("frequent" in msg_s) or ("rate" in msg_s)
+                    if is_rl:
+                        _bump_stat("http_429")
+                        BITUNIX_LIMITER.on_429(0.25)
+                        if attempt < retries:
+                            time.sleep(delays[min(attempt, len(delays) - 1)] + random.uniform(0.05, 0.35))
+                            continue
                     _bump_stat("http_err")
                     return None
                 if is_bitunix:
@@ -491,6 +495,8 @@ def trend_from_klines(candles, fast: int = 9, slow: int = 21) -> str:
 
 def get_context_4h1d(c1d, c4h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False):
     """Быстрый контекст по 1D+4H без запроса 1H (экономит ~400 HTTP-запросов Bitunix без единого пропуска)."""
+    if (not c1d) or (not c4h) or len(c1d) < 7 or len(c4h) < 10:
+        return None
     dc = [x["c"] for x in c1d[:-1]] if len(c1d) >= 22 else [x["c"] for x in c1d]
     df, ds = calc_ema(dc, 7)[-1], calc_ema(dc, 21)[-1]
     a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
@@ -511,6 +517,8 @@ def get_context_4h1d(c1d, c4h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: 
 
 
 def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False):
+    if (not c1d) or (not c4h) or (not c1h) or len(c1d) < 7 or len(c4h) < 10 or len(c1h) < 22:
+        return None
     dc = [x["c"] for x in c1d[:-1]] if len(c1d) >= 22 else [x["c"] for x in c1d]
     df, ds = calc_ema(dc, 7)[-1], calc_ema(dc, 21)[-1]
     a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
@@ -1700,9 +1708,12 @@ def main():
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
-    tf_disp = f"{checked_t}/{len(tradfis)}" if (is_asia_tf or is_ny_eve_tf) else "пауза (03–10/20–00 МСК)"
-    st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else "пауза (03–11/17–00 МСК)"
-    diag_s = f"v21.1 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    is_us_dst = bool(now_ny.dst() and now_ny.dst().total_seconds() > 0)
+    ny_eve_lbl = "19–23 МСК" if is_us_dst else "20–00 МСК"
+    us_cash_lbl = "16–23 МСК" if is_us_dst else "17–00 МСК"
+    tf_disp = f"{checked_t}/{len(tradfis)}" if (is_asia_tf or is_ny_eve_tf) else f"пауза (03–10/{ny_eve_lbl})"
+    st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else f"пауза (03–11/{us_cash_lbl})"
+    diag_s = f"v21.2 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

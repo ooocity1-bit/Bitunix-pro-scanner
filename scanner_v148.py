@@ -23,7 +23,7 @@ SESSION = requests.Session()
 _adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
 SESSION.mount("https://", _adapter)
 SESSION.mount("http://", _adapter)
-SESSION.headers.update({"User-Agent": "BitunixPRO-v20.4-Scanner/1.0"})
+SESSION.headers.update({"User-Agent": "BitunixPRO-v20.5-Scanner/1.0"})
 
 _STAT_LOCK = threading.Lock()
 NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1h": 0}
@@ -372,13 +372,17 @@ def fmt_vol_usd(val: float) -> str:
     return f"${val:.0f}"
 
 
-def calc_vol_1h_tag(c15, c1h) -> str:
+def calc_vol_1h_val(c15, c1h) -> float:
     """Точный проторгованный объём в USD за последний час по закрытым барам (4×15M или закрытый 1H)."""
-    v1h = 0.0
     if c15 and len(c15) >= 4:
-        v1h = sum(float(x.get("v") or 0.0) for x in c15[-4:])
-    elif c1h and len(c1h) >= 1:
-        v1h = float(c1h[-1].get("v") or 0.0)
+        return round(sum(float(x.get("v") or 0.0) for x in c15[-4:]))
+    if c1h and len(c1h) >= 1:
+        return round(float(c1h[-1].get("v") or 0.0))
+    return 0.0
+
+
+def calc_vol_1h_tag(c15, c1h) -> str:
+    v1h = calc_vol_1h_val(c15, c1h)
     return f"Объём 1ч:{fmt_vol_usd(v1h)}" if v1h > 0 else ""
 
 
@@ -1006,7 +1010,8 @@ def main():
     btc_qv = next((x["qv"] for x in cryptos_all if x["sym"] == "BTCUSDT"), 0.0)
 
     live = {"BTC": [], "CL": [], "CS": [], "TL": [], "TS": [], "SL": [], "SS": []}
-    btc_v1h_tag = calc_vol_1h_tag(btc_15, btc_1h)
+    btc_v1h_val = calc_vol_1h_val(btc_15, btc_1h)
+    btc_v1h_tag = f"Объём 1ч:{fmt_vol_usd(btc_v1h_val)}" if btc_v1h_val > 0 else ""
 
     btc_min_stop = min(min_stop, 0.8)
     if (not is_toxic) and btc_1d and btc_4h and btc_1h and 0 <= btc_ctx["atrPct"] <= max_atr:
@@ -1026,7 +1031,7 @@ def main():
                     if oi_reg == "NEW_SHORTS":
                         pl.insert(0, f"\U0001f525 BTC OI: NEW_SHORTS {oi_tag}")
                     live["BTC"].append({
-                        "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ПРОБОЙ",
+                        "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "ПРОБОЙ",
                         "status": brk["status"], "rank": brk["rank"], "oiBoost": oi_reg == "NEW_SHORTS",
                         "price": round_price(brk["price"]), "lvl": round_price(brk["lvl"]), "stopP": round_price(brk["stopP"]), "tpP": round_price(brk["tpP"]), "stopPct": round(brk["stopPct"], 2),
                         "distPct": brk["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
@@ -1037,7 +1042,7 @@ def main():
                     be_bl = round_price(brk_l["price"] + 1.2 * (brk_l["price"] - brk_l["stopP"]))
                     pl = [f"\U0001f525 BTC LONG 1D↑ {oi_tag}", f"Вход: Рынок | БУ +1.2R: {be_bl}", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk_l['stopPct']:.1f}%"]
                     live["BTC"].append({
-                        "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ПРОБОЙ",
+                        "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "ПРОБОЙ",
                         "status": brk_l["status"] + " (LONG)", "rank": brk_l["rank"], "oiBoost": True,
                         "price": round_price(brk_l["price"]), "lvl": round_price(brk_l["lvl"]), "stopP": round_price(brk_l["stopP"]), "tpP": round_price(brk_l["tpP"]), "stopPct": round(brk_l["stopPct"], 2),
                         "distPct": brk_l["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
@@ -1047,7 +1052,7 @@ def main():
                 be_lp = round_price(lp["price"] - 1.2 * (lp["stopP"] - lp["price"]))
                 pl = [f"Вход: Рынок | БУ +1.2R: {be_lp}", "HA CDV↑", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{lp['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
                 live["BTC"].append({
-                    "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ЛП / ОТБОЙ",
+                    "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "ЛП / ОТБОЙ",
                     "status": lp["status"], "rank": lp["rank"], "oiBoost": False,
                     "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "stopP": round_price(lp["stopP"]), "tpP": round_price(lp["tpP"]), "stopPct": round(lp["stopPct"], 2),
                     "distPct": lp["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
@@ -1058,7 +1063,7 @@ def main():
                     be_lpl = round_price(lp_l["price"] + 1.2 * (lp_l["price"] - lp_l["stopP"]))
                     pl = [f"Вход: Рынок | БУ +1.2R: {be_lpl}", "HA CDV↑", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{lp_l['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
                     live["BTC"].append({
-                        "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ЛП / ОТБОЙ",
+                        "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "ЛП / ОТБОЙ",
                         "status": lp_l["status"] + " (LONG)", "rank": lp_l["rank"], "oiBoost": oi_reg == "NEW_LONGS",
                         "price": round_price(lp_l["price"]), "lvl": round_price(lp_l["lvl"]), "stopP": round_price(lp_l["stopP"]), "tpP": round_price(lp_l["tpP"]), "stopPct": round(lp_l["stopPct"], 2),
                         "distPct": lp_l["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
@@ -1323,12 +1328,11 @@ def main():
                     }
         if (cl_sig or cs_sig) and c15 is None:
             c15 = fetch_klines(sym, "15m", 10)
-        v1h_tag = calc_vol_1h_tag(c15 or [], c1h or []) if (cl_sig or cs_sig) else ""
-        if v1h_tag:
-            if cl_sig:
-                cl_sig["pluses"] += ", " + v1h_tag
-            if cs_sig:
-                cs_sig["pluses"] += ", " + v1h_tag
+        v1h_val = calc_vol_1h_val(c15 or [], c1h or []) if (cl_sig or cs_sig) else 0
+        if cl_sig:
+            cl_sig["vol1h"] = v1h_val
+        if cs_sig:
+            cs_sig["vol1h"] = v1h_val
         ext_qv = p.get("extQv", 0.0)
         if ext_qv > 0:
             v_str = f"Vol24(O+G):{fmt_vol_usd(ext_qv)}"
@@ -1451,10 +1455,9 @@ def main():
                         "minuses": "Чисто"
                     }
 
-            v1h_tf = calc_vol_1h_tag([], c1h) if (tl_s or ts_s) else ""
-            if v1h_tf:
-                if tl_s: tl_s["pluses"] += ", " + v1h_tf
-                if ts_s: ts_s["pluses"] += ", " + v1h_tf
+            v1h_tf_val = calc_vol_1h_val([], c1h) if (tl_s or ts_s) else 0
+            if tl_s: tl_s["vol1h"] = v1h_tf_val
+            if ts_s: ts_s["vol1h"] = v1h_tf_val
             return "ok", tl_s, ts_s
 
         # === ВОРОНКИ №5 и №6: АКЦИИ США/АЗИИ (181 акция в жёсткой связке с S&P 500 SPYUSDT!) ===
@@ -1545,10 +1548,9 @@ def main():
                         "minuses": "Чисто"
                     }
 
-            v1h_st = calc_vol_1h_tag(c15 or [], c1h) if (sl_s or ss_s) else ""
-            if v1h_st:
-                if sl_s: sl_s["pluses"] += ", " + v1h_st
-                if ss_s: ss_s["pluses"] += ", " + v1h_st
+            v1h_st_val = calc_vol_1h_val(c15 or [], c1h) if (sl_s or ss_s) else 0
+            if sl_s: sl_s["vol1h"] = v1h_st_val
+            if ss_s: ss_s["vol1h"] = v1h_st_val
             return "ok", sl_s, ss_s
 
         t_errs, s_errs, t_retry, s_retry = [], [], [], []
@@ -1610,7 +1612,7 @@ def main():
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
-    diag_s = f"v20.4 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v20.5 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

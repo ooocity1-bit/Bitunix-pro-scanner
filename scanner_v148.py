@@ -1442,7 +1442,7 @@ def main():
     is_us_cash_now = (9 <= h_ny < 16)       # NYSE/NASDAQ 09:00-16:00 NY (авто-DST: 17-00 МСК зима / 16-23 МСК лето)
     is_asia_cash_now = (0 <= h_utc < 8)     # KRX/HKEX/TSE 03:00-11:00 МСК
     is_asia_tf = (0 <= h_utc < 7)           # Азия ETF 03:00-10:00 МСК
-    is_ny_eve_tf = (12 <= h_ny < 16)        # NY Вечер 12:00-16:00 NY (авто-DST: 20-00 МСК зима / 19-23 МСК лето)
+    is_ny_eve_tf = (17 <= h_utc < 21)       # NY Вечер 20:00-00:00 МСК (строго по UTC-сетке 4H-свечей Bitunix, без обеда 16 UTC!)
 
     if not (veto_tf_wknd and is_weekend):
         # === ВОРОНКИ №3 и №4: TRADFI ETF / СЫРЬЁ / МЕТАЛЛЫ (44 инструмента) ===
@@ -1709,11 +1709,11 @@ def main():
 
     checked_c_real = c_stat["ok"]
     is_us_dst = bool(now_ny.dst() and now_ny.dst().total_seconds() > 0)
-    ny_eve_lbl = "19–23 МСК" if is_us_dst else "20–00 МСК"
+    ny_eve_lbl = "20–00 МСК"
     us_cash_lbl = "16–23 МСК" if is_us_dst else "17–00 МСК"
     tf_disp = f"{checked_t}/{len(tradfis)}" if (is_asia_tf or is_ny_eve_tf) else f"пауза (03–10/{ny_eve_lbl})"
     st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else f"пауза (03–11/{us_cash_lbl})"
-    diag_s = f"v21.3 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v21.4 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

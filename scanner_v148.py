@@ -1,23 +1,53 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v16.0 — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS С УПРАВЛЕНИЕМ ИЗ ВКЛАДКИ "⚙️ НАСТРОЙКИ"
+Bitunix PRO v19.4 — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS С ЧЕСТНЫМ 100% ОХВАТОМ И ANTI-429
 1) В начале каждого запуска читает твои настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet).
-2) Сканирует все 742+ пар Bitunix (в 16 потоков, ~25-35 сек) с Чистым 5D ATR + OKX/Gate.io AGG OI + CVD.
-3) Отправляет готовые сигналы в 5 вкладок таблицы (doPost). Расход квоты Google UrlFetchApp = 0!
+2) Сканирует ВСЕ 742+ пар Bitunix с ретраями на HTTP 429, пулом соединений и честным счётчиком реально проверенных пар.
+3) Отправляет готовые сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost).
 """
 import os
 import sys
 import time
+import threading
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
+from requests.adapters import HTTPAdapter
 
 BASE = "https://fapi.bitunix.com"
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "bitunix_v148").strip()
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "BitunixPRO-v16.0-Scanner/1.0"})
+_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+SESSION.mount("https://", _adapter)
+SESSION.mount("http://", _adapter)
+SESSION.headers.update({"User-Agent": "BitunixPRO-v19.4-Scanner/1.0"})
+
+_STAT_LOCK = threading.Lock()
+NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0}
+
+
+def _bump_stat(key: str, n: int = 1):
+    with _STAT_LOCK:
+        NET_STATS[key] = NET_STATS.get(key, 0) + n
+
+
+def round_price(p: float) -> float:
+    """Точное адаптивное округление цены (от мемкоинов 0.00001 до BTC 100000)."""
+    p = float(p)
+    ap = abs(p)
+    if ap >= 1000:
+        return round(p, 2)
+    if ap >= 10:
+        return round(p, 3)
+    if ap >= 1:
+        return round(p, 4)
+    if ap >= 0.01:
+        return round(p, 5)
+    if ap >= 0.0001:
+        return round(p, 6)
+    return round(p, 8)
 
 DEFAULT_CFG = {
     "minVolCrypto": 0.0,
@@ -61,13 +91,48 @@ def is_tradfi(sym: str) -> bool:
     return sym in TRADFI_SET or sym.startswith("CSOP") or sym.endswith("STOCKUSDT")
 
 
-def get_json(url: str, timeout: int = 10):
-    try:
-        r = SESSION.get(url, timeout=timeout)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
-        pass
+def get_json(url: str, timeout: int = 10, retries: int = 3):
+    is_bitunix = url.startswith(BASE)
+    delays = (0.6, 1.5, 2.8)
+    for attempt in range(retries + 1):
+        if is_bitunix and attempt == 0:
+            time.sleep(0.02)
+        _bump_stat("req")
+        try:
+            r = SESSION.get(url, timeout=timeout)
+            if r.status_code == 200:
+                j = r.json()
+                if is_bitunix and isinstance(j, dict) and j.get("code") not in (None, 0, "0"):
+                    # Bitunix иногда возвращает HTTP 200 с кодом rate limit внутри JSON
+                    if attempt < retries:
+                        _bump_stat("http_429")
+                        time.sleep(delays[min(attempt, len(delays) - 1)])
+                        continue
+                    _bump_stat("http_err")
+                    return None
+                _bump_stat("ok")
+                return j
+            if r.status_code == 429:
+                _bump_stat("http_429")
+                if attempt < retries:
+                    ra = r.headers.get("Retry-After")
+                    wait_s = float(ra) if (ra and ra.replace(".", "", 1).isdigit()) else delays[min(attempt, len(delays) - 1)]
+                    time.sleep(min(wait_s, 5.0))
+                    continue
+                return None
+            if r.status_code >= 500:
+                _bump_stat("http_err")
+                if attempt < retries:
+                    time.sleep(delays[min(attempt, len(delays) - 1)])
+                    continue
+                return None
+            _bump_stat("http_err")
+            return None
+        except Exception:
+            _bump_stat("exc")
+            if attempt < retries:
+                time.sleep(delays[min(attempt, len(delays) - 1)])
+                continue
     return None
 
 
@@ -242,12 +307,12 @@ def analyze_cvd(candles):
     return {"dir": d, "haDir": ha_d, "bullDiv": bull_div, "bearDiv": bear_div}
 
 
-def trend_from_klines(candles) -> str:
-    if len(candles) < 25:
+def trend_from_klines(candles, fast: int = 9, slow: int = 21) -> str:
+    if len(candles) < max(25, slow + 2):
         return "FLAT"
     closes = [x["c"] for x in candles]
-    e9, e21 = calc_ema(closes, 9)[-1], calc_ema(closes, 21)[-1]
-    return "UP" if e9 > e21 * 1.001 else ("DOWN" if e9 < e21 * 0.999 else "FLAT")
+    ef, es = calc_ema(closes, fast)[-1], calc_ema(closes, slow)[-1]
+    return "UP" if ef > es * 1.001 else ("DOWN" if ef < es * 0.999 else "FLAT")
 
 
 def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False):
@@ -742,10 +807,10 @@ def main():
     btc_1h = fetch_klines("BTCUSDT", "1h", 60)
     btc_15 = fetch_klines("BTCUSDT", "15m", 55) if btc_15m else []
     spy_1h = fetch_klines("SPYUSDT", "1h", 60)
-    spy_4h = fetch_klines("SPYUSDT", "4h", 45)
+    spy_4h = fetch_klines("SPYUSDT", "4h", 60)
 
-    btc1h, btc4h = trend_from_klines(btc_1h), trend_from_klines(btc_4h)
-    spy1h, spy4h = trend_from_klines(spy_1h), trend_from_klines(spy_4h)
+    btc1h, btc4h = trend_from_klines(btc_1h, 9, 21), trend_from_klines(btc_4h, 20, 50)
+    spy1h, spy4h = trend_from_klines(spy_1h, 9, 21), trend_from_klines(spy_4h, 20, 50)
     btc_agg = fetch_agg_oi_cvd("BTCUSDT", "1H", min_oi_chg, fallback_p_up=(btc_1h[-1]["c"] >= btc_1h[-4]["c"]) if len(btc_1h) >= 4 else None, bitunix_cvd=analyze_cvd(btc_1h)["dir"] if len(btc_1h) >= 15 else "FLAT")
     btc_ctx = (get_context(btc_1h[-1]["c"], btc_1d, btc_4h, btc_1h, atr_lo, atr_hi) if (btc_1d and btc_4h and btc_1h) else None) or {"atrPct": -1, "atrTxt": "Н/Д"}
     btc_qv = next((x["qv"] for x in cryptos_all if x["sym"] == "BTCUSDT"), 0.0)
@@ -796,25 +861,44 @@ def main():
                     "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "stopP": round_price(lp["stopP"]), "tpP": round_price(lp["tpP"]), "stopPct": round(lp["stopPct"], 2),
                     "distPct": lp["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                 })
+            if not (17 <= h_utc <= 21):
+                lp_l = analyze_lp("LONG", c_e, rr_mult)
+                if lp_l and not lp_l["mChop"] and cvd["haDir"] == "UP" and oi_reg not in ("NEW_SHORTS", "LONG_LIQ") and btc_min_stop <= lp_l["stopPct"] <= 2.5:
+                    be_lpl = round_price(lp_l["price"] + 1.2 * (lp_l["price"] - lp_l["stopP"]))
+                    pl = [f"Вход: Рынок | БУ +1.2R: {be_lpl}", "HA CDV↑", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{lp_l['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
+                    live["BTC"].append({
+                        "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ЛП / ОТБОЙ",
+                        "status": lp_l["status"] + " (LONG)", "rank": lp_l["rank"], "oiBoost": oi_reg == "NEW_LONGS",
+                        "price": round_price(lp_l["price"]), "lvl": round_price(lp_l["lvl"]), "stopP": round_price(lp_l["stopP"]), "tpP": round_price(lp_l["tpP"]), "stopPct": round(lp_l["stopPct"], 2),
+                        "distPct": lp_l["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
+                    })
 
     def scan_crypto_one(p):
         if is_toxic:
-            return None, None
+            return "toxic", None, None
         sym, qv = p["sym"], p["qv"]
         c4h = fetch_klines(sym, "4h", 120)
+        if not c4h:
+            return "api_drop", None, None
         if len(c4h) < 40:
-            return None, None
+            return "short_hist", None, None
         c1h = fetch_klines(sym, "1h", 60)
+        if not c1h:
+            return "api_drop", None, None
         if len(c1h) < 45:
-            return None, None
+            return "short_hist", None, None
         last = c1h[-1]["c"]
         c1d = fetch_klines(sym, "1d", 35)
         c15 = None  # Ленивая загрузка 15M (экономит ~700 HTTP-запросов без пропусков!)
-        if len(c1d) < 25 or len(c4h) < 25:
-            return None, None
+        if not c1d:
+            return "api_drop", None, None
+        if len(c1d) < 25:
+            return "short_hist", None, None
         ctx = get_context(last, c1d, c4h, c1h, atr_lo, atr_hi)
-        if (not ctx) or ctx["atrPct"] > max(max_atr, 120.0):
-            return None, None
+        if not ctx:
+            return "no_ctx", None, None
+        if ctx["atrPct"] > max(max_atr, 120.0):
+            return "ok", None, None
         atr_in_range = (min_atr <= ctx["atrPct"] <= max_atr)
 
         cl_sig, cs_sig = None, None
@@ -863,7 +947,7 @@ def main():
 
         # 1C-SMC (v19.3 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 1.69, Blind OOS 1.63, DD 5.2R!)
         smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=35, int_len=5) if len(c4h) >= 50 else None
-        if cl_sig is None and smc4 and smc4["longIntBos"]:
+        if cl_sig is None and smc4 and smc4["longIntBos"] and min_stop <= smc4["longIntBos"]["stopPct"] <= max_stop:
             lb = smc4["longIntBos"]
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
             has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and agg.get("oi1Chg", 0.0) > 0)
@@ -886,7 +970,7 @@ def main():
         btc4_ok_s = (btc4h == "DOWN") or (not strict_btc)
         if cs_sig is None and btc4_ok_s and ctx["d1Dn"] and ctx["atrPct"] <= 100.0 and len(c4h) >= 40:
             pa4s = analyze_swing_break_4h("SHORT", c4h, max_dist, rr_mult)
-            if pa4s and (not pa4s["mChop"]) and 1.5 <= pa4s["stopPct"] <= 4.5:
+            if pa4s and (not pa4s["mChop"]) and max(min_stop, 1.5) <= pa4s["stopPct"] <= max_stop:
                 p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
                 cvd4s = analyze_cvd(c4h)["dir"]
                 agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4s)
@@ -916,7 +1000,7 @@ def main():
                     }
 
         # 2.1-SMC (v19.3 TOP-6, 9/10): LuxAlgo 4H SHORT OB Retest (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.44, OOS SL 14.3%, PF 6.28, DD 4.1R!)
-        if cs_sig is None and smc4 and smc4["shortObRetest"]:
+        if cs_sig is None and smc4 and smc4["shortObRetest"] and min_stop <= smc4["shortObRetest"]["stopPct"] <= max_stop:
             ob = smc4["shortObRetest"]
             cvd_ob = analyze_cvd(c4h)
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=cvd_ob["dir"])
@@ -937,7 +1021,7 @@ def main():
                 }
 
         # 2.2-SMC (v19.3 TOP-6, 8.5/10): LuxAlgo 4H SHORT Internal CHoCH (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.11, OOS SL 30.3%, DD 3.4R!)
-        if cs_sig is None and smc4 and smc4["shortIntChoch"]:
+        if cs_sig is None and smc4 and smc4["shortIntChoch"] and min_stop <= smc4["shortIntChoch"]["stopPct"] <= max_stop:
             ch = smc4["shortIntChoch"]
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
             has_oi = bool(agg and agg["regime"] == "NEW_SHORTS")
@@ -962,7 +1046,7 @@ def main():
         if cs_sig is None and (not is_london_veto) and ctx["pos4"] >= 0.60 and ctx["atrPct"] <= 120.0 and len(c4h) >= 40:
             lp4 = analyze_lp("SHORT", c4h, rr_mult)
             cvd4_obj = analyze_cvd(c4h) if lp4 else None
-            if lp4 and (not lp4["mChop"]) and 1.5 <= lp4["stopPct"] <= 4.5 and 0.8 <= lp4["volRatio"] <= 1.8 and cvd4_obj["haDir"] == "UP":
+            if lp4 and (not lp4["mChop"]) and max(min_stop, 1.5) <= lp4["stopPct"] <= max_stop and 0.8 <= lp4["volRatio"] <= 1.8 and cvd4_obj["haDir"] == "UP":
                 p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
                 cvd4 = cvd4_obj["dir"]
                 agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4)
@@ -1040,29 +1124,41 @@ def main():
                 cl_sig["pluses"] += ", " + v_str
             if cs_sig:
                 cs_sig["pluses"] += ", " + v_str
-        return cl_sig, cs_sig
+        return "ok", cl_sig, cs_sig
 
-    with ThreadPoolExecutor(max_workers=16) as ex:
-        for fut in as_completed([ex.submit(scan_crypto_one, p) for p in cryptos]):
+    c_stat = {"ok": 0, "short_hist": 0, "no_ctx": 0, "api_drop": 0, "exc": 0, "toxic": 0}
+    c_errs = []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futs = {ex.submit(scan_crypto_one, p): p["sym"] for p in cryptos}
+        for fut in as_completed(futs):
+            sym_f = futs[fut]
             try:
-                cl_s, cs_s = fut.result()
-            except Exception:
+                st, cl_s, cs_s = fut.result()
+                c_stat[st] = c_stat.get(st, 0) + 1
+            except Exception as ex_err:
+                c_stat["exc"] += 1
+                if len(c_errs) < 5:
+                    c_errs.append(f"{sym_f}: {type(ex_err).__name__}: {ex_err}")
                 continue
             if cl_s:
                 live["CL"].append(cl_s)
             if cs_s:
                 live["CS"].append(cs_s)
+    if c_errs:
+        print("CRYPTO WORKER ERRORS (sample):", c_errs)
 
     checked_t = 0
     if not (veto_tf_wknd and is_weekend):
         def scan_tradfi_one(p):
             sym, qv = p["sym"], p["qv"]
             c1d, c4h, c1h, c15 = fetch_klines(sym, "1d", 35), fetch_klines(sym, "4h", 35), fetch_klines(sym, "1h", 60), fetch_klines(sym, "15m", 55)
+            if (not c1d) or (not c4h) or (not c1h):
+                return "api_drop", None, None
             if len(c1d) < 25 or len(c4h) < 22 or len(c1h) < 45:
-                return None, None
+                return "short_hist", None, None
             ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h, atr_lo, atr_hi, is_tradfi=True)
             if not ctx:
-                return None, None
+                return "no_ctx", None, None
             tl_s, ts_s = None, None
             if len(c15) >= 45 and ctx["atrPct"] < 70:
                 pa = analyze_break("LONG", c15, max_dist, rr_mult)
@@ -1099,43 +1195,54 @@ def main():
                     tl_s["pluses"] += ", " + v1h_tf
                 if ts_s:
                     ts_s["pluses"] += ", " + v1h_tf
-            return tl_s, ts_s
+            return "ok", tl_s, ts_s
 
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            for fut in as_completed([ex.submit(scan_tradfi_one, p) for p in tradfis]):
-                checked_t += 1
+        t_errs = []
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futs_t = {ex.submit(scan_tradfi_one, p): p["sym"] for p in tradfis}
+            for fut in as_completed(futs_t):
+                sym_t = futs_t[fut]
                 try:
-                    tl_s, ts_s = fut.result()
-                except Exception:
+                    st_t, tl_s, ts_s = fut.result()
+                    if st_t == "ok":
+                        checked_t += 1
+                except Exception as ex_t:
+                    if len(t_errs) < 5:
+                        t_errs.append(f"{sym_t}: {type(ex_t).__name__}: {ex_t}")
                     continue
                 if tl_s:
                     live["TL"].append(tl_s)
                 if ts_s:
                     live["TS"].append(ts_s)
+        if t_errs:
+            print("TRADFI WORKER ERRORS (sample):", t_errs)
 
-    # Маркируем [ТОП-1] / [ТОП-2] по суммарной ликвидности 3 бирж (защита cap=1..2 от кластерного риска)
+    # Маркируем [ЛИДЕР-1] / [ЛИДЕР-2] по суммарной ликвидности 3 бирж (защита cap=1..2 от кластерного риска)
     for k_side in ("CL", "CS"):
         elite = [s for s in live[k_side] if s.get("oiBoost")]
         elite.sort(key=lambda s: (s.get("qv", 0) + ext_vol24.get(s.get("sym", ""), 0.0)), reverse=True)
         for idx, s in enumerate(elite[:2], start=1):
-            s["pluses"] = f"\U0001f3c6 [ТОП-{idx}] " + s["pluses"]
+            if not s["pluses"].startswith("\U0001f3c6 ["):
+                s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
+    checked_c_real = c_stat["ok"]
+    diag_s = f"v19.4 · OK:{checked_c_real}/{len(cryptos)} · нов:{c_stat['short_hist']} · 429:{NET_STATS['http_429']} · drop:{c_stat['api_drop'] + c_stat['exc']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     payload = {
         "secret": WEBHOOK_SECRET,
         "meta": {
             "btc": f"{btc1h}/{btc4h}", "spy": f"{spy1h}/{spy4h}",
-            "checkedC": len(cryptos), "totalC": len(cryptos_all),
+            "checkedC": checked_c_real, "totalC": len(cryptos_all),
             "checkedT": checked_t, "totalT": len(tradfis_all),
-            "sessName": sess_name + (" (Выходной — TradFi пауза)" if (veto_tf_wknd and is_weekend) else ""),
+            "sessName": sess_name + (" (Выходной — TradFi пауза)" if (veto_tf_wknd and is_weekend) else "") + f" | {diag_s}",
             "btcBrief": btc_brief, "sec": round(time.time() - t0, 1),
             "cryptoSyms": sorted([p["sym"] for p in cryptos_all]),
             "tradfiSyms": sorted([p["sym"] for p in tradfis_all])
         },
         "BTC": live["BTC"], "CL": live["CL"], "CS": live["CS"], "TL": live["TL"], "TS": live["TS"]
     }
-    print(f"DONE in {payload['meta']['sec']}s | Checked {len(cryptos)}/{len(cryptos_all)} | Signals: BTC={len(live['BTC'])}, CL={len(live['CL'])}, CS={len(live['CS'])}, TL={len(live['TL'])}, TS={len(live['TS'])}")
+    print(f"DONE in {payload['meta']['sec']}s | {diag_s} | Net: {NET_STATS} | Signals: BTC={len(live['BTC'])}, CL={len(live['CL'])}, CS={len(live['CS'])}, TL={len(live['TL'])}, TS={len(live['TS'])}")
     if WEBHOOK_URL:
         r = requests.post(WEBHOOK_URL, json=payload, timeout=30)
         print("Webhook status:", r.status_code, r.text[:200])

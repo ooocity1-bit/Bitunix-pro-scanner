@@ -98,7 +98,8 @@ def fetch_klines(sym: str, interval: str, limit: int):
         try:
             t = int(k.get("time", 0))
             o, h, l, c = float(k["open"]), float(k["high"]), float(k["low"]), float(k["close"])
-            v = float(k.get("quoteVol") or k.get("baseVol") or 0.0)
+            qv_bar = float(k.get("quoteVol") or 0.0)
+            v = qv_bar if qv_bar > 0 else (float(k.get("baseVol") or 0.0) * c)
             if o > 0 and h >= l:
                 out.append({"t": t, "o": o, "h": h, "l": l, "c": c, "v": v})
         except Exception:
@@ -146,6 +147,26 @@ def fmt_atr_num(val: float) -> str:
     return f"{val:.5f}"
 
 
+def fmt_vol_usd(val: float) -> str:
+    if val >= 1e9:
+        return f"${val/1e9:.2f}B"
+    if val >= 1e6:
+        return f"${val/1e6:.2f}M"
+    if val >= 1e3:
+        return f"${val/1e3:.0f}K"
+    return f"${val:.0f}"
+
+
+def calc_vol_1h_tag(c15, c1h) -> str:
+    """Точный проторгованный объём в USD за последний час по закрытым барам (4×15M или закрытый 1H)."""
+    v1h = 0.0
+    if c15 and len(c15) >= 4:
+        v1h = sum(float(x.get("v") or 0.0) for x in c15[-4:])
+    elif c1h and len(c1h) >= 1:
+        v1h = float(c1h[-1].get("v") or 0.0)
+    return f"Объём 1ч:{fmt_vol_usd(v1h)}" if v1h > 0 else ""
+
+
 def calc_clean_daily_atr5(c1d, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False) -> float:
     """Модифицированный 5-дневный ATR (True Range по UTC-дням TV) без паранормальных баров и выходных TradFi."""
     if not c1d or len(c1d) < 7:
@@ -177,9 +198,9 @@ def calc_clean_daily_atr5(c1d, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: 
             break
         if lo <= tr <= hi:
             clean.append(tr)
-    while len(clean) < 5:
-        clean.append(med)
-    return sum(clean) / 5.0
+    if len(clean) < 3:
+        return 0.0  # Недостаточно реальных нормальных дней — без подмены медианой!
+    return sum(clean) / float(len(clean))
 
 
 def analyze_cvd(candles):
@@ -222,16 +243,20 @@ def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.
     day_bar = c1d[-1]
     prev_c = c1d[-2]["c"] if len(c1d) >= 2 else day_bar["o"]
     today_tr = max(day_bar["h"] - day_bar["l"], abs(day_bar["h"] - prev_c), abs(day_bar["l"] - prev_c))
-    atr_pct = (today_tr / a1d) * 100.0 if a1d > 0 else 999.0
-    atr_txt = f"{int(round(atr_pct))}% ({fmt_atr_num(today_tr)}/{fmt_atr_num(a1d)})" if a1d > 0 else f"{int(round(atr_pct))}%"
+    if a1d <= 0:
+        return None
+    atr_pct = (today_tr / a1d) * 100.0
+    atr_txt = f"{int(round(atr_pct))}% ({fmt_atr_num(today_tr)}/{fmt_atr_num(a1d)})"
     hc = [x["c"] for x in c1h]
     hf, hs = calc_ema(hc, 9)[-1], calc_ema(hc, 21)[-1]
     a1h = calc_atr(c1h, 14)[-1]
     lb4 = c4h[-25:]
     hi4, lo4 = max(x["h"] for x in lb4), min(x["l"] for x in lb4)
-    pos4 = (price - lo4) / (hi4 - lo4) if hi4 > lo4 else 0.5
+    if hi4 <= lo4 or a1h <= 0:
+        return None  # Мёртвый/плоский график — отсеиваем без подмены pos4=0.5!
+    pos4 = (price - lo4) / (hi4 - lo4)
     b_slice = c1h[-7:-1]
-    base1h = (max(x["h"] for x in b_slice) - min(x["l"] for x in b_slice)) <= (a1h * 1.65) if a1h > 0 else False
+    base1h = (max(x["h"] for x in b_slice) - min(x["l"] for x in b_slice)) <= (a1h * 1.65)
     return {"atrPct": atr_pct, "atr5d": a1d, "todayTr": today_tr, "atrTxt": atr_txt, "d1Up": df > ds, "d1Dn": df < ds, "h1Up": hf > hs, "h1Dn": hf < hs, "pos4": pos4, "base1h": base1h}
 
 
@@ -258,9 +283,9 @@ def analyze_break(direction: str, candles, max_dist_pct: float = 0.8):
     rng6 = max(x["h"] for x in last6) - min(x["l"] for x in last6)
     avg_b = sum(x["h"] - x["l"] for x in last6) / 6.0
     m_chop = (rng6 < a * 1.15) or (avg_b < a * 0.45)
-    vols = [x["v"] for x in candles[-21:-1]]
-    avg_v = sum(vols) / len(vols) if vols else 1.0
-    vol_r = bar["v"] / avg_v if avg_v > 0 else 1.0
+    vols = [x["v"] for x in candles[-21:-1] if x["v"] > 0]
+    avg_v = sum(vols) / len(vols) if vols else 0.0
+    vol_r = (bar["v"] / avg_v) if (avg_v > 0 and bar["v"] > 0) else 0.0
     p_big = (bar["h"] - bar["l"]) >= a * 1.25
     b3 = candles[-4:-1]
     p_podzh = (b3[0]["l"] <= b3[1]["l"] <= b3[2]["l"]) if direction == "LONG" else (b3[0]["h"] >= b3[1]["h"] >= b3[2]["h"])
@@ -295,9 +320,9 @@ def analyze_lp(direction: str, candles):
         return None
     last6 = candles[-6:]
     m_chop = (max(x["h"] for x in last6) - min(x["l"] for x in last6)) < a * 1.1
-    vols = [x["v"] for x in candles[-21:-1]]
-    avg_v = sum(vols) / len(vols) if vols else 1.0
-    vol_r = bar["v"] / avg_v if avg_v > 0 else 1.0
+    vols = [x["v"] for x in candles[-21:-1] if x["v"] > 0]
+    avg_v = sum(vols) / len(vols) if vols else 0.0
+    vol_r = (bar["v"] / avg_v) if (avg_v > 0 and bar["v"] > 0) else 0.0
     m_sharp = (prev["h"] - prev["l"]) > a * 1.9
     b3 = candles[-4:-1]
     p_bez = all(x["c"] < x["o"] for x in b3) if direction == "LONG" else all(x["c"] > x["o"] for x in b3)
@@ -423,7 +448,7 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
     elif fallback_p_up is not None:
         p_up = bool(fallback_p_up)
     else:
-        p_up = True
+        return None  # Нет реальных свечей для направления цены — не угадываем!
 
     # Параллельный CVD и всплеск объёма свечи (Bitunix + OKX + Gate)
     cvd_votes = []
@@ -528,11 +553,12 @@ def main():
 
     btc1h, btc4h = trend_from_klines(btc_1h), trend_from_klines(btc_4h)
     spy1h, spy4h = trend_from_klines(spy_1h), trend_from_klines(spy_4h)
-    btc_agg = fetch_agg_oi_cvd("BTCUSDT", "1H")
-    btc_ctx = get_context(btc_1h[-1]["c"], btc_1d, btc_4h, btc_1h, atr_lo, atr_hi) if (btc_1d and btc_4h and btc_1h) else {"atrPct": 0, "atrTxt": "0%"}
+    btc_agg = fetch_agg_oi_cvd("BTCUSDT", "1H", min_oi_chg, fallback_p_up=(btc_1h[-1]["c"] >= btc_1h[-4]["c"]) if len(btc_1h) >= 4 else None, bitunix_cvd=analyze_cvd(btc_1h)["dir"] if len(btc_1h) >= 15 else "FLAT")
+    btc_ctx = (get_context(btc_1h[-1]["c"], btc_1d, btc_4h, btc_1h, atr_lo, atr_hi) if (btc_1d and btc_4h and btc_1h) else None) or {"atrPct": -1, "atrTxt": "Н/Д"}
     btc_qv = next((x["qv"] for x in cryptos_all if x["sym"] == "BTCUSDT"), 0.0)
 
     live = {"BTC": [], "CL": [], "CS": [], "TL": [], "TS": []}
+    btc_v1h_tag = calc_vol_1h_tag(btc_15, btc_1h)
 
     btc_min_stop = min(min_stop, 0.8)
     if (not is_toxic) and btc_1d and btc_4h and btc_1h and min_atr <= btc_ctx["atrPct"] <= max_atr:
@@ -546,7 +572,7 @@ def main():
             brk = analyze_break("SHORT", c_e, max_dist)
             if brk and not brk["mChop"] and btc_ctx["d1Dn"] and oi_reg != "LONG_LIQ":
                 if (btc_ctx["base1h"] or brk["stopPct"] > 1.5) and btc_min_stop <= brk["stopPct"] <= max_stop:
-                    pl = ["1D↓", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk['stopPct']:.1f}%"]
+                    pl = ["1D↓", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
                     if oi_reg == "NEW_SHORTS":
                         pl.insert(0, f"\U0001f525 BTC OI: NEW_SHORTS {oi_tag}")
                     live["BTC"].append({
@@ -557,7 +583,7 @@ def main():
                     })
             lp = analyze_lp("SHORT", c_e)
             if lp and not lp["mChop"] and btc_ctx["pos4"] >= 0.382 and cvd["dir"] == "UP" and btc_min_stop <= lp["stopPct"] <= 1.8:
-                pl = ["CVD↑", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{lp['stopPct']:.1f}%"]
+                pl = ["CVD↑", f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{lp['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
                 live["BTC"].append({
                     "sym": "BTCUSDT", "qv": round(btc_qv), "tf": tf_name, "mode": "ЛП / ОТБОЙ",
                     "status": lp["status"], "rank": lp["rank"], "oiBoost": False,
@@ -582,7 +608,7 @@ def main():
         if len(c1d) < 25 or len(c4h) < 25:
             return None, None
         ctx = get_context(last, c1d, c4h, c1h, atr_lo, atr_hi)
-        if ctx["atrPct"] < min_atr or ctx["atrPct"] > max_atr:
+        if (not ctx) or ctx["atrPct"] < min_atr or ctx["atrPct"] > max_atr:
             return None, None
 
         cl_sig, cs_sig = None, None
@@ -692,9 +718,15 @@ def main():
                         "pluses": f"{tag}1D↓, ATR:{ctx['atrTxt']}, Стоп:{lp15['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
                     }
+        v1h_tag = calc_vol_1h_tag(c15, c1h)
+        if v1h_tag:
+            if cl_sig:
+                cl_sig["pluses"] += ", " + v1h_tag
+            if cs_sig:
+                cs_sig["pluses"] += ", " + v1h_tag
         ext_qv = p.get("extQv", 0.0)
         if ext_qv > 0:
-            v_str = f"Vol24(O+G):${ext_qv/1e6:.1f}M" if ext_qv >= 1e6 else f"Vol24(O+G):${ext_qv/1e3:.0f}K"
+            v_str = f"Vol24(O+G):{fmt_vol_usd(ext_qv)}"
             if cl_sig:
                 cl_sig["pluses"] += ", " + v_str
             if cs_sig:
@@ -720,6 +752,8 @@ def main():
             if len(c1d) < 25 or len(c4h) < 22 or len(c1h) < 45:
                 return None, None
             ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h, atr_lo, atr_hi, is_tradfi=True)
+            if not ctx:
+                return None, None
             tl_s, ts_s = None, None
             if len(c15) >= 45 and ctx["atrPct"] < 70:
                 pa = analyze_break("LONG", c15)
@@ -750,6 +784,12 @@ def main():
                     ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ", "status": lp1["status"], "rank": lp1["rank"], "oiBoost": False,
                             "price": round_price(lp1["price"]), "lvl": round_price(lp1["lvl"]), "distPct": lp1["distPct"],
                             "pluses": f"ATR:{ctx['atrTxt']}, Нет 1H базы, Стоп:{lp1['stopPct']:.1f}%", "minuses": "Чисто"}
+            v1h_tf = calc_vol_1h_tag(c15, c1h)
+            if v1h_tf:
+                if tl_s:
+                    tl_s["pluses"] += ", " + v1h_tf
+                if ts_s:
+                    ts_s["pluses"] += ", " + v1h_tf
             return tl_s, ts_s
 
         with ThreadPoolExecutor(max_workers=8) as ex:

@@ -600,7 +600,7 @@ def main():
             return None, None
         last = c1h[-1]["c"]
         lb = c1h[-37:-1]
-        if abs(max(x["h"] for x in lb) - last) / last > 0.022 and abs(last - min(x["l"] for x in lb)) / last > 0.022:
+        if abs(max(x["h"] for x in lb) - last) / last > 0.045 and abs(last - min(x["l"] for x in lb)) / last > 0.045:
             return None, None
         c1d = fetch_klines(sym, "1d", 35)
         c4h = fetch_klines(sym, "4h", 45)

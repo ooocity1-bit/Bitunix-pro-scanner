@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v19.6 FAST — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
+Bitunix PRO v20.0 (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -23,7 +23,7 @@ SESSION = requests.Session()
 _adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
 SESSION.mount("https://", _adapter)
 SESSION.mount("http://", _adapter)
-SESSION.headers.update({"User-Agent": "BitunixPRO-v19.6-Scanner/1.0"})
+SESSION.headers.update({"User-Agent": "BitunixPRO-v20.1-Scanner/1.0"})
 
 _STAT_LOCK = threading.Lock()
 NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1h": 0}
@@ -31,7 +31,7 @@ NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1
 
 class BitunixRateLimiter:
     """Адаптивный потокобезопасный AIMD-ограничитель для Bitunix (сам подстраивается под лимит биржи)."""
-    def __init__(self, init_gap: float = 0.052, min_gap: float = 0.042, max_gap: float = 0.095):
+    def __init__(self, init_gap: float = 0.058, min_gap: float = 0.045, max_gap: float = 0.105):
         self._lock = threading.Lock()
         self._gap = init_gap
         self._min_gap = min_gap
@@ -116,8 +116,8 @@ DEFAULT_CFG = {
 
 TRADFI_SET = {
     "CLUSDT", "DKNGUSDT", "SKHYUSDT", "EWZSUSDT", "NGUSDT", "BRENTUSDT", "WTIUSDT",
-    "XAGUSDT", "XAUUSDT", "XAUTUSDT", "SPXUSDT", "NDXUSDT", "US30USDT", "US100USDT", "US500USDT",
-    "SPYUSDT", "QQQUSDT", "DIAUSDT", "IWMUSDT", "NVDAUSDT", "AAPLUSDT", "TSLAUSDT", "MSFTUSDT",
+    "XAGUSDT", "XAUUSDT", "XAUTUSDT", "NDXUSDT", "US30USDT", "US100USDT", "US500USDT",
+    "SPYUSDT", "QQQUSDT", "IWMUSDT", "NVDAUSDT", "AAPLUSDT", "TSLAUSDT", "MSFTUSDT",
     "AMZNUSDT", "METAUSDT", "GOOGLUSDT", "NFLXUSDT", "AMDUSDT", "INTCUSDT", "AVGOUSDT", "PLTRUSDT",
     "COINUSDT", "MSTRUSDT", "HOODUSDT", "SOXLUSDT", "SOXSUSDT", "TQQQUSDT", "SQQQUSDT", "UVXYUSDT",
     "BABAUSDT", "JDUSDT", "PDDUSDT", "NIOUSDT", "BAUSDT", "DISUSDT", "NKEUSDT", "KOUSDT", "PEPUSDT",
@@ -150,12 +150,29 @@ TRADFI_SET = {
 }
 
 
+ETF_COMM_SET = {
+    "CLUSDT", "NGUSDT", "BRENTUSDT", "WTIUSDT", "NATGASUSDT", "COPPERUSDT", "USOUSDT",
+    "XAGUSDT", "XAUUSDT", "XAUTUSDT", "XPTUSDT", "XPDUSDT", "GLDUSDT", "SLVUSDT",
+    "SPYUSDT", "QQQUSDT", "IWMUSDT", "TLTUSDT", "TBTUSDT", "TMFUSDT",
+    "SOXLUSDT", "SOXSUSDT", "TQQQUSDT", "SQQQUSDT", "UVXYUSDT", "AMDLUSDT", "NVDLUSDT", "TSLLUSDT", "MSTUUSDT", "TZAUSDT",
+    "SMHUSDT", "SOXXUSDT", "XLEUSDT", "XBIUSDT", "GDXUSDT", "URNMUSDT", "IGVUSDT", "SHLDUSDT", "ARTYUSDT",
+    "EWJUSDT", "EWYUSDT", "EWTUSDT", "EWZUSDT", "EWZSUSDT", "EIDOUSDT", "KODEX200USDT",
+    "IBITUSDT", "BITOUSDT", "BWETUSDT"
+}
+
+
 def is_tradfi(sym: str) -> bool:
+    if sym in ("SPXUSDT", "DIAUSDT") or sym.startswith("TEST"):
+        return False
     return (
         sym in TRADFI_SET
         or sym.startswith(("CSOP", "KODEX", "SAMSUNG"))
         or sym.endswith(("STOCKUSDT", "USUSDT", "SOLUTIONSUSDT"))
     )
+
+
+def is_etf_comm(sym: str) -> bool:
+    return sym in ETF_COMM_SET or sym.startswith(("CSOP", "KODEX"))
 
 
 def resample_4h_from_1h(c1h):
@@ -178,9 +195,9 @@ def resample_4h_from_1h(c1h):
     return out
 
 
-def get_json(url: str, timeout: int = 10, retries: int = 3):
+def get_json(url: str, timeout: int = 10, retries: int = 4):
     is_bitunix = url.startswith(BASE)
-    delays = (0.5, 1.2, 2.2)
+    delays = (0.5, 1.1, 2.0, 3.2)
     for attempt in range(retries + 1):
         if is_bitunix:
             BITUNIX_LIMITER.acquire()
@@ -917,30 +934,45 @@ def main():
     if not tj or not isinstance(tj.get("data"), list):
         print("ERROR: Bitunix tickers unavailable")
         sys.exit(1)
+    tp_j = get_json(f"{BASE}/api/v1/futures/market/trading_pairs", 12)
 
-    cryptos_all, tradfis_all, seen = [], [], set()
+    qv_map = {}
     for x in tj["data"]:
-        s = x.get("symbol", "")
-        if not s.endswith("USDT") or s in seen or s.startswith("TEST"):
-            continue
-        seen.add(s)
-        qv = float(x.get("quoteVol") or 0)
-        (tradfis_all if is_tradfi(s) else cryptos_all).append({"sym": s, "qv": qv})
+        s = str(x.get("symbol") or "")
+        if s.endswith("USDT") and (not s.startswith("TEST")):
+            qv_map[s] = float(x.get("quoteVol") or 0)
+    if tp_j and isinstance(tp_j.get("data"), list):
+        for x in tp_j["data"]:
+            s = str(x.get("symbol") or "")
+            if s.endswith("USDT") and (not s.startswith("TEST")) and s not in qv_map:
+                qv_map[s] = 0.0
+
+    cryptos_all, tradfis_all, stocks_all = [], [], []
+    for s, qv in qv_map.items():
+        if is_tradfi(s):
+            if is_etf_comm(s):
+                tradfis_all.append({"sym": s, "qv": qv})
+            else:
+                stocks_all.append({"sym": s, "qv": qv})
+        else:
+            cryptos_all.append({"sym": s, "qv": qv})
 
     ext_vol24 = fetch_ext_24h_volumes()
     for p in cryptos_all:
         p["extQv"] = ext_vol24.get(p["sym"], 0.0)
     cryptos_all.sort(key=lambda x: x["qv"], reverse=True)
     tradfis_all.sort(key=lambda x: x["qv"], reverse=True)
+    stocks_all.sort(key=lambda x: x["qv"], reverse=True)
     cryptos = [p for p in cryptos_all if p["qv"] >= min_vol_c] if min_vol_c > 0 else cryptos_all
     tradfis = [p for p in tradfis_all if p["qv"] >= min_vol_t] if min_vol_t > 0 else tradfis_all
+    stocks = [p for p in stocks_all if p["qv"] >= min_vol_t] if min_vol_t > 0 else stocks_all
 
     btc_1d = fetch_klines("BTCUSDT", "1d", 35)
     btc_4h = fetch_klines("BTCUSDT", "4h", 120)
     btc_1h = fetch_klines("BTCUSDT", "1h", 60)
     btc_15 = fetch_klines("BTCUSDT", "15m", 55) if btc_15m else []
-    spy_1h = fetch_klines("SPYUSDT", "1h", 60)
-    spy_4h = fetch_klines("SPYUSDT", "4h", 60)
+    spy_1h = fetch_klines("SPYUSDT", "1h", 60) or fetch_klines("QQQUSDT", "1h", 60)
+    spy_4h = fetch_klines("SPYUSDT", "4h", 60) or fetch_klines("QQQUSDT", "4h", 60)
 
     btc1h, btc4h = trend_from_klines(btc_1h, 9, 21), trend_from_klines(btc_4h, 20, 50)
     spy1h, spy4h = trend_from_klines(spy_1h, 9, 21), trend_from_klines(spy_4h, 20, 50)
@@ -948,7 +980,7 @@ def main():
     btc_ctx = (get_context(btc_1h[-1]["c"], btc_1d, btc_4h, btc_1h, atr_lo, atr_hi) if (btc_1d and btc_4h and btc_1h) else None) or {"atrPct": -1, "atrTxt": "Н/Д"}
     btc_qv = next((x["qv"] for x in cryptos_all if x["sym"] == "BTCUSDT"), 0.0)
 
-    live = {"BTC": [], "CL": [], "CS": [], "TL": [], "TS": []}
+    live = {"BTC": [], "CL": [], "CS": [], "TL": [], "TS": [], "SL": [], "SS": []}
     btc_v1h_tag = calc_vol_1h_tag(btc_15, btc_1h)
 
     btc_min_stop = min(min_stop, 0.8)
@@ -1006,7 +1038,7 @@ def main():
                         "distPct": lp_l["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                     })
 
-    MAX_SCAN_SEC = 215.0
+    MAX_SCAN_SEC = 230.0
 
     def scan_crypto_one(p):
         if is_toxic:
@@ -1082,7 +1114,7 @@ def main():
                     }
 
         # 1B-NEW (v19.5, 7.5/10): КРИПТО LONG 1H ЛП (1D↑ + Глубокий хвост >=45% + Рынок -> WR 47.8%, Blind PF 3.62, DD 2.1R!)
-        if c1h is not None and cl_sig is None and ctx["d1Up"]:
+        if c1h is not None and cl_sig is None and ctx["d1Up"] and ctx["atrPct"] <= max_atr:
             lp_1hl = analyze_lp("LONG", c1h, rr_mult)
             if lp_1hl and (not lp_1hl["mChop"]) and lp_1hl["wickRatio"] >= 0.45 and min_stop <= lp_1hl["stopPct"] <= max_stop:
                 agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=(c1h[-1]["c"] >= c1h[-4]["c"]), bitunix_cvd=analyze_cvd(c1h)["dir"])
@@ -1281,36 +1313,61 @@ def main():
                 cs_sig["pluses"] += ", " + v_str
         return "ok", cl_sig, cs_sig
 
-    c_stat = {"ok": 0, "short_hist": 0, "no_ctx": 0, "api_drop": 0, "exc": 0, "toxic": 0}
-    c_errs = []
+    c_stat = {"ok": 0, "short_hist": 0, "no_ctx": 0, "api_drop": 0, "exc": 0, "toxic": 0, "budget": 0}
+    c_errs, c_retry = [], []
     with ThreadPoolExecutor(max_workers=8) as ex:
-        futs = {ex.submit(scan_crypto_one, p): p["sym"] for p in cryptos}
+        futs = {ex.submit(scan_crypto_one, p): p for p in cryptos}
         for fut in as_completed(futs):
-            sym_f = futs[fut]
+            p_item = futs[fut]
             try:
                 st, cl_s, cs_s = fut.result()
-                c_stat[st] = c_stat.get(st, 0) + 1
+                if st == "api_drop":
+                    c_retry.append(p_item)
+                else:
+                    c_stat[st] = c_stat.get(st, 0) + 1
             except Exception as ex_err:
                 c_stat["exc"] += 1
                 if len(c_errs) < 5:
-                    c_errs.append(f"{sym_f}: {type(ex_err).__name__}: {ex_err}")
+                    c_errs.append(f"{p_item['sym']}: {type(ex_err).__name__}: {ex_err}")
                 continue
             if cl_s:
                 live["CL"].append(cl_s)
             if cs_s:
                 live["CS"].append(cs_s)
+    # 2-й спокойный проход добора для пар, попавших под 429 (сводим drop -> 0!)
+    if c_retry and (time.time() - t0) < (MAX_SCAN_SEC - 15.0):
+        time.sleep(2.0)
+        with ThreadPoolExecutor(max_workers=3) as ex2:
+            futs2 = {ex2.submit(scan_crypto_one, p): p for p in c_retry}
+            for fut in as_completed(futs2):
+                p_item = futs2[fut]
+                try:
+                    st, cl_s, cs_s = fut.result()
+                    c_stat[st] = c_stat.get(st, 0) + 1
+                except Exception as ex_err:
+                    c_stat["exc"] += 1
+                    continue
+                if cl_s:
+                    live["CL"].append(cl_s)
+                if cs_s:
+                    live["CS"].append(cs_s)
+    else:
+        c_stat["api_drop"] += len(c_retry)
     if c_errs:
         print("CRYPTO WORKER ERRORS (sample):", c_errs)
 
-    checked_t = 0
+    checked_t, checked_s = 0, 0
+    is_asia_tf = (0 <= h_utc < 7)
+    is_ny_eve_tf = (17 <= h_utc < 21)
+
     if not (veto_tf_wknd and is_weekend):
+        # === ВОРОНКИ №3 и №4: TRADFI ETF / СЫРЬЁ / МЕТАЛЛЫ (44 инструмента) ===
         def scan_tradfi_one(p):
             if (time.time() - t0) >= MAX_SCAN_SEC:
                 return "budget", None, None
             sym, qv = p["sym"], p["qv"]
             c1d = fetch_klines(sym, "1d", 35)
             c1h_full = fetch_klines(sym, "1h", 160)
-            c15 = None
             if (not c1d) or (not c1h_full):
                 return "api_drop", None, None
             c4h = resample_4h_from_1h(c1h_full)
@@ -1320,68 +1377,199 @@ def main():
             ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h, atr_lo, atr_hi, is_tradfi=True)
             if not ctx:
                 return "no_ctx", None, None
+
             tl_s, ts_s = None, None
-            if ctx["atrPct"] < 70:
-                c15 = fetch_klines(sym, "15m", 55)
-            if c15 and len(c15) >= 45 and ctx["atrPct"] < 70:
-                pa = analyze_break("LONG", c15, max_dist, rr_mult)
-                if pa and not pa["mChop"] and pa["pPodzh"] and pa["volRatio"] >= 1.2 and pa["paBrk"] and min_stop <= pa["stopPct"] <= max_stop:
-                    tl_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ", "status": pa["status"], "rank": pa["rank"], "oiBoost": False,
-                            "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]), "stopP": round_price(pa["stopP"]), "tpP": round_price(pa["tpP"]), "stopPct": round(pa["stopPct"], 2), "distPct": pa["distPct"],
-                            "pluses": f"Поджатие, ATR:{ctx['atrTxt']}, Объём↑, Стоп:{pa['stopPct']:.1f}%", "minuses": "Чисто"}
-                if tl_s is None:
-                    lp = analyze_lp("LONG", c15, rr_mult)
-                    if lp and not lp["mChop"] and ctx["atrPct"] < 50 and (not ctx["base1h"]) and ctx["pos4"] <= 0.80 and lp["pBez"] and min_stop <= lp["stopPct"] <= max_stop:
-                        tl_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ЛП / ОТБОЙ", "status": lp["status"], "rank": lp["rank"], "oiBoost": False,
-                                "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "stopP": round_price(lp["stopP"]), "tpP": round_price(lp["tpP"]), "stopPct": round(lp["stopPct"], 2), "distPct": lp["distPct"],
-                                "pluses": f"Безоткат, ATR:{ctx['atrTxt']}, Стоп:{lp['stopPct']:.1f}%", "minuses": "Чисто"}
-            pa1 = analyze_break("SHORT", c1h, max_dist, rr_mult)
-            if pa1 and not pa1["mChop"] and ctx["pos4"] <= 0.25 and ctx["atrPct"] < 70 and pa1["volRatio"] >= 1.2 and min_stop <= pa1["stopPct"] <= max_stop:
-                ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ", "status": pa1["status"], "rank": pa1["rank"], "oiBoost": False,
-                        "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]), "stopP": round_price(pa1["stopP"]), "tpP": round_price(pa1["tpP"]), "stopPct": round(pa1["stopPct"], 2), "distPct": pa1["distPct"],
-                        "pluses": f"Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Объём↑, Стоп:{pa1['stopPct']:.1f}%", "minuses": "Чисто"}
-            if ts_s is None and spy1h == "DOWN" and spy4h == "DOWN" and ctx["base1h"] and ctx["pos4"] <= 0.50:
-                if c15 is None:
-                    c15 = fetch_klines(sym, "15m", 55)
-            if ts_s is None and c15 and len(c15) >= 45 and spy1h == "DOWN" and spy4h == "DOWN" and ctx["base1h"] and ctx["pos4"] <= 0.50:
-                pa15 = analyze_break("SHORT", c15, max_dist, rr_mult)
-                if pa15 and not pa15["mChop"] and min_stop <= pa15["stopPct"] <= max_stop:
-                    ts_s = {"sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ", "status": pa15["status"], "rank": pa15["rank"], "oiBoost": False,
-                            "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]), "stopP": round_price(pa15["stopP"]), "tpP": round_price(pa15["tpP"]), "stopPct": round(pa15["stopPct"], 2), "distPct": pa15["distPct"],
-                            "pluses": f"SPY↓, 1H база, Стоп:{pa15['stopPct']:.1f}%", "minuses": "Чисто"}
-            if ts_s is None and 0.236 <= ctx["pos4"] <= 0.786 and not ctx["base1h"] and 40 <= ctx["atrPct"] <= 100:
-                lp1 = analyze_lp("SHORT", c1h, rr_mult)
-                if lp1 and not lp1["mChop"] and not lp1["mSharp"] and lp1["volRatio"] >= 0.8 and min_stop <= lp1["stopPct"] <= max_stop:
-                    ts_s = {"sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ", "status": lp1["status"], "rank": lp1["rank"], "oiBoost": False,
-                            "price": round_price(lp1["price"]), "lvl": round_price(lp1["lvl"]), "stopP": round_price(lp1["stopP"]), "tpP": round_price(lp1["tpP"]), "stopPct": round(lp1["stopPct"], 2), "distPct": lp1["distPct"],
-                            "pluses": f"ATR:{ctx['atrTxt']}, Нет 1H базы, Стоп:{lp1['stopPct']:.1f}%", "minuses": "Чисто"}
-            v1h_tf = calc_vol_1h_tag(c15 or [], c1h) if (tl_s or ts_s) else ""
+            # 3. TRADFI ETF LONG: 4H ЛП в NY Вечер (17-21 UTC) + БУ +1.2R (IS 1.23 | OOS 1.37)
+            if is_ny_eve_tf and len(c4h) >= 40 and ctx["atrPct"] <= max_atr:
+                lp4 = analyze_lp("LONG", c4h, rr_mult)
+                if lp4 and not lp4["mChop"] and min_stop <= lp4["stopPct"] <= max_stop:
+                    be_p = round_price(lp4["price"] + 1.2 * (lp4["price"] - lp4["stopP"]))
+                    tl_s = {
+                        "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
+                        "status": "ВХОД: Рынок (ETF NY Вечер)", "rank": 1, "oiBoost": True,
+                        "price": round_price(lp4["price"]), "lvl": round_price(lp4["lvl"]),
+                        "stopP": round_price(lp4["stopP"]), "tpP": round_price(lp4["tpP"]),
+                        "stopPct": round(lp4["stopPct"], 2), "distPct": lp4["distPct"],
+                        "pluses": f"\U0001f3c6 [TRADFI ETF LONG] NY Вечер 17–21 UTC | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp4['stopPct']:.1f}%",
+                        "minuses": "Чисто"
+                    }
+
+            # 4A. TRADFI ETF SHORT (ТОП-1): 1H Пробой в Азию (00-07 UTC) + БУ +1.2R (PF 2.06, SL 35.2%, DD 3.5R, OOS PF 1.98!)
+            if is_asia_tf and ctx["atrPct"] <= max_atr:
+                pa1 = analyze_swing_break_4h("SHORT", c1h, max_dist, rr_mult)
+                if pa1 and not pa1["mChop"] and min_stop <= pa1["stopPct"] <= max_stop:
+                    be_p = round_price(pa1["price"] - 1.2 * (pa1["stopP"] - pa1["price"]))
+                    ts_s = {
+                        "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
+                        "status": "ВХОД: Рынок (ETF 1H Азия)" if pa1["rank"] == 1 else "ГОТОВ К 1H ПРОБОЮ",
+                        "rank": pa1["rank"], "oiBoost": True,
+                        "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]),
+                        "stopP": round_price(pa1["stopP"]), "tpP": round_price(pa1["tpP"]),
+                        "stopPct": round(pa1["stopPct"], 2), "distPct": pa1["distPct"],
+                        "pluses": f"\U0001f3c6 [TRADFI 1H SHORT] Азия 00–07 UTC | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa1['stopPct']:.1f}%",
+                        "minuses": "Чисто"
+                    }
+
+            # 4B. TRADFI ETF SHORT (ТОП-2): 4H Пробой/ЛП в NY Вечер (17-21 UTC) + БУ +1.2R (PF 1.34, OOS PF 1.60)
+            if ts_s is None and is_ny_eve_tf and len(c4h) >= 40 and ctx["atrPct"] <= max_atr:
+                pa4 = analyze_swing_break_4h("SHORT", c4h, max_dist, rr_mult)
+                if pa4 and not pa4["mChop"] and min_stop <= pa4["stopPct"] <= max_stop:
+                    be_p = round_price(pa4["price"] - 1.2 * (pa4["stopP"] - pa4["price"]))
+                    ts_s = {
+                        "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
+                        "status": "ВХОД: Рынок (ETF 4H NY)" if pa4["rank"] == 1 else "ГОТОВ К 4H ПРОБОЮ",
+                        "rank": pa4["rank"], "oiBoost": True,
+                        "price": round_price(pa4["price"]), "lvl": round_price(pa4["lvl"]),
+                        "stopP": round_price(pa4["stopP"]), "tpP": round_price(pa4["tpP"]),
+                        "stopPct": round(pa4["stopPct"], 2), "distPct": pa4["distPct"],
+                        "pluses": f"\U0001f3c6 [TRADFI 4H SHORT] NY Вечер 17–21 UTC | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa4['stopPct']:.1f}%",
+                        "minuses": "Чисто"
+                    }
+
+            v1h_tf = calc_vol_1h_tag([], c1h) if (tl_s or ts_s) else ""
             if v1h_tf:
-                if tl_s:
-                    tl_s["pluses"] += ", " + v1h_tf
-                if ts_s:
-                    ts_s["pluses"] += ", " + v1h_tf
+                if tl_s: tl_s["pluses"] += ", " + v1h_tf
+                if ts_s: ts_s["pluses"] += ", " + v1h_tf
             return "ok", tl_s, ts_s
 
-        t_errs = []
+        # === ВОРОНКИ №5 и №6: АКЦИИ США/АЗИИ (181 акция в жёсткой связке с S&P 500 SPYUSDT!) ===
+        def scan_stock_one(p):
+            if (time.time() - t0) >= MAX_SCAN_SEC:
+                return "budget", None, None
+            sym, qv = p["sym"], p["qv"]
+            c1d = fetch_klines(sym, "1d", 35)
+            c1h_full = fetch_klines(sym, "1h", 160)
+            if (not c1d) or (not c1h_full):
+                return "api_drop", None, None
+            c4h = resample_4h_from_1h(c1h_full)
+            c1h = c1h_full[-60:]
+            if len(c1d) < 25 or len(c4h) < 22 or len(c1h) < 45:
+                return "short_hist", None, None
+            ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h, atr_lo, atr_hi, is_tradfi=True)
+            if not ctx:
+                return "no_ctx", None, None
+
+            sl_s, ss_s = None, None
+            c15 = None
+
+            # 5. АКЦИИ LONG (ТОП-1): 15M Пробой (без запила, ATR<=100%, БУ +1.2R -> PF 1.86, WR 50%, OOS PF 3.60, DD 3.7R!)
+            if ctx["atrPct"] <= max_atr:
+                c15 = fetch_klines(sym, "15m", 55)
+                if c15 and len(c15) >= 45:
+                    pa15 = analyze_swing_break_4h("LONG", c15, max_dist, rr_mult)
+                    if pa15 and not pa15["mChop"] and min_stop <= pa15["stopPct"] <= max_stop:
+                        be_p = round_price(pa15["price"] + 1.2 * (pa15["price"] - pa15["stopP"]))
+                        sl_s = {
+                            "sym": sym, "qv": round(qv), "tf": "15M", "mode": "ПРОБОЙ",
+                            "status": "ВХОД: Рынок (Акции 15M)" if pa15["rank"] == 1 else "ГОТОВ К 15M ПРОБОЮ",
+                            "rank": pa15["rank"], "oiBoost": True,
+                            "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]),
+                            "stopP": round_price(pa15["stopP"]), "tpP": round_price(pa15["tpP"]),
+                            "stopPct": round(pa15["stopPct"], 2), "distPct": pa15["distPct"],
+                            "pluses": f"\U0001f3c6 [АКЦИИ 15M LONG] Вход: Рынок | БУ +1.2R: {be_p} | SPY4H:{spy4h}, ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
+                            "minuses": "Чисто"
+                        }
+
+            # 6A. АКЦИИ SHORT (ТОП-1 × S&P 500): 1H Пробой/ЛП при SPY 4H != UP в Азию (00-07 UTC) -> PF 1.83, SL 35.3%, OOS PF 2.12!
+            if is_asia_tf and spy4h != "UP" and ctx["atrPct"] <= max_atr:
+                pa1s = analyze_swing_break_4h("SHORT", c1h, max_dist, rr_mult)
+                if pa1s and not pa1s["mChop"] and min_stop <= pa1s["stopPct"] <= max_stop:
+                    be_p = round_price(pa1s["price"] - 1.2 * (pa1s["stopP"] - pa1s["price"]))
+                    ss_s = {
+                        "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
+                        "status": "ВХОД: Рынок (Акции 1H Азия)" if pa1s["rank"] == 1 else "ГОТОВ К 1H ПРОБОЮ",
+                        "rank": pa1s["rank"], "oiBoost": True,
+                        "price": round_price(pa1s["price"]), "lvl": round_price(pa1s["lvl"]),
+                        "stopP": round_price(pa1s["stopP"]), "tpP": round_price(pa1s["tpP"]),
+                        "stopPct": round(pa1s["stopPct"], 2), "distPct": pa1s["distPct"],
+                        "pluses": f"\U0001f3c6 [АКЦИИ 1H SHORT × SPY] Азия 00–07 UTC, SPY4H:{spy4h} (не UP!) | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa1s['stopPct']:.1f}%",
+                        "minuses": "Чисто"
+                    }
+                if ss_s is None:
+                    lp1s = analyze_lp("SHORT", c1h, rr_mult)
+                    if lp1s and not lp1s["mChop"] and min_stop <= lp1s["stopPct"] <= max_stop:
+                        be_p = round_price(lp1s["price"] - 1.2 * (lp1s["stopP"] - lp1s["price"]))
+                        ss_s = {
+                            "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
+                            "status": "ВХОД: Рынок (Акции 1H ЛП)", "rank": 1, "oiBoost": True,
+                            "price": round_price(lp1s["price"]), "lvl": round_price(lp1s["lvl"]),
+                            "stopP": round_price(lp1s["stopP"]), "tpP": round_price(lp1s["tpP"]),
+                            "stopPct": round(lp1s["stopPct"], 2), "distPct": lp1s["distPct"],
+                            "pluses": f"\U0001f3c6 [АКЦИИ 1H ЛП × SPY] Азия 00–07 UTC, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
+                            "minuses": "Чисто"
+                        }
+
+            # 6B. АКЦИИ SHORT (ТОП-2 × S&P 500 Relative Weakness): 4H Пробой слабой акции при SPY 4H = UP -> PF 1.50, +57.2R, OOS PF 2.15!
+            if ss_s is None and spy4h == "UP" and len(c4h) >= 30 and ctx["atrPct"] <= max_atr:
+                pa4s = analyze_swing_break_4h("SHORT", c4h, max_dist, rr_mult)
+                if pa4s and not pa4s["mChop"] and min_stop <= pa4s["stopPct"] <= max_stop:
+                    be_p = round_price(pa4s["price"] - 1.2 * (pa4s["stopP"] - pa4s["price"]))
+                    ss_s = {
+                        "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
+                        "status": "ВХОД: Рынок (Слабость к SPY)" if pa4s["rank"] == 1 else "ГОТОВ К 4H ПРОБОЮ",
+                        "rank": pa4s["rank"], "oiBoost": True,
+                        "price": round_price(pa4s["price"]), "lvl": round_price(pa4s["lvl"]),
+                        "stopP": round_price(pa4s["stopP"]), "tpP": round_price(pa4s["tpP"]),
+                        "stopPct": round(pa4s["stopPct"], 2), "distPct": pa4s["distPct"],
+                        "pluses": f"\U0001f3c6 [АКЦИИ 4H SHORT RelWeak] Слабость против SPY4H↑ | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa4s['stopPct']:.1f}%",
+                        "minuses": "Чисто"
+                    }
+
+            v1h_st = calc_vol_1h_tag(c15 or [], c1h) if (sl_s or ss_s) else ""
+            if v1h_st:
+                if sl_s: sl_s["pluses"] += ", " + v1h_st
+                if ss_s: ss_s["pluses"] += ", " + v1h_st
+            return "ok", sl_s, ss_s
+
+        t_errs, s_errs, t_retry, s_retry = [], [], [], []
         with ThreadPoolExecutor(max_workers=6) as ex:
-            futs_t = {ex.submit(scan_tradfi_one, p): p["sym"] for p in tradfis}
+            futs_t = {ex.submit(scan_tradfi_one, p): p for p in tradfis}
             for fut in as_completed(futs_t):
-                sym_t = futs_t[fut]
+                p_t = futs_t[fut]
                 try:
                     st_t, tl_s, ts_s = fut.result()
-                    if st_t == "ok":
-                        checked_t += 1
+                    if st_t == "ok": checked_t += 1
+                    elif st_t == "api_drop": t_retry.append(p_t)
                 except Exception as ex_t:
-                    if len(t_errs) < 5:
-                        t_errs.append(f"{sym_t}: {type(ex_t).__name__}: {ex_t}")
+                    if len(t_errs) < 5: t_errs.append(f"{p_t['sym']}: {type(ex_t).__name__}: {ex_t}")
                     continue
-                if tl_s:
-                    live["TL"].append(tl_s)
-                if ts_s:
-                    live["TS"].append(ts_s)
-        if t_errs:
-            print("TRADFI WORKER ERRORS (sample):", t_errs)
+                if tl_s: live["TL"].append(tl_s)
+                if ts_s: live["TS"].append(ts_s)
+
+            futs_s = {ex.submit(scan_stock_one, p): p for p in stocks}
+            for fut in as_completed(futs_s):
+                p_s = futs_s[fut]
+                try:
+                    st_s, sl_s, ss_s = fut.result()
+                    if st_s == "ok": checked_s += 1
+                    elif st_s == "api_drop": s_retry.append(p_s)
+                except Exception as ex_s:
+                    if len(s_errs) < 5: s_errs.append(f"{p_s['sym']}: {type(ex_s).__name__}: {ex_s}")
+                    continue
+                if sl_s: live["SL"].append(sl_s)
+                if ss_s: live["SS"].append(ss_s)
+
+        if (t_retry or s_retry) and (time.time() - t0) < (MAX_SCAN_SEC - 10.0):
+            time.sleep(2.0)
+            with ThreadPoolExecutor(max_workers=3) as ex2:
+                for fut in as_completed([ex2.submit(scan_tradfi_one, p) for p in t_retry]):
+                    try:
+                        st_t, tl_s, ts_s = fut.result()
+                        if st_t == "ok": checked_t += 1
+                        if tl_s: live["TL"].append(tl_s)
+                        if ts_s: live["TS"].append(ts_s)
+                    except Exception:
+                        pass
+                for fut in as_completed([ex2.submit(scan_stock_one, p) for p in s_retry]):
+                    try:
+                        st_s, sl_s, ss_s = fut.result()
+                        if st_s == "ok": checked_s += 1
+                        if sl_s: live["SL"].append(sl_s)
+                        if ss_s: live["SS"].append(ss_s)
+                    except Exception:
+                        pass
+        if t_errs: print("TRADFI WORKER ERRORS:", t_errs)
+        if s_errs: print("STOCKS WORKER ERRORS:", s_errs)
 
     # Маркируем [ЛИДЕР-1] / [ЛИДЕР-2] по суммарной ликвидности 3 бирж (защита cap=1..2 от кластерного риска)
     for k_side in ("CL", "CS"):
@@ -1392,23 +1580,25 @@ def main():
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
-    diag_s = f"v19.6 · OK:{checked_c_real}/{len(cryptos)} · нов:{c_stat['short_hist']} · 429:{NET_STATS['http_429']} · drop:{c_stat['api_drop'] + c_stat['exc']}"
+    diag_s = f"v20.1 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
-    btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
+    btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | SPY(S&P500) 1H/4H: {spy1h}/{spy4h} | 1D ATR: {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     payload = {
         "secret": WEBHOOK_SECRET,
         "meta": {
             "btc": f"{btc1h}/{btc4h}", "spy": f"{spy1h}/{spy4h}",
             "checkedC": checked_c_real, "totalC": len(cryptos_all),
             "checkedT": checked_t, "totalT": len(tradfis_all),
-            "sessName": sess_name + (" (Выходной — TradFi пауза)" if (veto_tf_wknd and is_weekend) else "") + f" | {diag_s}",
+            "checkedS": checked_s, "totalS": len(stocks_all),
+            "sessName": sess_name + (" (Выходной — TradFi/Акции пауза)" if (veto_tf_wknd and is_weekend) else "") + f" | {diag_s}",
             "btcBrief": btc_brief, "sec": round(time.time() - t0, 1),
             "cryptoSyms": sorted([p["sym"] for p in cryptos_all]),
-            "tradfiSyms": sorted([p["sym"] for p in tradfis_all])
+            "tradfiSyms": sorted([p["sym"] for p in tradfis_all] + [p["sym"] for p in stocks_all])
         },
-        "BTC": live["BTC"], "CL": live["CL"], "CS": live["CS"], "TL": live["TL"], "TS": live["TS"]
+        "BTC": live["BTC"], "CL": live["CL"], "CS": live["CS"],
+        "TL": live["TL"], "TS": live["TS"], "SL": live["SL"], "SS": live["SS"]
     }
-    print(f"DONE in {payload['meta']['sec']}s | {diag_s} | Net: {NET_STATS} | Signals: BTC={len(live['BTC'])}, CL={len(live['CL'])}, CS={len(live['CS'])}, TL={len(live['TL'])}, TS={len(live['TS'])}")
+    print(f"DONE in {payload['meta']['sec']}s | {diag_s} | Signals: BTC={len(live['BTC'])}, CL={len(live['CL'])}, CS={len(live['CS'])}, TL={len(live['TL'])}, TS={len(live['TS'])}, SL={len(live['SL'])}, SS={len(live['SS'])}")
     post_webhook_with_retry(payload)
 
 

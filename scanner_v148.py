@@ -205,28 +205,41 @@ def calc_clean_daily_atr5(c1d, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: 
 
 
 def analyze_cvd(candles):
+    """Точная реализация Cumulative Delta Volume (LonesomeTheBlue + Heikin Ashi) по эталону TradingView."""
     n = len(candles)
     if n < 15:
-        return {"dir": "FLAT", "bullDiv": False, "bearDiv": False}
+        return {"dir": "FLAT", "haDir": "FLAT", "bullDiv": False, "bearDiv": False}
     cvd, cum = [], 0.0
+    ha_open = None
+    ha_close_prev = None
+    ha_bull = False
     for c in candles:
         h, l, o, cl, v = c["h"], c["l"], c["o"], c["c"], c["v"]
-        rng = h - l
-        if rng > 0 and v > 0:
-            tw, bw, body = h - max(o, cl), min(o, cl) - l, abs(cl - o)
-            denom = 0.5 * (tw + bw) + body
-            if denom > 0:
-                if cl >= o:
-                    buy_v, sell_v = v * (0.5 * (tw + bw) + body) / denom, v * (0.5 * (tw + bw)) / denom
-                else:
-                    sell_v, buy_v = v * (0.5 * (tw + bw) + body) / denom, v * (0.5 * (tw + bw)) / denom
-                cum += (buy_v - sell_v)
+        prev_cum = cum
+        if v > 0:
+            tw = max(h - max(o, cl), 0.0)
+            bw = max(min(o, cl) - l, 0.0)
+            body = abs(cl - o)
+            denom = tw + bw + body
+            rate = (0.5 * (tw + bw + 2.0 * body) / denom) if denom > 0 else 0.5
+            delta = (v * rate) if cl >= o else (-v * rate)
+            cum += delta
         cvd.append(cum)
+        co, cc = prev_cum, cum
+        ch, cl_v = max(co, cc), min(co, cc)
+        ha_close = (co + ch + cl_v + cc) / 4.0
+        if ha_open is None:
+            ha_open = (co + cc) / 2.0
+        else:
+            ha_open = (ha_open + ha_close_prev) / 2.0
+        ha_close_prev = ha_close
+        ha_bull = (ha_open <= ha_close)
+    ha_d = "UP" if ha_bull else "DOWN"
     d = "UP" if cvd[-1] > cvd[-7] else ("DOWN" if cvd[-1] < cvd[-7] else "FLAT")
     p1, p2, c1, c2 = candles[-14:-7], candles[-7:], cvd[-14:-7], cvd[-7:]
     bull_div = min(x["l"] for x in p2) < min(x["l"] for x in p1) and min(c2) > min(c1)
     bear_div = max(x["h"] for x in p2) > max(x["h"] for x in p1) and max(c2) < max(c1)
-    return {"dir": d, "bullDiv": bull_div, "bearDiv": bear_div}
+    return {"dir": d, "haDir": ha_d, "bullDiv": bull_div, "bearDiv": bear_div}
 
 
 def trend_from_klines(candles) -> str:
@@ -542,20 +555,25 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
     j_okx_c = get_json(f"https://www.okx.com/api/v5/market/candles?instId={okx_inst}&bar={okx_per}&limit=20", 6)
     j_gate_c = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={gate_con}&interval={gate_iv}&limit=20", 6)
 
-    oi_chgs, srcs = [], []
+    oi_chgs, oi1_chgs, srcs = [], [], []
     if j_okx_oi and isinstance(j_okx_oi.get("data"), list) and len(j_okx_oi["data"]) >= 4:
         arr = list(reversed(j_okx_oi["data"]))
-        v0, v1 = float(arr[-4][1]), float(arr[-1][1])  # Чистый OI в контрактах
+        v0, v_prev, v1 = float(arr[-4][1]), float(arr[-2][1]), float(arr[-1][1])  # Чистый OI в контрактах
         if v0 > 0:
             oi_chgs.append((v1 - v0) / v0 * 100.0)
             srcs.append("OKX")
+        if v_prev > 0:
+            oi1_chgs.append((v1 - v_prev) / v_prev * 100.0)
     if isinstance(j_gate_oi, list) and len(j_gate_oi) >= 4:
-        # Чистый OI в контрактах (open_interest), без ложного влияния цены от open_interest_usd!
-        v0 = float(j_gate_oi[-4].get("open_interest") or j_gate_oi[-4].get("open_interest_usd") or 0)
-        v1 = float(j_gate_oi[-1].get("open_interest") or j_gate_oi[-1].get("open_interest_usd") or 0)
+        # СТРОГО чистый OI в контрактах (open_interest), без подмены на open_interest_usd!
+        v0 = float(j_gate_oi[-4].get("open_interest") or 0)
+        v_prev = float(j_gate_oi[-2].get("open_interest") or 0)
+        v1 = float(j_gate_oi[-1].get("open_interest") or 0)
         if v0 > 0:
             oi_chgs.append((v1 - v0) / v0 * 100.0)
             srcs.append("Gate")
+        if v_prev > 0:
+            oi1_chgs.append((v1 - v_prev) / v_prev * 100.0)
     if not oi_chgs:
         return None
 
@@ -605,8 +623,9 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
     else:
         regime = "LONG_LIQ"
 
+    oi1_chg = round(sum(oi1_chgs) / len(oi1_chgs), 2) if oi1_chgs else 0.0
     return {
-        "oiChg": oi_chg, "regime": regime, "src": "+".join(srcs),
+        "oiChg": oi_chg, "oi1Chg": oi1_chg, "regime": regime, "src": "+".join(srcs),
         "aggCvd": agg_cvd, "extVolR": ext_vol_r
     }
 
@@ -762,7 +781,7 @@ def main():
                     }
         utc_hr = datetime.now(timezone.utc).hour
 
-        # 1B-NEW (v19.0, 7.5/10): КРИПТО LONG 1H ЛП (1D↑ + Глубокий хвост >=45% + Рынок -> WR 47.8%, Blind PF 3.62, DD 2.1R!)
+        # 1B-NEW (v19.1, 7.5/10): КРИПТО LONG 1H ЛП (1D↑ + Глубокий хвост >=45% + Рынок -> WR 47.8%, Blind PF 3.62, DD 2.1R!)
         if cl_sig is None and ctx["d1Up"]:
             lp_1hl = analyze_lp("LONG", c1h)
             if lp_1hl and (not lp_1hl["mChop"]) and lp_1hl["wickRatio"] >= 0.45 and min_stop <= lp_1hl["stopPct"] <= max_stop:
@@ -782,12 +801,12 @@ def main():
                     "minuses": "Чисто"
                 }
 
-        # 1C-SMC (v19.0 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 1.69, Blind OOS 1.63, DD 5.2R!)
+        # 1C-SMC (v19.1 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 1.69, Blind OOS 1.63, DD 5.2R!)
         smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=35, int_len=5) if len(c4h) >= 50 else None
         if cl_sig is None and smc4 and smc4["longIntBos"]:
             lb = smc4["longIntBos"]
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
-            has_oi = bool(agg and agg["regime"] == "NEW_LONGS")
+            has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and agg.get("oi1Chg", 0.0) > 0)
             if has_oi or (not strict_oi_l) or show_b:
                 tp_sl = lb["price"] + rr_mult * (lb["price"] - lb["stopP"])
                 be_sl = round_price(lb["price"] + 1.2 * (lb["price"] - lb["stopP"]))
@@ -803,7 +822,7 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
                 }
 
-        # 2.0-NEW (v19.0, 9/10 ГЛАВНЫЙ ЛОКОМОТИВ): КРИПТО SHORT 4H ПРОБОЙ (BTC4H↓ + 1D↓ + OI:NEW_SHORTS >=+1.5% или Ловушка >=+1.0%+CVD↑ + Рынок + БУ +1.2R -> SL 25%, PF 4.16!)
+        # 2.0-NEW (v19.1, 9/10 ГЛАВНЫЙ ЛОКОМОТИВ): КРИПТО SHORT 4H ПРОБОЙ (BTC4H↓ + 1D↓ + OI:NEW_SHORTS >=+1.5% или Ловушка >=+1.0%+CVD↑ + Рынок + БУ +1.2R -> SL 25%, PF 4.16!)
         btc4_ok_s = (btc4h == "DOWN") or (not strict_btc)
         if cs_sig is None and btc4_ok_s and ctx["d1Dn"] and ctx["atrPct"] <= 100.0 and len(c4h) >= 40:
             pa4s = analyze_break("SHORT", c4h, max_dist)
@@ -812,8 +831,9 @@ def main():
                 cvd4s = analyze_cvd(c4h)["dir"]
                 agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4s)
                 oi_val = agg["oiChg"] if (agg and agg.get("oiChg") is not None) else 0.0
-                is_top_ns = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.5)
-                is_trap = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.0 and cvd4s == "UP")
+                oi1_val = agg.get("oi1Chg", 0.0) if agg else 0.0
+                is_top_ns = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.5 and oi1_val > 0)
+                is_trap = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.0 and oi1_val > 0 and cvd4s == "UP")
                 has_elite = is_top_ns or is_trap
                 if has_elite or (not strict_oi_s) or show_b:
                     tp_4s = pa4s["price"] - rr_mult * (pa4s["stopP"] - pa4s["price"])
@@ -835,11 +855,12 @@ def main():
                         "minuses": "Чисто" if has_elite else "OI NEW_SHORTS < +1.5%"
                     }
 
-        # 2.1-SMC (v19.0 TOP-6, 9/10): LuxAlgo 4H SHORT OB Retest (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.44, OOS SL 14.3%, PF 6.28, DD 4.1R!)
+        # 2.1-SMC (v19.1 TOP-6, 9/10): LuxAlgo 4H SHORT OB Retest (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.44, OOS SL 14.3%, PF 6.28, DD 4.1R!)
         if cs_sig is None and smc4 and smc4["shortObRetest"]:
             ob = smc4["shortObRetest"]
-            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
-            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS")
+            cvd_ob = analyze_cvd(c4h)
+            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=cvd_ob["dir"])
+            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS" and cvd_ob["haDir"] == "DOWN")
             if has_oi or (not strict_oi_s) or show_b:
                 tp_ob = ob["price"] - rr_mult * (ob["stopP"] - ob["price"])
                 be_ob = round_price(ob["price"] - 1.2 * (ob["stopP"] - ob["price"]))
@@ -855,7 +876,7 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
                 }
 
-        # 2.2-SMC (v19.0 TOP-6, 8.5/10): LuxAlgo 4H SHORT Internal CHoCH (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.11, OOS SL 30.3%, DD 3.4R!)
+        # 2.2-SMC (v19.1 TOP-6, 8.5/10): LuxAlgo 4H SHORT Internal CHoCH (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.11, OOS SL 30.3%, DD 3.4R!)
         if cs_sig is None and smc4 and smc4["shortIntChoch"]:
             ch = smc4["shortIntChoch"]
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
@@ -875,14 +896,15 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
                 }
 
-        # 2C-NEW (v19.0, 8/10): КРИПТО SHORT 4H ЛП NY (Fib4H>=60% + ВЕТО Лондон 08-15 UTC + Об 0.8-1.8x + Стоп 1.5-4.5% + Рынок + БУ +1.2R -> 4 мес+ подряд!)
+        # 2C-NEW (v19.1, 8/10): КРИПТО SHORT 4H ЛП NY (Fib4H>=60% + ВЕТО Лондон 08-15 UTC + Об 0.8-1.8x + Стоп 1.5-4.5% + Рынок + БУ +1.2R -> 4 мес+ подряд!)
         is_london_veto = (8 <= utc_hr <= 15)
         is_ny_prime = (16 <= utc_hr <= 23)
         if cs_sig is None and (not is_london_veto) and ctx["pos4"] >= 0.60 and ctx["atrPct"] <= 120.0 and len(c4h) >= 40:
             lp4 = analyze_lp("SHORT", c4h)
-            if lp4 and (not lp4["mChop"]) and 1.5 <= lp4["stopPct"] <= 4.5 and 0.8 <= lp4["volRatio"] <= 1.8:
+            cvd4_obj = analyze_cvd(c4h) if lp4 else None
+            if lp4 and (not lp4["mChop"]) and 1.5 <= lp4["stopPct"] <= 4.5 and 0.8 <= lp4["volRatio"] <= 1.8 and cvd4_obj["haDir"] == "UP":
                 p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
-                cvd4 = analyze_cvd(c4h)["dir"]
+                cvd4 = cvd4_obj["dir"]
                 agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4)
                 oi_s = f"OI:{agg['regime']} ({agg['src']} {agg['oiChg']:+.2f}%), " if (agg and agg.get("regime") not in (None, "NEUTRAL")) else ""
                 tp_4lp = lp4["price"] - rr_mult * (lp4["stopP"] - lp4["price"])

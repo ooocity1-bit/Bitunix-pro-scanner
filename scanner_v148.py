@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v19.5 PRO — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
+Bitunix PRO v19.6 FAST — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -23,7 +23,7 @@ SESSION = requests.Session()
 _adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
 SESSION.mount("https://", _adapter)
 SESSION.mount("http://", _adapter)
-SESSION.headers.update({"User-Agent": "BitunixPRO-v19.5-Scanner/1.0"})
+SESSION.headers.update({"User-Agent": "BitunixPRO-v19.6-Scanner/1.0"})
 
 _STAT_LOCK = threading.Lock()
 NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1h": 0}
@@ -31,7 +31,7 @@ NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1
 
 class BitunixRateLimiter:
     """Адаптивный потокобезопасный AIMD-ограничитель для Bitunix (сам подстраивается под лимит биржи)."""
-    def __init__(self, init_gap: float = 0.088, min_gap: float = 0.072, max_gap: float = 0.22):
+    def __init__(self, init_gap: float = 0.052, min_gap: float = 0.042, max_gap: float = 0.095):
         self._lock = threading.Lock()
         self._gap = init_gap
         self._min_gap = min_gap
@@ -58,10 +58,10 @@ class BitunixRateLimiter:
                 self._gap = max(self._min_gap, self._gap - 0.005)
                 self._ok_streak = 0
 
-    def on_429(self, cooldown: float = 0.6):
+    def on_429(self, cooldown: float = 0.25):
         with self._lock:
             self._ok_streak = 0
-            self._gap = min(self._max_gap, self._gap + 0.018)
+            self._gap = min(self._max_gap, self._gap + 0.008)
             now = time.monotonic()
             self._next_t = max(self._next_t, now + cooldown)
 
@@ -135,17 +135,52 @@ TRADFI_SET = {
     "SAMSUNGUSDT", "SHEINUSDT", "SHOPUSDT", "SKHYNIXUSDT", "SMHUSDT", "SNOWUSDT", "SNPSUSDT", "SOFIUSDT",
     "SONYUSDT", "SOXXUSDT", "TBTUSDT", "TEAMUSDT", "TENCENTUSDT", "TERUSDT", "TSLLUSDT", "TTWOUSDT",
     "TXNUSDT", "TZAUSDT", "URNMUSDT", "VSTUSDT", "WDCUSDT", "XBIUSDT", "XIAOMIUSDT", "XLEUSDT",
-    "XPDUSDT", "XPTUSDT", "ZSUSDT"
+    "XPDUSDT", "XPTUSDT", "ZSUSDT",
+    "SAMSUNGEMUSDT", "BRKBUSDT", "CATERPILLARUSDT", "BWETUSDT", "LITEUSDT", "STXXUSDT",
+    "ETNUSDT", "COHRUSDT", "ALABUSDT", "VRTUSDT", "BEUSDT", "FRHCUSDT", "SPCXUSDT",
+    "HANMIUSDT", "BXUSDT", "CRDOUSDT", "UNITREEUSDT", "LGEUSDT", "TWSTUSDT", "EBAYUSDT",
+    "GLWUSDT", "STRCUSDT", "IGVUSDT", "CBRSUSDT", "MDTUSUSDT", "NBISUSDT", "BZUSDT",
+    "AKAMUSDT", "SNDKUSDT", "ZMUSDT", "ZHONGJIUSDT", "IBKRUSDT", "FLEXUSDT", "CVNAUSDT",
+    "KODEX200USDT", "ARTYUSDT", "SHLDUSDT", "TEMUSDT", "PENGUINSOLUTIONSUSDT", "HUTUSDT",
+    "MOONSHOTUSDT", "RKLBUSDT", "EQTUSDT", "OURAUSDT", "CRWVUSDT", "BSPUSDT", "ZHIPUUSDT",
+    "AAOIUSDT", "STMUSDT", "DRAMUSDT", "AXTIUSDT", "MPUSDT", "QNTXUSDT", "GIGADEVUSDT",
+    "AMDLUSDT", "VKTXUSDT", "TMFUSDT", "ASTSUSDT", "GAMESTOPUSDT", "IONQUSDT", "OKLOUSDT",
+    "ZCSHUSDT", "SHAZUSDT", "KSTRUSDT", "LYTEUSDT", "HIMSUSDT", "MINIMAXUSDT", "IRENUSDT",
+    "BMNRUSDT", "PAYPUSDT", "APLDUSDT", "PATHUSDT", "SKUUUSDT", "EIDOUSDT"
 }
 
 
 def is_tradfi(sym: str) -> bool:
-    return sym in TRADFI_SET or sym.startswith("CSOP") or sym.endswith("STOCKUSDT")
+    return (
+        sym in TRADFI_SET
+        or sym.startswith(("CSOP", "KODEX", "SAMSUNG"))
+        or sym.endswith(("STOCKUSDT", "USUSDT", "SOLUTIONSUSDT"))
+    )
 
 
-def get_json(url: str, timeout: int = 10, retries: int = 5):
+def resample_4h_from_1h(c1h):
+    """Точная сборка закрытых 4H-свечей из 1H (экономит ~220 HTTP-запросов для TradFi без потерь)."""
+    if not c1h:
+        return []
+    buckets = {}
+    for x in c1h:
+        b = (x["t"] // 14400000) * 14400000
+        if b not in buckets:
+            buckets[b] = {"t": b, "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"], "v": x["v"], "cnt": 1}
+        else:
+            cur = buckets[b]
+            if x["h"] > cur["h"]: cur["h"] = x["h"]
+            if x["l"] < cur["l"]: cur["l"] = x["l"]
+            cur["c"] = x["c"]
+            cur["v"] += x["v"]
+            cur["cnt"] += 1
+    out = [buckets[k] for k in sorted(buckets.keys()) if buckets[k]["cnt"] == 4]
+    return out
+
+
+def get_json(url: str, timeout: int = 10, retries: int = 3):
     is_bitunix = url.startswith(BASE)
-    delays = (0.8, 1.8, 3.2, 5.0, 7.0)
+    delays = (0.5, 1.2, 2.2)
     for attempt in range(retries + 1):
         if is_bitunix:
             BITUNIX_LIMITER.acquire()
@@ -156,7 +191,7 @@ def get_json(url: str, timeout: int = 10, retries: int = 5):
                 j = r.json()
                 if is_bitunix and isinstance(j, dict) and j.get("code") not in (None, 0, "0"):
                     _bump_stat("http_429")
-                    BITUNIX_LIMITER.on_429(0.6)
+                    BITUNIX_LIMITER.on_429(0.25)
                     if attempt < retries:
                         time.sleep(delays[min(attempt, len(delays) - 1)] + random.uniform(0.05, 0.35))
                         continue
@@ -169,7 +204,7 @@ def get_json(url: str, timeout: int = 10, retries: int = 5):
             if r.status_code == 429:
                 _bump_stat("http_429")
                 if is_bitunix:
-                    BITUNIX_LIMITER.on_429(0.8)
+                    BITUNIX_LIMITER.on_429(0.30)
                 if attempt < retries:
                     ra = r.headers.get("Retry-After")
                     base_w = float(ra) if (ra and ra.replace(".", "", 1).isdigit()) else delays[min(attempt, len(delays) - 1)]
@@ -886,7 +921,7 @@ def main():
     cryptos_all, tradfis_all, seen = [], [], set()
     for x in tj["data"]:
         s = x.get("symbol", "")
-        if not s.endswith("USDT") or s in seen:
+        if not s.endswith("USDT") or s in seen or s.startswith("TEST"):
             continue
         seen.add(s)
         qv = float(x.get("quoteVol") or 0)
@@ -971,9 +1006,13 @@ def main():
                         "distPct": lp_l["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                     })
 
+    MAX_SCAN_SEC = 215.0
+
     def scan_crypto_one(p):
         if is_toxic:
             return "toxic", None, None
+        if (time.time() - t0) >= MAX_SCAN_SEC:
+            return "budget", None, None
         sym, qv = p["sym"], p["qv"]
         c4h = fetch_klines(sym, "4h", 120)
         if not c4h:
@@ -1244,7 +1283,7 @@ def main():
 
     c_stat = {"ok": 0, "short_hist": 0, "no_ctx": 0, "api_drop": 0, "exc": 0, "toxic": 0}
     c_errs = []
-    with ThreadPoolExecutor(max_workers=5) as ex:
+    with ThreadPoolExecutor(max_workers=8) as ex:
         futs = {ex.submit(scan_crypto_one, p): p["sym"] for p in cryptos}
         for fut in as_completed(futs):
             sym_f = futs[fut]
@@ -1266,11 +1305,16 @@ def main():
     checked_t = 0
     if not (veto_tf_wknd and is_weekend):
         def scan_tradfi_one(p):
+            if (time.time() - t0) >= MAX_SCAN_SEC:
+                return "budget", None, None
             sym, qv = p["sym"], p["qv"]
-            c1d, c4h, c1h = fetch_klines(sym, "1d", 35), fetch_klines(sym, "4h", 35), fetch_klines(sym, "1h", 60)
+            c1d = fetch_klines(sym, "1d", 35)
+            c1h_full = fetch_klines(sym, "1h", 160)
             c15 = None
-            if (not c1d) or (not c4h) or (not c1h):
+            if (not c1d) or (not c1h_full):
                 return "api_drop", None, None
+            c4h = resample_4h_from_1h(c1h_full)
+            c1h = c1h_full[-60:]
             if len(c1d) < 25 or len(c4h) < 22 or len(c1h) < 45:
                 return "short_hist", None, None
             ctx = get_context(c1h[-1]["c"], c1d, c4h, c1h, atr_lo, atr_hi, is_tradfi=True)
@@ -1320,7 +1364,7 @@ def main():
             return "ok", tl_s, ts_s
 
         t_errs = []
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with ThreadPoolExecutor(max_workers=6) as ex:
             futs_t = {ex.submit(scan_tradfi_one, p): p["sym"] for p in tradfis}
             for fut in as_completed(futs_t):
                 sym_t = futs_t[fut]
@@ -1348,7 +1392,7 @@ def main():
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
-    diag_s = f"v19.5 · OK:{checked_c_real}/{len(cryptos)} · нов:{c_stat['short_hist']} · 429:{NET_STATS['http_429']} · drop:{c_stat['api_drop'] + c_stat['exc']}"
+    diag_s = f"v19.6 · OK:{checked_c_real}/{len(cryptos)} · нов:{c_stat['short_hist']} · 429:{NET_STATS['http_429']} · drop:{c_stat['api_drop'] + c_stat['exc']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     payload = {

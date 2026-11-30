@@ -31,7 +31,7 @@ NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1
 
 class BitunixRateLimiter:
     """Адаптивный потокобезопасный AIMD-ограничитель для Bitunix (сам подстраивается под лимит биржи)."""
-    def __init__(self, init_gap: float = 0.058, min_gap: float = 0.045, max_gap: float = 0.105):
+    def __init__(self, init_gap: float = 0.068, min_gap: float = 0.062, max_gap: float = 0.115):
         self._lock = threading.Lock()
         self._gap = init_gap
         self._min_gap = min_gap
@@ -304,7 +304,7 @@ def post_webhook_with_retry(payload):
         return
     for attempt in range(4):
         try:
-            r = requests.post(WEBHOOK_URL, json=payload, timeout=35)
+            r = SESSION.post(WEBHOOK_URL, json=payload, timeout=35)
             txt = (r.text or "")[:200]
             if r.status_code == 200 and '"ok":true' in txt.replace(" ", "").lower():
                 print("Webhook OK:", r.status_code, txt)
@@ -314,6 +314,8 @@ def post_webhook_with_retry(payload):
             print(f"Webhook attempt {attempt + 1} error:", e)
         if attempt < 3:
             time.sleep(2.5 * (attempt + 1))
+    print("ERROR: All 4 webhook attempts failed — failing job so GitHub alerts user!")
+    sys.exit(1)
 
 
 def fetch_klines(sym: str, interval: str, limit: int, return_forming: bool = False):
@@ -845,8 +847,19 @@ def _calc_vol_ratio(candles):
     return round(candles[-1]["v"] / avg_v, 2) if avg_v > 0 else None
 
 
+_OI_CACHE_LOCK = threading.Lock()
+_OI_CACHE = {}
+_EXT_VOL_KNOWN = set()
+
+
 def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback_p_up: bool = None, bitunix_cvd: str = "FLAT"):
     """Честный агрегированный OI (в контрактах на OKX+Gate, без искажения ценой), CVD и объём свечи по 3 биржам."""
+    if _EXT_VOL_KNOWN and (sym not in _EXT_VOL_KNOWN):
+        return None
+    ckey = (sym, tf_label)
+    with _OI_CACHE_LOCK:
+        if ckey in _OI_CACHE:
+            return _OI_CACHE[ckey]
     base = sym[:-4]
     okx_inst, gate_con = f"{base}-USDT-SWAP", f"{base}_USDT"
     okx_per = "15m" if tf_label == "15M" else ("4H" if tf_label == "4H" else "1H")
@@ -877,6 +890,8 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
         if v_prev > 0:
             oi1_chgs.append((v1 - v_prev) / v_prev * 100.0)
     if not oi_chgs:
+        with _OI_CACHE_LOCK:
+            _OI_CACHE[ckey] = None
         return None
 
     k_okx = _parse_okx_candles(j_okx_c)
@@ -926,10 +941,13 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
         regime = "LONG_LIQ"
 
     oi1_chg = round(sum(oi1_chgs) / len(oi1_chgs), 2) if oi1_chgs else 0.0
-    return {
+    res_oi = {
         "oiChg": oi_chg, "oi1Chg": oi1_chg, "regime": regime, "src": "+".join(srcs),
         "aggCvd": agg_cvd, "extVolR": ext_vol_r
     }
+    with _OI_CACHE_LOCK:
+        _OI_CACHE[ckey] = res_oi
+    return res_oi
 
 
 def main():
@@ -997,6 +1015,9 @@ def main():
             cryptos_all.append({"sym": s, "qv": qv})
 
     ext_vol24 = fetch_ext_24h_volumes()
+    _EXT_VOL_KNOWN.clear()
+    _EXT_VOL_KNOWN.update(ext_vol24.keys())
+    _OI_CACHE.clear()
     for p in cryptos_all:
         p["extQv"] = ext_vol24.get(p["sym"], 0.0)
     cryptos_all.sort(key=lambda x: x["qv"], reverse=True)
@@ -1361,7 +1382,7 @@ def main():
 
     c_stat = {"ok": 0, "short_hist": 0, "no_ctx": 0, "api_drop": 0, "exc": 0, "toxic": 0, "budget": 0}
     c_errs, c_retry = [], []
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=6) as ex:
         futs = {ex.submit(scan_crypto_one, p): p for p in cryptos}
         for fut in as_completed(futs):
             p_item = futs[fut]
@@ -1413,6 +1434,8 @@ def main():
         def scan_tradfi_one(p):
             if (time.time() - t0) >= MAX_SCAN_SEC:
                 return "budget", None, None
+            if not (is_asia_tf or is_ny_eve_tf):
+                return "off_session", None, None
             sym, qv = p["sym"], p["qv"]
             c1d = fetch_klines(sym, "1d", 35)
             c1h_full = fetch_klines(sym, "1h", 180)
@@ -1671,8 +1694,9 @@ def main():
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
-    st_sess_note = " (пауза сессии)" if (not is_us_cash_now and not is_asia_cash_now) else (" (Азия)" if is_asia_cash_now else " (США)")
-    diag_s = f"v20.10 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)}{st_sess_note} · 429:{NET_STATS['http_429']}"
+    tf_disp = f"{checked_t}/{len(tradfis)}" if (is_asia_tf or is_ny_eve_tf) else "пауза (03–10/20–00 МСК)"
+    st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else "пауза (03–11/17–00 МСК)"
+    diag_s = f"v21.0 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

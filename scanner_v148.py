@@ -960,11 +960,11 @@ def main():
     is_weekend = now_utc.weekday() >= 5
     is_toxic = veto_hours and (17 <= h_utc <= 23)
     sess_name = (
-        "Азия (00–07 UTC)" if h_utc < 7 else
-        "Лондон (07–13 UTC)" if h_utc < 13 else
-        "NY Open (13–17 UTC)" if h_utc < 17 else
-        "NY Вечер (17–21 UTC)" if h_utc < 21 else
-        "Ночь (21–00 UTC)"
+        "Азия (03:00–10:00 МСК)" if h_utc < 7 else
+        "Лондон (10:00–16:00 МСК)" if h_utc < 13 else
+        "NY Open (16:00–20:00 МСК)" if h_utc < 17 else
+        "NY Вечер (20:00–00:00 МСК)" if h_utc < 21 else
+        "Ночь (00:00–03:00 МСК)"
     )
 
     tj = get_json(f"{BASE}/api/v1/futures/market/tickers", 12)
@@ -1284,7 +1284,7 @@ def main():
                 oi_s = f"OI:{agg['regime']} ({agg['src']} {agg['oiChg']:+.2f}%), " if (agg and agg.get("regime") not in (None, "NEUTRAL")) else ""
                 tp_4lp = lp4["price"] - rr_mult * (lp4["stopP"] - lp4["price"])
                 be_4lp = round_price(lp4["price"] - 1.2 * (lp4["stopP"] - lp4["price"]))
-                sess_tag = "NY 16–23 UTC" if is_ny_prime else "Азия 00–07 UTC"
+                sess_tag = "NY 19:00–02:00 МСК" if is_ny_prime else "Азия 03:00–10:00 МСК"
                 cs_sig = {
                     "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
                     "status": f"ВХОД: Рынок (4H ЛП · {sess_tag})",
@@ -1293,7 +1293,7 @@ def main():
                     "stopP": round_price(lp4["stopP"]), "tpP": round_price(tp_4lp), "stopPct": round(lp4["stopPct"], 2),
                     "distPct": lp4["distPct"],
                     "pluses": f"\U0001f3c6 [ТОП-2 4H ЛП] Вход: Рынок ({sess_tag}) | БУ +1.2R: {be_4lp} | Об:{lp4['volRatio']:.1f}x, Fib4H:{int(ctx['pos4']*100)}%, {oi_s}ATR:{ctx['atrTxt']}, Стоп:{lp4['stopPct']:.1f}%",
-                    "minuses": "Чисто" if is_ny_prime else "Азия (лучше NY 16–23 UTC)"
+                    "minuses": "Чисто" if is_ny_prime else "Азия (лучше NY 19:00–02:00 МСК)"
                 }
 
         # Бонусные редкие элитные снайперы v18.2 (2A: 15M ПРОБОЙ, 2B: 1H ЛП)
@@ -1434,7 +1434,7 @@ def main():
                         "price": round_price(lp4["price"]), "lvl": round_price(lp4["lvl"]),
                         "stopP": round_price(lp4["stopP"]), "tpP": round_price(lp4["tpP"]),
                         "stopPct": round(lp4["stopPct"], 2), "distPct": lp4["distPct"],
-                        "pluses": f"\U0001f3c6 [TRADFI ETF LONG] NY Вечер 17–21 UTC | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp4['stopPct']:.1f}%",
+                        "pluses": f"\U0001f3c6 [TRADFI ETF LONG] NY Вечер 20:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp4['stopPct']:.1f}%",
                         "minuses": "Чисто"
                     }
 
@@ -1450,7 +1450,7 @@ def main():
                         "price": round_price(pa1["price"]), "lvl": round_price(pa1["lvl"]),
                         "stopP": round_price(pa1["stopP"]), "tpP": round_price(pa1["tpP"]),
                         "stopPct": round(pa1["stopPct"], 2), "distPct": pa1["distPct"],
-                        "pluses": f"\U0001f3c6 [TRADFI 1H SHORT] Азия 00–07 UTC | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa1['stopPct']:.1f}%",
+                        "pluses": f"\U0001f3c6 [TRADFI 1H SHORT] Азия 03:00–10:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa1['stopPct']:.1f}%",
                         "minuses": "Чисто"
                     }
 
@@ -1466,7 +1466,7 @@ def main():
                         "price": round_price(pa4["price"]), "lvl": round_price(pa4["lvl"]),
                         "stopP": round_price(pa4["stopP"]), "tpP": round_price(pa4["tpP"]),
                         "stopPct": round(pa4["stopPct"], 2), "distPct": pa4["distPct"],
-                        "pluses": f"\U0001f3c6 [TRADFI 4H SHORT] NY Вечер 17–21 UTC | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa4['stopPct']:.1f}%",
+                        "pluses": f"\U0001f3c6 [TRADFI 4H SHORT] NY Вечер 20:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa4['stopPct']:.1f}%",
                         "minuses": "Чисто"
                     }
 
@@ -1524,7 +1524,7 @@ def main():
                                 "price": round_price(pa15["price"]), "lvl": round_price(pa15["lvl"]),
                                 "stopP": round_price(pa15["stopP"]), "tpP": round_price(pa15["tpP"]),
                                 "stopPct": round(pa15["stopPct"], 2), "distPct": pa15["distPct"],
-                                "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ LONG] Сессия KRX/HKEX 00–08 UTC | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
+                                "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ LONG] Сессия KRX/HKEX 03:00–11:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
                                 "minuses": "Чисто"
                             }
                 # 6-ASIA SHORT: 1H Пробой/ЛП при SPY 4H != UP (PF 1.83, SL 35.3%, OOS 2.12!)
@@ -1539,7 +1539,7 @@ def main():
                             "price": round_price(pa1s["price"]), "lvl": round_price(pa1s["lvl"]),
                             "stopP": round_price(pa1s["stopP"]), "tpP": round_price(pa1s["tpP"]),
                             "stopPct": round(pa1s["stopPct"], 2), "distPct": pa1s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ SHORT] Сессия 00–08 UTC, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa1s['stopPct']:.1f}%",
+                            "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ SHORT] Сессия 03:00–11:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa1s['stopPct']:.1f}%",
                             "minuses": "Чисто"
                         }
                     if ss_s is None:
@@ -1552,7 +1552,7 @@ def main():
                                 "price": round_price(lp1s["price"]), "lvl": round_price(lp1s["lvl"]),
                                 "stopP": round_price(lp1s["stopP"]), "tpP": round_price(lp1s["tpP"]),
                                 "stopPct": round(lp1s["stopPct"], 2), "distPct": lp1s["distPct"],
-                                "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ ЛП] Сессия 00–08 UTC, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
+                                "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ ЛП] Сессия 03:00–11:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
                                 "minuses": "Чисто"
                             }
             else:
@@ -1568,7 +1568,7 @@ def main():
                             "price": round_price(lp1l["price"]), "lvl": round_price(lp1l["lvl"]),
                             "stopP": round_price(lp1l["stopP"]), "tpP": round_price(lp1l["tpP"]),
                             "stopPct": round(lp1l["stopPct"], 2), "distPct": lp1l["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США LONG × SPY↑] Сессия NYSE 14–21 UTC | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1l['stopPct']:.1f}%",
+                            "pluses": f"\U0001f3c6 [АКЦИИ США LONG × SPY↑] Сессия NYSE 17:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1l['stopPct']:.1f}%",
                             "minuses": "Чисто"
                         }
 
@@ -1583,7 +1583,7 @@ def main():
                             "price": round_price(lp1s["price"]), "lvl": round_price(lp1s["lvl"]),
                             "stopP": round_price(lp1s["stopP"]), "tpP": round_price(lp1s["tpP"]),
                             "stopPct": round(lp1s["stopPct"], 2), "distPct": lp1s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США SHORT ЛП] Сессия NYSE 14–21 UTC, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
+                            "pluses": f"\U0001f3c6 [АКЦИИ США SHORT ЛП] Сессия NYSE 17:00–00:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
                             "minuses": "Чисто"
                         }
 
@@ -1599,7 +1599,7 @@ def main():
                             "price": round_price(pa4s["price"]), "lvl": round_price(pa4s["lvl"]),
                             "stopP": round_price(pa4s["stopP"]), "tpP": round_price(pa4s["tpP"]),
                             "stopPct": round(pa4s["stopPct"], 2), "distPct": pa4s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США 4H RelWeak] NY Вечер 17–21 UTC, SPY4H↑ | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa4s['stopPct']:.1f}%",
+                            "pluses": f"\U0001f3c6 [АКЦИИ США 4H RelWeak] NY Вечер 20:00–00:00 МСК, SPY4H↑ | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa4s['stopPct']:.1f}%",
                             "minuses": "Чисто"
                         }
 
@@ -1668,7 +1668,7 @@ def main():
 
     checked_c_real = c_stat["ok"]
     st_sess_note = " (пауза сессии)" if (not is_us_cash_now and not is_asia_cash_now) else (" (Азия)" if is_asia_cash_now else " (США)")
-    diag_s = f"v20.7 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)}{st_sess_note} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v20.8 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)}{st_sess_note} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

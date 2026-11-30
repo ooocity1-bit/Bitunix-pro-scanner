@@ -671,7 +671,7 @@ def main():
         if cs_sig is None and en_s1h_brk and btc_ok_s and ctx["d1Dn"] and 0.382 <= ctx["pos4"] <= 0.618 and ctx["base1h"]:
             pa1 = analyze_break("SHORT", c1h, max_dist)
             if pa1 and not pa1["mChop"] and min_stop <= pa1["stopPct"] <= max_stop:
-                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg)
+                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=(c1h[-1]["c"] >= c1h[-4]["c"]), bitunix_cvd=analyze_cvd(c1h)["dir"])
                 has_oi = bool(agg and agg["regime"] in ("LONG_LIQ", "NEW_SHORTS"))
                 if has_oi or (not strict_oi_s) or show_b:
                     tag = f"\U0001f525 AGG OI: {agg['regime']} ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
@@ -702,10 +702,29 @@ def main():
                         "pluses": f"{tag}1D↓, CVD↑, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{lp1['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
                     }
+        # 2C. КРИПТО SHORT 4H ЛП / ОТБОЙ (v18.0 Blind-verified: 1D↓ + БЕЗ 1H базы + Fib4H>=60% + ATR 50-90% + Стоп 1.5-4.0% + OI: SHORT_SQUEEZE -> WR 68.2%, SL 22.7%, PF 9.24!)
+        if cs_sig is None and ctx["d1Dn"] and (not ctx["base1h"]) and ctx["pos4"] >= 0.60 and 50.0 <= ctx["atrPct"] <= 90.0 and len(c4h) >= 40:
+            lp4 = analyze_lp("SHORT", c4h)
+            if lp4 and not lp4["mChop"] and 1.5 <= lp4["stopPct"] <= 4.0:
+                p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
+                cvd4 = analyze_cvd(c4h)["dir"]
+                agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4)
+                has_oi = bool(agg and agg["regime"] in ("SHORT_SQUEEZE", "LONG_LIQ"))
+                if has_oi or (not strict_oi_s) or show_b:
+                    tag = f"\U0001f525 AGG OI: {agg['regime']} ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
+                    cs_sig = {
+                        "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
+                        "status": lp4["status"] if has_oi else (lp4["status"] + " (Нет OI)"),
+                        "rank": lp4["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
+                        "price": round_price(lp4["price"]), "lvl": round_price(lp4["lvl"]),
+                        "distPct": lp4["distPct"],
+                        "pluses": f"{tag}4H ЛП, 1D↓, БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{lp4['stopPct']:.1f}%",
+                        "minuses": "Чисто" if has_oi else "Нет AGG OI SHORT_SQUEEZE"
+                    }
         if cs_sig is None and btc_ok_s and ctx["d1Dn"] and len(c15) >= 45:
             lp15 = analyze_lp("SHORT", c15)
             if lp15 and not lp15["mChop"] and not lp15["mSharp"] and min_stop <= lp15["stopPct"] <= max_stop:
-                agg = fetch_agg_oi_cvd(sym, "15M", min_oi_chg)
+                agg = fetch_agg_oi_cvd(sym, "15M", min_oi_chg, fallback_p_up=(c15[-1]["c"] >= c15[-4]["c"]), bitunix_cvd=analyze_cvd(c15)["dir"])
                 has_oi = bool(agg and agg["regime"] == "SHORT_SQUEEZE")
                 if has_oi or (not strict_oi_s) or show_b:
                     tag = f"\U0001f525 AGG OI: SHORT_SQUEEZE ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "

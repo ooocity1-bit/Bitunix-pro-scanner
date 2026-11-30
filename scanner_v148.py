@@ -1267,7 +1267,7 @@ def main():
                         "stopP": round_price(pa4s["stopP"]), "tpP": round_price(tp_4s), "stopPct": round(pa4s["stopPct"], 2),
                         "distPct": pa4s["distPct"],
                         "pluses": f"{oi_lbl}Вход: Рынок | БУ +1.2R: {be_4s} | BTC4H↓, 1D↓, ATR:{ctx['atrTxt']}, Стоп:{pa4s['stopPct']:.1f}%",
-                        "minuses": "Чисто" if has_elite else "OI NEW_SHORTS < +1.5%"
+                        "minuses": (("Перегрет ATR (>80%)" if ctx["atrPct"] > 80.0 else "Чисто") if has_elite else ("OI NEW_SHORTS < +1.5%" + (", Перегрет ATR (>80%)" if ctx["atrPct"] > 80.0 else "")))
                     }
 
         # 2.1-SMC (v19.5 TOP-6, 9/10): LuxAlgo 4H SHORT OB Retest (Swing↓ + OI:NEW_SHORTS + HA CDV↓ + БУ +1.2R -> PF 3.40, OOS SL 8.3%!)
@@ -1570,8 +1570,8 @@ def main():
                                 "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ LONG] Сессия KRX/HKEX 03:00–11:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
                                 "minuses": "Чисто"
                             }
-                # 6-ASIA SHORT: 1H Пробой/ЛП при SPY 4H != UP (PF 1.83, SL 35.3%, OOS 2.12!)
-                if spy4h != "UP" and ctx["atrPct"] <= max_atr:
+                # 6-ASIA SHORT (v21.7): 1H Пробой/ЛП при SPY 4H != UP и волатильном ATR 60–100% (PF 1.87, SL 34.2%!)
+                if spy4h != "UP" and 60.0 < ctx["atrPct"] <= max_atr:
                     pa1s = analyze_swing_break_4h("SHORT", c1h, max_dist, rr_mult)
                     if pa1s and not pa1s["mChop"] and min_stop <= pa1s["stopPct"] <= max_stop:
                         be_p = round_price(pa1s["price"] - 1.2 * (pa1s["stopP"] - pa1s["price"]))
@@ -1615,20 +1615,7 @@ def main():
                             "minuses": "Чисто"
                         }
 
-                # 6A-US SHORT: 1H ЛП при SPY 4H != UP в сессию США (OOS PF 1.77!)
-                if spy4h != "UP" and ctx["atrPct"] <= max_atr:
-                    lp1s = analyze_lp("SHORT", c1h, rr_mult)
-                    if lp1s and not lp1s["mChop"] and min_stop <= lp1s["stopPct"] <= max_stop:
-                        be_p = round_price(lp1s["price"] - 1.2 * (lp1s["stopP"] - lp1s["price"]))
-                        ss_s = {
-                            "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
-                            "status": "ВХОД: Рынок (США 1H ЛП)", "rank": 1, "oiBoost": True,
-                            "price": round_price(lp1s["price"]), "lvl": round_price(lp1s["lvl"]),
-                            "stopP": round_price(lp1s["stopP"]), "tpP": round_price(lp1s["tpP"]),
-                            "stopPct": round(lp1s["stopPct"], 2), "distPct": lp1s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США SHORT ЛП] Сессия NYSE 17:00–00:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
-                            "minuses": "Чисто"
-                        }
+                # 6A-US SHORT отключён в v21.7 (слабый IS 0.79 / PF40 0.92); оставлен сильный 6B-US (4H RelWeak -> PF 1.48, DD 4.3R, OOS 2.14!)
 
                 # 6B-US SHORT: 4H Слабость к SPY 4H = UP строго в NY Вечер (17–21 UTC, PF 1.37, DD 4.3R, OOS 1.74!)
                 if ss_s is None and is_ny_eve_tf and spy4h == "UP" and len(c4h) >= 30 and ctx["atrPct"] <= max_atr:
@@ -1706,12 +1693,17 @@ def main():
         for k_f in ("CL", "CS", "TL", "TS", "SL", "SS"):
             live[k_f] = [s for s in live[k_f] if float(s.get("vol1h") or 0) >= min_vol_1h]
 
-    # Маркируем [ЛИДЕР-1] / [ЛИДЕР-2] по суммарной ликвидности 3 бирж (защита cap=1..2 от кластерного риска)
+    # Маркируем [ЛИДЕР-1] / [ЛИДЕР-2] во всех воронках (Крипто: по 3 биржам, TradFi/Акции: по Объёму 1ч $)
     for k_side in ("CL", "CS"):
         elite = [s for s in live[k_side] if s.get("oiBoost")]
         elite.sort(key=lambda s: (s.get("qv", 0) + ext_vol24.get(s.get("sym", ""), 0.0)), reverse=True)
         for idx, s in enumerate(elite[:2], start=1):
-            if not s["pluses"].startswith("\U0001f3c6 ["):
+            if not s["pluses"].startswith("\U0001f3c6 [ЛИДЕР-"):
+                s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
+    for k_tf in ("TL", "TS", "SL", "SS"):
+        top_tf = sorted(live[k_tf], key=lambda s: float(s.get("vol1h") or 0), reverse=True)
+        for idx, s in enumerate(top_tf[:2], start=1):
+            if not s["pluses"].startswith("\U0001f3c6 [ЛИДЕР-"):
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
@@ -1720,7 +1712,7 @@ def main():
     us_cash_lbl = "16–23 МСК" if is_us_dst else "17–00 МСК"
     tf_disp = f"{checked_t}/{len(tradfis)}" if (is_asia_tf or is_ny_eve_tf) else f"пауза (03–10/{ny_eve_lbl})"
     st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else f"пауза (03–11/{us_cash_lbl})"
-    diag_s = f"v21.6 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v21.7 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

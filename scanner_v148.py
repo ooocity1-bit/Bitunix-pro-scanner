@@ -11,6 +11,7 @@ import time
 import random
 import threading
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from requests.adapters import HTTPAdapter
@@ -19,11 +20,19 @@ BASE = "https://fapi.bitunix.com"
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "bitunix_v148").strip()
 
-SESSION = requests.Session()
-_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
-SESSION.mount("https://", _adapter)
-SESSION.mount("http://", _adapter)
-SESSION.headers.update({"User-Agent": "BitunixPRO-v20.6-Scanner/1.0"})
+_TLS = threading.local()
+
+
+def get_session() -> requests.Session:
+    s = getattr(_TLS, "session", None)
+    if s is None:
+        s = requests.Session()
+        ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
+        s.mount("https://", ad)
+        s.mount("http://", ad)
+        s.headers.update({"User-Agent": "BitunixPRO-v21.1-Scanner/1.0"})
+        _TLS.session = s
+    return s
 
 _STAT_LOCK = threading.Lock()
 NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1h": 0}
@@ -31,7 +40,7 @@ NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1
 
 class BitunixRateLimiter:
     """Адаптивный потокобезопасный AIMD-ограничитель для Bitunix (сам подстраивается под лимит биржи)."""
-    def __init__(self, init_gap: float = 0.068, min_gap: float = 0.062, max_gap: float = 0.115):
+    def __init__(self, init_gap: float = 0.095, min_gap: float = 0.088, max_gap: float = 0.145):
         self._lock = threading.Lock()
         self._gap = init_gap
         self._min_gap = min_gap
@@ -237,7 +246,7 @@ def get_json(url: str, timeout: int = 10, retries: int = 4):
             BITUNIX_LIMITER.acquire()
         _bump_stat("req")
         try:
-            r = SESSION.get(url, timeout=timeout)
+            r = get_session().get(url, timeout=timeout)
             if r.status_code == 200:
                 j = r.json()
                 if is_bitunix and isinstance(j, dict) and j.get("code") not in (None, 0, "0"):
@@ -284,7 +293,7 @@ def load_sheet_config():
         return cfg
     for attempt in range(3):
         try:
-            r = SESSION.get(WEBHOOK_URL, params={"action": "config", "secret": WEBHOOK_SECRET}, timeout=18)
+            r = get_session().get(WEBHOOK_URL, params={"action": "config", "secret": WEBHOOK_SECRET}, timeout=18)
             if r.status_code == 200:
                 j = r.json()
                 if isinstance(j, dict) and j.get("ok") and isinstance(j.get("config"), dict):
@@ -304,7 +313,7 @@ def post_webhook_with_retry(payload):
         return
     for attempt in range(4):
         try:
-            r = SESSION.post(WEBHOOK_URL, json=payload, timeout=35)
+            r = get_session().post(WEBHOOK_URL, json=payload, timeout=35)
             txt = (r.text or "")[:200]
             if r.status_code == 200 and '"ok":true' in txt.replace(" ", "").lower():
                 print("Webhook OK:", r.status_code, txt)
@@ -396,11 +405,6 @@ def calc_vol_1h_val(c15, c1h) -> float:
     if c1h and len(c1h) >= 1:
         return round(float(c1h[-1].get("v") or 0.0))
     return 0.0
-
-
-def calc_vol_1h_tag(c15, c1h) -> str:
-    v1h = calc_vol_1h_val(c15, c1h)
-    return f"Объём 1ч:{fmt_vol_usd(v1h)}" if v1h > 0 else ""
 
 
 def calc_clean_daily_atr5(c1d, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False) -> float:
@@ -777,23 +781,24 @@ def analyze_luxalgo_smc_4h(candles, swing_len: int = 35, int_len: int = 5):
 
 
 def fetch_ext_24h_volumes():
-    """Параллельный 24ч объём в USD по всем фьючерсам OKX и Gate.io (всего 2 быстрых запроса)."""
+    """Параллельный 24ч объём в USD по всем фьючерсам OKX и Gate.io (возвращает (dict, both_ok))."""
     ext = {}
     j_okx = get_json("https://www.okx.com/api/v5/market/tickers?instType=SWAP", 10)
-    if j_okx and isinstance(j_okx.get("data"), list):
+    okx_ok = bool(j_okx and isinstance(j_okx.get("data"), list) and len(j_okx["data"]) > 50)
+    if okx_ok:
         for x in j_okx["data"]:
             inst = str(x.get("instId") or "")
             if inst.endswith("-USDT-SWAP"):
                 sym = inst.replace("-USDT-SWAP", "USDT")
                 try:
-                    # volCcy24h * last = USD 24h volume
                     v_usd = float(x.get("volCcy24h") or 0) * float(x.get("last") or 0)
                     if v_usd > 0:
                         ext[sym] = ext.get(sym, 0.0) + v_usd
                 except Exception:
                     pass
     j_gate = get_json("https://api.gateio.ws/api/v4/futures/usdt/tickers", 10)
-    if isinstance(j_gate, list):
+    gate_ok = bool(isinstance(j_gate, list) and len(j_gate) > 50)
+    if gate_ok:
         for x in j_gate:
             con = str(x.get("contract") or "")
             if con.endswith("_USDT"):
@@ -804,7 +809,7 @@ def fetch_ext_24h_volumes():
                         ext[sym] = ext.get(sym, 0.0) + v_usd
                 except Exception:
                     pass
-    return ext
+    return ext, (okx_ok and gate_ok)
 
 
 def _parse_okx_candles(j):
@@ -971,7 +976,6 @@ def main():
     atr_hi = float(cfg.get("atrHighMult", 2.0))
     min_oi_chg = float(cfg.get("minOiChgPct", 0.25))
     req_cvd_slp = bool(cfg.get("requireCvdShortLp", True))
-    en_s1h_brk = bool(cfg.get("enableShort1hBrk", False))
     show_b = bool(cfg.get("showGradeB", False))
     req_nobase_slp = bool(cfg.get("requireNoBaseShortLp", True))
 
@@ -1014,9 +1018,10 @@ def main():
         else:
             cryptos_all.append({"sym": s, "qv": qv})
 
-    ext_vol24 = fetch_ext_24h_volumes()
+    ext_vol24, ext_both_ok = fetch_ext_24h_volumes()
     _EXT_VOL_KNOWN.clear()
-    _EXT_VOL_KNOWN.update(ext_vol24.keys())
+    if ext_both_ok:
+        _EXT_VOL_KNOWN.update(ext_vol24.keys())
     _OI_CACHE.clear()
     for p in cryptos_all:
         p["extQv"] = ext_vol24.get(p["sym"], 0.0)
@@ -1424,10 +1429,12 @@ def main():
         print("CRYPTO WORKER ERRORS (sample):", c_errs)
 
     checked_t, checked_s = 0, 0
-    is_us_cash_now = (14 <= h_utc < 21)
-    is_asia_cash_now = (0 <= h_utc < 8)
-    is_asia_tf = (0 <= h_utc < 7)
-    is_ny_eve_tf = (17 <= h_utc < 21)
+    now_ny = now_utc.astimezone(ZoneInfo("America/New_York"))
+    h_ny = now_ny.hour
+    is_us_cash_now = (9 <= h_ny < 16)       # NYSE/NASDAQ 09:00-16:00 NY (авто-DST: 17-00 МСК зима / 16-23 МСК лето)
+    is_asia_cash_now = (0 <= h_utc < 8)     # KRX/HKEX/TSE 03:00-11:00 МСК
+    is_asia_tf = (0 <= h_utc < 7)           # Азия ETF 03:00-10:00 МСК
+    is_ny_eve_tf = (12 <= h_ny < 16)        # NY Вечер 12:00-16:00 NY (авто-DST: 20-00 МСК зима / 19-23 МСК лето)
 
     if not (veto_tf_wknd and is_weekend):
         # === ВОРОНКИ №3 и №4: TRADFI ETF / СЫРЬЁ / МЕТАЛЛЫ (44 инструмента) ===
@@ -1503,8 +1510,7 @@ def main():
             return "ok", tl_s, ts_s
 
         # === ВОРОНКИ №5 и №6: АКЦИИ (ЖЁСТКИЕ БИРЖЕВЫЕ СЕССИИ: США 14–21 UTC / АЗИЯ 00–08 UTC) ===
-        is_us_cash_now = (14 <= h_utc < 21)     # NYSE / NASDAQ регулярная сессия (09:00–16:00 EST)
-        is_asia_cash_now = (0 <= h_utc < 8)     # KRX / HKEX / TSE регулярная сессия
+        # Сессии is_us_cash_now (авто-DST NY) и is_asia_cash_now вычислены выше
 
         def scan_stock_one(p):
             if (time.time() - t0) >= MAX_SCAN_SEC:
@@ -1696,7 +1702,7 @@ def main():
     checked_c_real = c_stat["ok"]
     tf_disp = f"{checked_t}/{len(tradfis)}" if (is_asia_tf or is_ny_eve_tf) else "пауза (03–10/20–00 МСК)"
     st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else "пауза (03–11/17–00 МСК)"
-    diag_s = f"v21.0 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v21.1 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

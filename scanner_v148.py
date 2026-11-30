@@ -23,7 +23,7 @@ SESSION = requests.Session()
 _adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
 SESSION.mount("https://", _adapter)
 SESSION.mount("http://", _adapter)
-SESSION.headers.update({"User-Agent": "BitunixPRO-v20.3-Scanner/1.0"})
+SESSION.headers.update({"User-Agent": "BitunixPRO-v20.4-Scanner/1.0"})
 
 _STAT_LOCK = threading.Lock()
 NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1h": 0}
@@ -1404,8 +1404,8 @@ def main():
                 return "no_ctx", None, None
 
             tl_s, ts_s = None, None
-            # 3. TRADFI ETF LONG: 4H ЛП в NY Вечер (17-21 UTC) + БУ +1.2R (IS 1.23 | OOS 1.37)
-            if is_ny_eve_tf and len(c4h) >= 40 and ctx["atrPct"] <= max_atr:
+            # 3. TRADFI ETF LONG (v20.4): 4H ЛП перепролива (ATR > 100%) в NY Вечер (17-21 UTC) -> WR 58.3%, PF 2.49, OOS 1.94!
+            if is_ny_eve_tf and len(c4h) >= 40 and ctx["atrPct"] > 100.0:
                 lp4 = analyze_lp("LONG", c4h, rr_mult)
                 if lp4 and not lp4["mChop"] and min_stop <= lp4["stopPct"] <= max_stop:
                     be_p = round_price(lp4["price"] + 1.2 * (lp4["price"] - lp4["stopP"]))
@@ -1481,7 +1481,8 @@ def main():
             lb12 = c1h[-12:]
             h12, l12 = max(x["h"] for x in lb12), min(x["l"] for x in lb12)
             pos12 = (c1h[-1]["c"] - l12) / (h12 - l12) if h12 > l12 else 0.5
-            if ctx["atrPct"] <= max_atr and pos12 >= 0.45:
+            is_ny_veto_sl = (13 <= h_utc < 21)  # v20.4: ВЕТО на NY (13-21 UTC: PF 0.60, SL 62.5%); торгуем Азия/Лондон/Ночь!
+            if (not is_ny_veto_sl) and ctx["atrPct"] <= max_atr and pos12 >= 0.45:
                 c15 = fetch_klines(sym, "15m", 55)
                 if c15 and len(c15) >= 45:
                     pa15 = analyze_swing_break_4h("LONG", c15, max_dist, rr_mult)
@@ -1527,8 +1528,9 @@ def main():
                             "minuses": "Чисто"
                         }
 
-            # 6B. АКЦИИ SHORT (ТОП-2 × S&P 500 Relative Weakness): 4H Пробой слабой акции при SPY 4H = UP -> PF 1.50, +57.2R, OOS PF 2.15!
-            if ss_s is None and spy4h == "UP" and len(c4h) >= 30 and ctx["atrPct"] <= max_atr:
+            # 6B. АКЦИИ SHORT (ТОП-2 × S&P 500 Relative Weakness): 4H Пробой при SPY 4H = UP (ВЕТО NY Open 13-17 UTC!)
+            is_ny_open_veto = (13 <= h_utc < 17)
+            if ss_s is None and (not is_ny_open_veto) and spy4h == "UP" and len(c4h) >= 30 and ctx["atrPct"] <= max_atr:
                 pa4s = analyze_swing_break_4h("SHORT", c4h, max_dist, rr_mult)
                 if pa4s and not pa4s["mChop"] and min_stop <= pa4s["stopPct"] <= max_stop:
                     be_p = round_price(pa4s["price"] - 1.2 * (pa4s["stopP"] - pa4s["price"]))
@@ -1608,7 +1610,7 @@ def main():
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
-    diag_s = f"v20.3 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v20.4 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

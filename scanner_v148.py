@@ -102,6 +102,7 @@ def round_price(p: float) -> float:
 DEFAULT_CFG = {
     "minVolCrypto": 0.0,
     "minVolTradfi": 0.0,
+    "minVol1h": 10000.0,
     "minStopPct": 1.2,
     "maxStopPct": 3.5,
     "minAtrPct": 50.0,
@@ -968,6 +969,7 @@ def main():
     cfg = load_sheet_config()
     min_vol_c = float(cfg.get("minVolCrypto", 0))
     min_vol_t = float(cfg.get("minVolTradfi", 0))
+    min_vol_1h = max(0.0, float(cfg.get("minVol1h", 10000)))
     min_stop = float(cfg.get("minStopPct", 0.8))
     max_stop = float(cfg.get("maxStopPct", 4.5))
     min_atr = float(cfg.get("minAtrPct", 40.0))
@@ -1699,6 +1701,11 @@ def main():
         if t_errs: print("TRADFI WORKER ERRORS:", t_errs)
         if s_errs: print("STOCKS WORKER ERRORS:", s_errs)
 
+    # Фильтр по минимальному проторгованному объёму за 1 час (из ⚙️ НАСТРОЙКИ → B29)
+    if min_vol_1h > 0:
+        for k_f in ("CL", "CS", "TL", "TS", "SL", "SS"):
+            live[k_f] = [s for s in live[k_f] if float(s.get("vol1h") or 0) >= min_vol_1h]
+
     # Маркируем [ЛИДЕР-1] / [ЛИДЕР-2] по суммарной ликвидности 3 бирж (защита cap=1..2 от кластерного риска)
     for k_side in ("CL", "CS"):
         elite = [s for s in live[k_side] if s.get("oiBoost")]
@@ -1713,7 +1720,7 @@ def main():
     us_cash_lbl = "16–23 МСК" if is_us_dst else "17–00 МСК"
     tf_disp = f"{checked_t}/{len(tradfis)}" if (is_asia_tf or is_ny_eve_tf) else f"пауза (03–10/{ny_eve_lbl})"
     st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else f"пауза (03–11/{us_cash_lbl})"
-    diag_s = f"v21.4 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v21.5 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

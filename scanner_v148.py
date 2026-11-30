@@ -208,12 +208,13 @@ def resample_4h_from_1h(c1h):
     return out
 
 
-def resample_1d_from_4h(c4h):
-    """Точная сборка 1D-свечей из 200 свечей 4H (~33 дня) — экономит ~570 HTTP-запросов Bitunix без потерь!"""
+def resample_1d_from_4h(c4h, forming_bar=None):
+    """Точная сборка 1D-свечей из 200 свечей 4H (~33 дня); forming_bar обновляет только текущий день today_tr (фикс 03–07 МСК)."""
     if not c4h:
         return []
     buckets = {}
-    for x in c4h:
+    src = list(c4h) + ([forming_bar] if forming_bar else [])
+    for x in src:
         b = (x["t"] // 86400000) * 86400000
         if b not in buckets:
             buckets[b] = {"t": b, "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"], "v": x["v"], "cnt": 1}
@@ -315,10 +316,10 @@ def post_webhook_with_retry(payload):
             time.sleep(2.5 * (attempt + 1))
 
 
-def fetch_klines(sym: str, interval: str, limit: int):
+def fetch_klines(sym: str, interval: str, limit: int, return_forming: bool = False):
     j = get_json(f"{BASE}/api/v1/futures/market/kline?symbol={sym}&interval={interval}&limit={limit}")
     if not j or not isinstance(j.get("data"), list):
-        return []
+        return ([], None) if return_forming else []
     iv_ms = {"15m": 900000, "1h": 3600000, "4h": 14400000, "1d": 86400000}.get(interval, 3600000)
     now_ms = int(time.time() * 1000)
     out = []
@@ -333,9 +334,10 @@ def fetch_klines(sym: str, interval: str, limit: int):
         except Exception:
             continue
     out.sort(key=lambda x: x["t"])
+    forming = None
     if out and (now_ms - out[-1]["t"]) < iv_ms * 0.98 and interval != "1d":
-        out.pop()
-    return out
+        forming = out.pop()
+    return (out, forming) if return_forming else out
 
 
 def calc_ema(vals, period: int):
@@ -1019,6 +1021,7 @@ def main():
     qqq1h, qqq4h = trend_from_klines(qqq_1h, 9, 21), trend_from_klines(qqq_4h, 20, 50)
     spy_ctx = (get_context(spy_1h[-1]["c"], spy_1d, spy_4h, spy_1h, atr_lo, atr_hi, is_tradfi=True) if (spy_1d and spy_4h and spy_1h) else None) or {"atrTxt": "Н/Д"}
     btc_agg = fetch_agg_oi_cvd("BTCUSDT", "1H", min_oi_chg, fallback_p_up=(btc_1h[-1]["c"] >= btc_1h[-4]["c"]) if len(btc_1h) >= 4 else None, bitunix_cvd=analyze_cvd(btc_1h)["dir"] if len(btc_1h) >= 15 else "FLAT")
+    btc_agg_4h = fetch_agg_oi_cvd("BTCUSDT", "4H", min_oi_chg, fallback_p_up=(btc_4h[-1]["c"] >= btc_4h[-4]["c"]) if len(btc_4h) >= 4 else None, bitunix_cvd=analyze_cvd(btc_4h)["dir"] if len(btc_4h) >= 15 else "FLAT")
     btc_ctx = (get_context(btc_1h[-1]["c"], btc_1d, btc_4h, btc_1h, atr_lo, atr_hi) if (btc_1d and btc_4h and btc_1h) else None) or {"atrPct": -1, "atrTxt": "Н/Д"}
     btc_qv = next((x["qv"] for x in cryptos_all if x["sym"] == "BTCUSDT"), 0.0)
 
@@ -1026,10 +1029,11 @@ def main():
     btc_v1h_val = calc_vol_1h_val(btc_15, btc_1h)
     btc_v1h_tag = f"Объём 1ч:{fmt_vol_usd(btc_v1h_val)}" if btc_v1h_val > 0 else ""
 
-    btc_min_stop = min(min_stop, 0.8)
+    btc_min_stop = min_stop
     if (not is_toxic) and btc_1d and btc_4h and btc_1h and 0 <= btc_ctx["atrPct"] <= max_atr:
-        oi_reg = btc_agg["regime"] if btc_agg else "NONE"
-        oi_tag = f"({btc_agg['src']} {btc_agg['oiChg']:+.2f}%)" if btc_agg else ""
+        btc_oi_use = btc_agg_4h or btc_agg
+        oi_reg = btc_oi_use["regime"] if btc_oi_use else "NONE"
+        oi_tag = f"({btc_oi_use['src']} {btc_oi_use['oiChg']:+.2f}%)" if btc_oi_use else ""
         # v20.2 аудит: 1H BTC PRO отключён (WR 16.7%, SL 66.7%, PF 0.39); оставлено чистое 4H-ядро (6W/0L, +11.4R!)
         tfs_btc = [("4H", btc_4h)] + ([("15M", btc_15)] if btc_15m else [])
         for tf_name, c_e in tfs_btc:
@@ -1070,7 +1074,7 @@ def main():
                     "price": round_price(lp["price"]), "lvl": round_price(lp["lvl"]), "stopP": round_price(lp["stopP"]), "tpP": round_price(lp["tpP"]), "stopPct": round(lp["stopPct"], 2),
                     "distPct": lp["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                 })
-            if not (17 <= h_utc <= 21):
+            if not (17 <= h_utc < 21):
                 lp_l = analyze_lp("LONG", c_e, rr_mult)
                 if lp_l and not lp_l["mChop"] and cvd["haDir"] == "UP" and oi_reg not in ("NEW_SHORTS", "LONG_LIQ") and btc_min_stop <= lp_l["stopPct"] <= 2.5:
                     be_lpl = round_price(lp_l["price"] + 1.2 * (lp_l["price"] - lp_l["stopP"]))
@@ -1090,12 +1094,12 @@ def main():
         if (time.time() - t0) >= MAX_SCAN_SEC:
             return "budget", None, None
         sym, qv = p["sym"], p["qv"]
-        c4h_full = fetch_klines(sym, "4h", 200)
+        c4h_full, c4h_forming = fetch_klines(sym, "4h", 200, return_forming=True)
         if not c4h_full:
             return "api_drop", None, None
         if len(c4h_full) < 40:
             return "short_hist", None, None
-        c1d = resample_1d_from_4h(c4h_full)
+        c1d = resample_1d_from_4h(c4h_full, forming_bar=c4h_forming)
         c4h = c4h_full[-120:]
         if len(c1d) < 25:
             return "short_hist", None, None
@@ -1115,7 +1119,7 @@ def main():
 
         # Сначала проверяем все 1H/15M триггеры, только если предварительные 1D+4H условия допускают вход (экономия ~400 запросов Bitunix!)
         need_1h_l_brk = atr_in_range and btc_ok_l and (0.34 <= ctx4["pos4"] <= 0.66)
-        need_1h_l_lp = ctx4["d1Up"]
+        need_1h_l_lp = ctx4["d1Up"] and (ctx4["atrPct"] <= max_atr)
         need_15m_s_brk = atr_in_range and btc_ok_s and ctx4["d1Dn"] and (ctx4["pos4"] >= 0.45)
         need_1h_s_lp = ctx4["d1Dn"] and (ctx4["pos4"] >= 0.70) and (48.0 <= ctx4["atrPct"] <= 72.0)
 
@@ -1178,7 +1182,7 @@ def main():
 
         # 1C-SMC (v19.5 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 2.84, DD 3.1R!)
         smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=35, int_len=5) if len(c4h) >= 50 else None
-        if cl_sig is None and (btc4h != "DOWN" or (not strict_btc)) and smc4 and smc4["longIntBos"] and min_stop <= smc4["longIntBos"]["stopPct"] <= max_stop:
+        if cl_sig is None and ctx["atrPct"] <= max_atr and (btc4h != "DOWN" or (not strict_btc)) and smc4 and smc4["longIntBos"] and min_stop <= smc4["longIntBos"]["stopPct"] <= max_stop:
             lb = smc4["longIntBos"]
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
             has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and agg.get("oi1Chg", 0.0) > 0)
@@ -1199,7 +1203,7 @@ def main():
 
         # 2.0-NEW (v19.5, 9/10 ГЛАВНЫЙ ЛОКОМОТИВ): КРИПТО SHORT 4H ПРОБОЙ (BTC4H↓ + 1D↓ + OI:NEW_SHORTS >=+1.5% или Ловушка >=+1.0%+CVD↑ + Рынок + БУ +1.2R -> SL 28.7%, PF 3.28!)
         btc4_ok_s = (btc4h == "DOWN") or (not strict_btc)
-        if cs_sig is None and btc4_ok_s and ctx["d1Dn"] and ctx["atrPct"] <= 100.0 and len(c4h) >= 40:
+        if cs_sig is None and btc4_ok_s and ctx["d1Dn"] and ctx["atrPct"] <= max_atr and len(c4h) >= 40:
             pa4s = analyze_swing_break_4h("SHORT", c4h, max_dist, rr_mult)
             if pa4s and (not pa4s["mChop"]) and max(min_stop, 1.5) <= pa4s["stopPct"] <= max_stop:
                 p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
@@ -1231,12 +1235,12 @@ def main():
                     }
 
         # 2.1-SMC (v19.5 TOP-6, 9/10): LuxAlgo 4H SHORT OB Retest (Swing↓ + OI:NEW_SHORTS + HA CDV↓ + БУ +1.2R -> PF 3.40, OOS SL 8.3%!)
-        if cs_sig is None and smc4 and smc4["shortObRetest"] and min_stop <= smc4["shortObRetest"]["stopPct"] <= max_stop:
+        if (cs_sig is None or not cs_sig.get("oiBoost")) and ctx["atrPct"] <= max_atr and smc4 and smc4["shortObRetest"] and min_stop <= smc4["shortObRetest"]["stopPct"] <= max_stop:
             ob = smc4["shortObRetest"]
             cvd_ob = analyze_cvd(c4h)
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=cvd_ob["dir"])
             has_oi = bool(agg and agg["regime"] == "NEW_SHORTS" and cvd_ob["haDir"] == "DOWN")
-            if has_oi or (not strict_oi_s) or show_b:
+            if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
                 tp_ob = ob["price"] - rr_mult * (ob["stopP"] - ob["price"])
                 be_ob = round_price(ob["price"] - 1.2 * (ob["stopP"] - ob["price"]))
                 oi_lbl = f"\U0001f3c6 [SMC 4H OB RETEST] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "SMC 4H OB Retest (без OI, ранг B), "
@@ -1252,11 +1256,11 @@ def main():
                 }
 
         # 2.2-SMC (v19.5 TOP-6, 8.5/10): LuxAlgo 4H SHORT Internal CHoCH (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.11, OOS SL 30.3%!)
-        if cs_sig is None and smc4 and smc4["shortIntChoch"] and min_stop <= smc4["shortIntChoch"]["stopPct"] <= max_stop:
+        if (cs_sig is None or not cs_sig.get("oiBoost")) and ctx["atrPct"] <= max_atr and smc4 and smc4["shortIntChoch"] and min_stop <= smc4["shortIntChoch"]["stopPct"] <= max_stop:
             ch = smc4["shortIntChoch"]
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
             has_oi = bool(agg and agg["regime"] == "NEW_SHORTS")
-            if has_oi or (not strict_oi_s) or show_b:
+            if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
                 tp_ch = ch["price"] - rr_mult * (ch["stopP"] - ch["price"])
                 be_ch = round_price(ch["price"] - 1.2 * (ch["stopP"] - ch["price"]))
                 oi_lbl = f"\U0001f3c6 [SMC 4H CHoCH] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "SMC 4H CHoCH (без OI, ранг B), "
@@ -1272,9 +1276,9 @@ def main():
                 }
 
         # 2C-NEW (v19.5, 8/10): КРИПТО SHORT 4H ЛП NY (Fib4H>=60% + ВЕТО Лондон 08-15 UTC + Об 0.8-1.8x + HA CDV↑ + БУ +1.2R)
-        is_london_veto = (8 <= utc_hr <= 15)
+        is_london_veto = (7 <= utc_hr <= 15)
         is_ny_prime = (16 <= utc_hr <= 23)
-        if cs_sig is None and (not is_london_veto) and ctx["pos4"] >= 0.60 and ctx["atrPct"] <= 120.0 and len(c4h) >= 40:
+        if (cs_sig is None or (is_ny_prime and not cs_sig.get("oiBoost"))) and (not is_london_veto) and ctx["pos4"] >= 0.60 and ctx["atrPct"] <= 120.0 and len(c4h) >= 40:
             lp4 = analyze_lp("SHORT", c4h, rr_mult)
             cvd4_obj = analyze_cvd(c4h) if lp4 else None
             if lp4 and (not lp4["mChop"]) and max(min_stop, 1.5) <= lp4["stopPct"] <= max_stop and 0.8 <= lp4["volRatio"] <= 1.8 and cvd4_obj["haDir"] == "UP":
@@ -1297,14 +1301,14 @@ def main():
                 }
 
         # Бонусные редкие элитные снайперы v18.2 (2A: 15M ПРОБОЙ, 2B: 1H ЛП)
-        if c1h is not None and atr_in_range and cs_sig is None and btc_ok_s and ctx["d1Dn"] and ctx["h1Dn"] and ctx["pos4"] >= 0.50 and ctx["base1h"]:
+        if c1h is not None and atr_in_range and (cs_sig is None or not cs_sig.get("oiBoost")) and btc_ok_s and ctx["d1Dn"] and ctx["h1Dn"] and ctx["pos4"] >= 0.50 and ctx["base1h"]:
             if c15 is None:
                 c15 = fetch_klines(sym, "15m", 55)
             pa15 = analyze_break("SHORT", c15, max_dist, rr_mult) if len(c15) >= 45 else None
             if pa15 and not pa15["mChop"] and min_stop <= pa15["stopPct"] <= max_stop:
                 agg = fetch_agg_oi_cvd(sym, "15M", min_oi_chg, fallback_p_up=(c15[-1]["c"] >= c15[-4]["c"]), bitunix_cvd=analyze_cvd(c15)["dir"])
                 has_oi = bool(agg and agg["regime"] == "LONG_LIQ")
-                if has_oi or (not strict_oi_s) or show_b:
+                if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
                     tag = f"\U0001f525 AGG OI: LONG_LIQ ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
                     tp_15s = pa15["price"] - rr_mult * (pa15["stopP"] - pa15["price"])
                     be_15s = round_price(pa15["price"] - 1.2 * (pa15["stopP"] - pa15["price"]))
@@ -1318,14 +1322,14 @@ def main():
                         "pluses": f"{tag}Вход: Рынок | БУ +1.2R: {be_15s} | 1D↓, 1H база, ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_oi else "Нет AGG OI LONG_LIQ"
                     }
-        if c1h is not None and cs_sig is None and ctx["d1Dn"] and ctx["pos4"] >= 0.75 and 50.0 <= ctx["atrPct"] <= 70.0 and ((not req_nobase_slp) or (not ctx["base1h"])):
+        if c1h is not None and (cs_sig is None or not cs_sig.get("oiBoost")) and ctx["d1Dn"] and ctx["pos4"] >= 0.75 and 50.0 <= ctx["atrPct"] <= 70.0 and ((not req_nobase_slp) or (not ctx["base1h"])):
             lp1 = analyze_lp("SHORT", c1h, rr_mult)
             cvd1 = analyze_cvd(c1h)
             if lp1 and not lp1["mChop"] and lp1["volRatio"] >= 1.2 and (cvd1["dir"] == "UP" or (not req_cvd_slp)) and min_stop <= lp1["stopPct"] <= max_stop:
                 agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=(c1h[-1]["c"] >= c1h[-4]["c"]), bitunix_cvd=cvd1["dir"])
                 ext_vr_ok = (agg is None) or (agg.get("extVolR") is None) or (agg["extVolR"] >= 0.85)
                 has_oi = bool(agg and agg["regime"] == "SHORT_SQUEEZE" and ext_vr_ok)
-                if has_oi or (not strict_oi_s) or show_b:
+                if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
                     tag = f"\U0001f525 AGG OI: SHORT_SQUEEZE ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "Без OI (на заметку), "
                     tp_1lp = lp1["price"] - rr_mult * (lp1["stopP"] - lp1["price"])
                     be_1lp = round_price(lp1["price"] - 1.2 * (lp1["stopP"] - lp1["price"]))
@@ -1399,7 +1403,7 @@ def main():
         print("CRYPTO WORKER ERRORS (sample):", c_errs)
 
     checked_t, checked_s = 0, 0
-    is_us_cash_now = (14 <= h_utc < 21)
+    is_us_cash_now = (15 <= h_utc < 21)
     is_asia_cash_now = (0 <= h_utc < 8)
     is_asia_tf = (0 <= h_utc < 7)
     is_ny_eve_tf = (17 <= h_utc < 21)
@@ -1411,7 +1415,7 @@ def main():
                 return "budget", None, None
             sym, qv = p["sym"], p["qv"]
             c1d = fetch_klines(sym, "1d", 35)
-            c1h_full = fetch_klines(sym, "1h", 160)
+            c1h_full = fetch_klines(sym, "1h", 180)
             if (not c1d) or (not c1h_full):
                 return "api_drop", None, None
             c4h = resample_4h_from_1h(c1h_full)
@@ -1476,7 +1480,7 @@ def main():
             return "ok", tl_s, ts_s
 
         # === ВОРОНКИ №5 и №6: АКЦИИ (ЖЁСТКИЕ БИРЖЕВЫЕ СЕССИИ: США 14–21 UTC / АЗИЯ 00–08 UTC) ===
-        is_us_cash_now = (14 <= h_utc < 21)     # NYSE / NASDAQ регулярная сессия (09:00–16:00 EST)
+        is_us_cash_now = (15 <= h_utc < 21)     # NYSE / NASDAQ регулярная сессия (09:00–16:00 EST)
         is_asia_cash_now = (0 <= h_utc < 8)     # KRX / HKEX / TSE регулярная сессия
 
         def scan_stock_one(p):
@@ -1491,7 +1495,7 @@ def main():
                 return "off_session", None, None
 
             c1d = fetch_klines(sym, "1d", 35)
-            c1h_full = fetch_klines(sym, "1h", 160)
+            c1h_full = fetch_klines(sym, "1h", 180)
             if (not c1d) or (not c1h_full):
                 return "api_drop", None, None
             c4h = resample_4h_from_1h(c1h_full)
@@ -1568,7 +1572,7 @@ def main():
                             "price": round_price(lp1l["price"]), "lvl": round_price(lp1l["lvl"]),
                             "stopP": round_price(lp1l["stopP"]), "tpP": round_price(lp1l["tpP"]),
                             "stopPct": round(lp1l["stopPct"], 2), "distPct": lp1l["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США LONG × SPY↑] Сессия NYSE 17:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1l['stopPct']:.1f}%",
+                            "pluses": f"\U0001f3c6 [АКЦИИ США LONG × SPY↑] Сессия NYSE 18:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1l['stopPct']:.1f}%",
                             "minuses": "Чисто"
                         }
 
@@ -1583,7 +1587,7 @@ def main():
                             "price": round_price(lp1s["price"]), "lvl": round_price(lp1s["lvl"]),
                             "stopP": round_price(lp1s["stopP"]), "tpP": round_price(lp1s["tpP"]),
                             "stopPct": round(lp1s["stopPct"], 2), "distPct": lp1s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США SHORT ЛП] Сессия NYSE 17:00–00:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
+                            "pluses": f"\U0001f3c6 [АКЦИИ США SHORT ЛП] Сессия NYSE 18:00–00:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
                             "minuses": "Чисто"
                         }
 
@@ -1668,7 +1672,7 @@ def main():
 
     checked_c_real = c_stat["ok"]
     st_sess_note = " (пауза сессии)" if (not is_us_cash_now and not is_asia_cash_now) else (" (Азия)" if is_asia_cash_now else " (США)")
-    diag_s = f"v20.8 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)}{st_sess_note} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v20.9 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)}{st_sess_note} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

@@ -23,7 +23,7 @@ SESSION = requests.Session()
 _adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
 SESSION.mount("https://", _adapter)
 SESSION.mount("http://", _adapter)
-SESSION.headers.update({"User-Agent": "BitunixPRO-v20.2-Scanner/1.0"})
+SESSION.headers.update({"User-Agent": "BitunixPRO-v20.3-Scanner/1.0"})
 
 _STAT_LOCK = threading.Lock()
 NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1h": 0}
@@ -193,6 +193,26 @@ def resample_4h_from_1h(c1h):
             cur["cnt"] += 1
     out = [buckets[k] for k in sorted(buckets.keys()) if buckets[k]["cnt"] == 4]
     return out
+
+
+def resample_1d_from_4h(c4h):
+    """Точная сборка 1D-свечей из 200 свечей 4H (~33 дня) — экономит ~570 HTTP-запросов Bitunix без потерь!"""
+    if not c4h:
+        return []
+    buckets = {}
+    for x in c4h:
+        b = (x["t"] // 86400000) * 86400000
+        if b not in buckets:
+            buckets[b] = {"t": b, "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"], "v": x["v"], "cnt": 1}
+        else:
+            cur = buckets[b]
+            if x["h"] > cur["h"]: cur["h"] = x["h"]
+            if x["l"] < cur["l"]: cur["l"] = x["l"]
+            cur["c"] = x["c"]
+            cur["v"] += x["v"]
+            cur["cnt"] += 1
+    ks = sorted(buckets.keys())
+    return [buckets[k] for i, k in enumerate(ks) if buckets[k]["cnt"] == 6 or i == len(ks) - 1]
 
 
 def get_json(url: str, timeout: int = 10, retries: int = 4):
@@ -1044,7 +1064,7 @@ def main():
                         "distPct": lp_l["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                     })
 
-    MAX_SCAN_SEC = 230.0
+    MAX_SCAN_SEC = 250.0
 
     def scan_crypto_one(p):
         if is_toxic:
@@ -1052,14 +1072,13 @@ def main():
         if (time.time() - t0) >= MAX_SCAN_SEC:
             return "budget", None, None
         sym, qv = p["sym"], p["qv"]
-        c4h = fetch_klines(sym, "4h", 120)
-        if not c4h:
+        c4h_full = fetch_klines(sym, "4h", 200)
+        if not c4h_full:
             return "api_drop", None, None
-        if len(c4h) < 40:
+        if len(c4h_full) < 40:
             return "short_hist", None, None
-        c1d = fetch_klines(sym, "1d", 35)
-        if not c1d:
-            return "api_drop", None, None
+        c1d = resample_1d_from_4h(c4h_full)
+        c4h = c4h_full[-120:]
         if len(c1d) < 25:
             return "short_hist", None, None
         ctx4 = get_context_4h1d(c1d, c4h, atr_lo, atr_hi)
@@ -1589,7 +1608,7 @@ def main():
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
-    diag_s = f"v20.2 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v20.3 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

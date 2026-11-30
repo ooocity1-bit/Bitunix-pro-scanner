@@ -103,9 +103,9 @@ DEFAULT_CFG = {
     "minVolCrypto": 0.0,
     "minVolTradfi": 0.0,
     "minVol1h": 10000.0,
-    "minStopPct": 1.2,
-    "maxStopPct": 3.5,
-    "minAtrPct": 50.0,
+    "minStopPct": 0.8,
+    "maxStopPct": 4.5,
+    "minAtrPct": 40.0,
     "maxAtrPct": 100.0,
     "rrMult": 2.0,
     "strictOiLong": True,
@@ -122,6 +122,8 @@ DEFAULT_CFG = {
     "enableShort1hBrk": False,
     "showGradeB": False,
     "requireNoBaseShortLp": True,
+    "enableTradfiLong": False,
+    "enableStocksLong": False,
 }
 
 TRADFI_SET = {
@@ -1078,7 +1080,7 @@ def main():
             if len(c_e) < 40:
                 continue
             cvd = analyze_cvd(c_e)
-            # 0A (v22.0 PRO): 4H Свинг-пробой SHORT без лишнего фильтра base1h/stop>1.5% (6W/0L, +11.3R, DD 0.0R, PF40 ∞!)
+            # 0A (v22.1 PRO): 4H Свинг-пробой SHORT без лишнего фильтра base1h/stop>1.5% (6W/0L, +11.3R, DD 0.0R, PF40 ∞!)
             brk = analyze_swing_break_4h("SHORT", c_e, max_dist, rr_mult) if tf_name == "4H" else analyze_break("SHORT", c_e, max_dist, rr_mult)
             if brk and not brk["mChop"] and btc_ctx["d1Dn"] and oi_reg != "LONG_LIQ":
                 if btc_min_stop <= brk["stopPct"] <= max_stop:
@@ -1092,7 +1094,7 @@ def main():
                         "price": round_price(brk["price"]), "lvl": round_price(brk["lvl"]), "stopP": round_price(brk["stopP"]), "tpP": round_price(brk["tpP"]), "stopPct": round(brk["stopPct"], 2),
                         "distPct": brk["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                     })
-            # 0B: 4H Свинг-пробой LONG (резерв на бычий тренд 1D↑ + OI NEW_LONGS; мёртвые 0C/0D отключены в v22.0)
+            # 0B: 4H Свинг-пробой LONG (резерв на бычий тренд 1D↑ + OI NEW_LONGS; мёртвые 0C/0D отключены в v22.1)
             if btc_ctx["d1Up"]:
                 brk_l = analyze_swing_break_4h("LONG", c_e, max_dist, rr_mult) if tf_name == "4H" else analyze_break("LONG", c_e, max_dist, rr_mult)
                 if brk_l and not brk_l["mChop"] and oi_reg == "NEW_LONGS" and btc_min_stop <= brk_l["stopPct"] <= max_stop:
@@ -1136,7 +1138,7 @@ def main():
         cl_sig, cs_sig = None, None
         c1h, c15 = None, None
 
-        # v22.0 PRO: 1B, 2A, 2B отключены по Zero-Lookahead аудиту -> 1H запрашиваем ТОЛЬКО для 1A (экономия ещё ~250 HTTP-запросов!)
+        # v22.1 PRO: 1B, 2A, 2B отключены по Zero-Lookahead аудиту -> 1H запрашиваем ТОЛЬКО для 1A (экономия ещё ~250 HTTP-запросов!)
         need_1h_l_brk = atr_in_range and btc_ok_l and (0.34 <= ctx4["pos4"] <= 0.66)
 
         ctx = ctx4
@@ -1154,7 +1156,7 @@ def main():
         else:
             _bump_stat("saved_1h")
 
-        # 1A (v22.0 PRO): КРИПТО LONG 1H ПРОБОЙ без лишнего pBigBars (связка OI:NEW_LONGS + CVD↑ -> PF 11.69, +13.3R, DD 1.1R!)
+        # 1A (v22.1 PRO): КРИПТО LONG 1H ПРОБОЙ без лишнего pBigBars (связка OI:NEW_LONGS + CVD↑ -> PF 11.69, +13.3R, DD 1.1R!)
         if c1h is not None and atr_in_range and btc_ok_l and (not ctx["base1h"]) and 0.382 <= ctx["pos4"] <= 0.618:
             pa = analyze_break("LONG", c1h, max_dist, rr_mult)
             cvd_l = analyze_cvd(c1h)
@@ -1177,7 +1179,7 @@ def main():
                         "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
                     }
 
-        # 1D (v22.0 PRO, зеркало 2.0): КРИПТО LONG 4H СВИНГ-ПРОБОЙ (1D↑ + BTC4H≠↓ + OI:NEW_LONGS>=+1.5% + oi1>0 -> PF 2.21, +10.6R, DD 3.4R; убыточный 1B отключён!)
+        # 1D (v22.1 PRO, зеркало 2.0): КРИПТО LONG 4H СВИНГ-ПРОБОЙ (1D↑ + BTC4H≠↓ + OI:NEW_LONGS>=+1.5% + oi1>0 -> PF 2.21, +10.6R, DD 3.4R; убыточный 1B отключён!)
         btc4_ok_l = (btc4h != "DOWN") or (not strict_btc)
         if cl_sig is None and btc4_ok_l and ctx["d1Up"] and ctx["atrPct"] <= max_atr and len(c4h) >= 40:
             pa4l = analyze_swing_break_4h("LONG", c4h, max_dist, rr_mult)
@@ -1258,7 +1260,7 @@ def main():
                         "minuses": (("Перегрет ATR (>80%)" if ctx["atrPct"] > 80.0 else "Чисто") if has_elite else ("OI NEW_SHORTS < +1.5%" + (", Перегрет ATR (>80%)" if ctx["atrPct"] > 80.0 else "")))
                     }
 
-        # 2.1-SMC (v22.0 PRO): LuxAlgo 4H SHORT OB Retest (BTC4H↓ + Swing↓ + OI:NEW_SHORTS + HA_CVD↓ -> PF 3.68, DD 1.1R!)
+        # 2.1-SMC (v22.1 PRO): LuxAlgo 4H SHORT OB Retest (BTC4H↓ + Swing↓ + OI:NEW_SHORTS + HA_CVD↓ -> PF 3.68, DD 1.1R!)
         if (cs_sig is None or not cs_sig.get("oiBoost")) and btc4_ok_s and ctx["atrPct"] <= max_atr and smc4 and smc4["shortObRetest"] and min_stop <= smc4["shortObRetest"]["stopPct"] <= max_stop:
             ob = smc4["shortObRetest"]
             cvd_ob = analyze_cvd(c4h)
@@ -1279,7 +1281,7 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
                 }
 
-        # 2.2-SMC (v22.0 PRO): LuxAlgo 4H SHORT Internal CHoCH (BTC4H↓ + Swing↓ + OI:NEW_SHORTS + HA_CVD↓ -> PF 5.98, +11.3R, DD 1.1R!)
+        # 2.2-SMC (v22.1 PRO): LuxAlgo 4H SHORT Internal CHoCH (BTC4H↓ + Swing↓ + OI:NEW_SHORTS + HA_CVD↓ -> PF 5.98, +11.3R, DD 1.1R!)
         if (cs_sig is None or not cs_sig.get("oiBoost")) and btc4_ok_s and ctx["atrPct"] <= max_atr and smc4 and smc4["shortIntChoch"] and min_stop <= smc4["shortIntChoch"]["stopPct"] <= max_stop:
             ch = smc4["shortIntChoch"]
             cvd_ch = analyze_cvd(c4h)
@@ -1300,7 +1302,7 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
                 }
 
-        # v22.0 PRO: правила 2C (4H ЛП, -10.5R, DD 26.5R), 2A (15M) и 2B (1H ЛП, -4.4R) отключены по Zero-Lookahead аудиту.
+        # v22.1 PRO: правила 2C (4H ЛП, -10.5R, DD 26.5R), 2A (15M) и 2B (1H ЛП, -4.4R) отключены по Zero-Lookahead аудиту.
         if (cl_sig or cs_sig) and c15 is None:
             c15 = fetch_klines(sym, "15m", 10)
         v1h_val = calc_vol_1h_val(c15 or [], c1h or []) if (cl_sig or cs_sig) else 0
@@ -1389,7 +1391,7 @@ def main():
             tl_s, ts_s = None, None
             cvd4_tf = analyze_cvd(c4h) if len(c4h) >= 20 else {"dir": "FLAT", "haDir": "FLAT"}
 
-            # 3. TRADFI ETF LONG (v22.0 PRO): на паузе по умолчанию (тумблер B30 в Настройках); при вкл. -> 4H ЛП + 1D↑ + HA_CVD↑ + ATR<=100% (PF 1.49, OOS 2.10)
+            # 3. TRADFI ETF LONG (v22.1 PRO): на паузе по умолчанию (тумблер B30 в Настройках); при вкл. -> 4H ЛП + 1D↑ + HA_CVD↑ + ATR<=100% (PF 1.49, OOS 2.10)
             if enable_tf_long and len(c4h) >= 40 and ctx["d1Up"] and ctx["atrPct"] <= max_atr and cvd4_tf["haDir"] == "UP":
                 lp4 = analyze_lp("LONG", c4h, rr_mult)
                 if lp4 and not lp4["mChop"] and min_stop <= lp4["stopPct"] <= max_stop:
@@ -1404,7 +1406,7 @@ def main():
                         "minuses": "Чисто"
                     }
 
-            # 4A. TRADFI ETF SHORT (v22.0 PRO): 1H Свинг-пробой в Азию (00-07 UTC) + ATR<=80% (WR 55.7%, PF 2.53, +61.2R, PF40 2.07!)
+            # 4A. TRADFI ETF SHORT (v22.1 PRO): 1H Свинг-пробой в Азию (00-07 UTC) + ATR<=80% (WR 55.7%, PF 2.53, +61.2R, PF40 2.07!)
             if is_asia_tf and ctx["atrPct"] <= min(max_atr, 80.0):
                 pa1 = analyze_swing_break_4h("SHORT", c1h, max_dist, rr_mult)
                 if pa1 and not pa1["mChop"] and min_stop <= pa1["stopPct"] <= max_stop:
@@ -1420,7 +1422,7 @@ def main():
                         "minuses": "Чисто"
                     }
 
-            # 4C. TRADFI ETF SHORT (v22.0 PRO): 4H ЛП SHORT + 1D↓ + HA_CVD↓ (PF 2.41, +6.4R, DD 2.1R; слабый 4B отключён!)
+            # 4C. TRADFI ETF SHORT (v22.1 PRO): 4H ЛП SHORT + 1D↓ + HA_CVD↓ (PF 2.41, +6.4R, DD 2.1R; слабый 4B отключён!)
             if ts_s is None and len(c4h) >= 40 and ctx["d1Dn"] and ctx["atrPct"] <= max_atr and cvd4_tf["haDir"] == "DOWN":
                 lp4s = analyze_lp("SHORT", c4h, rr_mult)
                 if lp4s and not lp4s["mChop"] and min_stop <= lp4s["stopPct"] <= max_stop:
@@ -1472,7 +1474,7 @@ def main():
             cvd1_st = analyze_cvd(c1h) if len(c1h) >= 20 else {"dir": "FLAT", "haDir": "FLAT"}
             if is_as:
                 # --- АЗИАТСКИЕ АКЦИИ (KRX/HKEX/TSE, 00–08 UTC) ---
-                # 5-ASIA LONG (v22.0 PRO): на паузе по умолчанию (тумблер B31); при вкл. -> 15M Пробой без pos12 (5-US отключена!)
+                # 5-ASIA LONG (v22.1 PRO): на паузе по умолчанию (тумблер B31); при вкл. -> 15M Пробой без pos12 (5-US отключена!)
                 if enable_st_long and ctx["atrPct"] <= max_atr:
                     c15 = fetch_klines(sym, "15m", 55)
                     if c15 and len(c15) >= 45:
@@ -1489,7 +1491,7 @@ def main():
                                 "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ LONG] Сессия KRX/HKEX 03:00–11:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa15['stopPct']:.1f}%",
                                 "minuses": "Макс. 1-2 акции в день (высокая корреляция)"
                             }
-                # 6-ASIA SHORT (v22.0 PRO): 1H Пробой/ЛП + SPY4H!=UP + ATR 60–100% + HA_CVD↓ (WR 54.5%, PF 4.09, +18.1R, DD 2.3R!)
+                # 6-ASIA SHORT (v22.1 PRO): 1H Пробой/ЛП + SPY4H!=UP + ATR 60–100% + HA_CVD↓ (WR 54.5%, PF 4.09, +18.1R, DD 2.3R!)
                 if spy4h != "UP" and 60.0 < ctx["atrPct"] <= max_atr and cvd1_st["haDir"] == "DOWN":
                     pa1s = analyze_swing_break_4h("SHORT", c1h, max_dist, rr_mult)
                     if pa1s and not pa1s["mChop"] and min_stop <= pa1s["stopPct"] <= max_stop:
@@ -1519,8 +1521,8 @@ def main():
                             }
             else:
                 # --- АМЕРИКАНСКИЕ АКЦИИ (NYSE/NASDAQ, СТРОГО 09:00–16:00 NY авто-DST) ---
-                # v22.0 PRO: убыточные 5-US (-8.8R, DD 50.3R) и 6B-US (PF40 0.90) отключены!
-                # 6C-US SHORT (v22.0 PRO): 1H ЛП SHORT + SPY4H!=UP + ATR<=100% + HA_CVD↓ (WR 57.1%, PF 3.18, +25.9R, DD 3.4R!)
+                # v22.1 PRO: убыточные 5-US (-8.8R, DD 50.3R) и 6B-US (PF40 0.90) отключены!
+                # 6C-US SHORT (v22.1 PRO): 1H ЛП SHORT + SPY4H!=UP + ATR<=100% + HA_CVD↓ (WR 57.1%, PF 3.18, +25.9R, DD 3.4R!)
                 if spy4h != "UP" and ctx["atrPct"] <= max_atr and cvd1_st["haDir"] == "DOWN":
                     lp1u = analyze_lp("SHORT", c1h, rr_mult)
                     if lp1u and not lp1u["mChop"] and min_stop <= lp1u["stopPct"] <= max_stop:
@@ -1612,9 +1614,9 @@ def main():
     is_us_dst = bool(now_ny.dst() and now_ny.dst().total_seconds() > 0)
     ny_eve_lbl = "20–00 МСК"
     us_cash_lbl = "16–23 МСК" if is_us_dst else "17–00 МСК"
-    tf_disp = f"{checked_t}/{len(tradfis)}" if (is_asia_tf or is_ny_eve_tf) else f"пауза (03–10/{ny_eve_lbl})"
+    tf_disp = "пауза (выходной)" if (veto_tf_wknd and is_weekend) else f"{checked_t}/{len(tradfis)}"
     st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else f"пауза (03–11/{us_cash_lbl})"
-    diag_s = f"v22.0 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v22.1 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

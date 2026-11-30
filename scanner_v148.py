@@ -342,6 +342,123 @@ def analyze_lp(direction: str, candles):
     }
 
 
+
+def analyze_luxalgo_smc_4h(candles, swing_len: int = 35, int_len: int = 5):
+    """Точная Zero-Lookahead реализация LuxAlgo Smart Money Concepts на закрытых 4H-свечах.
+    Возвращает словарь с активными на последнем закрытом баре сигналами:
+    - long_int_bos: Internal Bullish BOS по Swing Trend UP
+    - short_ob_retest: Ретест немитигированного Bearish Internal OB по Swing Trend DOWN
+    - short_int_choch: Internal Bearish CHoCH по Swing Trend DOWN
+    """
+    n = len(candles)
+    if n < swing_len + 15:
+        return None
+    h = [x["h"] for x in candles]
+    l = [x["l"] for x in candles]
+    c = [x["c"] for x in candles]
+    a14 = calc_atr(candles, 14)
+    a_vol = calc_atr(candles, min(100, max(20, n // 2)))
+    if not a14 or a14[-1] <= 0:
+        return None
+
+    p_high = [l[i] if (h[i] - l[i]) >= 2.0 * a_vol[i] else h[i] for i in range(n)]
+    p_low  = [h[i] if (h[i] - l[i]) >= 2.0 * a_vol[i] else l[i] for i in range(n)]
+
+    sw_leg = 0
+    in_leg = 0
+    sw_hi = None; sw_hi_cr = False
+    sw_lo = None; sw_lo_cr = False
+    in_hi = None; in_hi_idx = 0; in_hi_cr = False
+    in_lo = None; in_lo_idx = 0; in_lo_cr = False
+    sw_bias = 0
+    in_bias = 0
+    int_obs = []
+
+    res = {"swBias": 0, "longIntBos": None, "shortObRetest": None, "shortIntChoch": None}
+    for i in range(swing_len + 2, n):
+        prev_sw = sw_leg
+        if h[i - swing_len] > max(h[i - swing_len + 1:i + 1]):
+            sw_leg = 0
+        elif l[i - swing_len] < min(l[i - swing_len + 1:i + 1]):
+            sw_leg = 1
+        if sw_leg != prev_sw:
+            if sw_leg == 1:
+                sw_lo = l[i - swing_len]; sw_lo_cr = False
+            else:
+                sw_hi = h[i - swing_len]; sw_hi_cr = False
+
+        prev_in = in_leg
+        if h[i - int_len] > max(h[i - int_len + 1:i + 1]):
+            in_leg = 0
+        elif l[i - int_len] < min(l[i - int_len + 1:i + 1]):
+            in_leg = 1
+        if in_leg != prev_in:
+            if in_leg == 1:
+                in_lo = l[i - int_len]; in_lo_idx = i - int_len; in_lo_cr = False
+            else:
+                in_hi = h[i - int_len]; in_hi_idx = i - int_len; in_hi_cr = False
+
+        is_last = (i == n - 1)
+        if in_hi is not None and (not in_hi_cr) and c[i - 1] <= in_hi and c[i] > in_hi:
+            tag = "CHOCH" if in_bias == -1 else "BOS"
+            in_hi_cr = True
+            in_bias = 1
+            slc = p_low[in_hi_idx:i]
+            if slc:
+                ob_i = in_hi_idx + slc.index(min(slc))
+                int_obs.insert(0, {"hi": p_high[ob_i], "lo": p_low[ob_i], "bias": 1, "idx": ob_i})
+                if len(int_obs) > 10:
+                    int_obs.pop()
+            if is_last and tag == "BOS" and sw_bias == 1:
+                stp = min(l[i], l[i - 1])
+                sp = (c[i] - stp) / c[i] * 100.0 if c[i] > stp else 0.0
+                if 0.8 <= sp <= 5.0:
+                    res["longIntBos"] = {"price": c[i], "lvl": in_hi, "stopP": stp, "stopPct": sp}
+
+        if in_lo is not None and (not in_lo_cr) and c[i - 1] >= in_lo and c[i] < in_lo:
+            tag = "CHOCH" if in_bias == 1 else "BOS"
+            in_lo_cr = True
+            in_bias = -1
+            slc = p_high[in_lo_idx:i]
+            if slc:
+                ob_i = in_lo_idx + slc.index(max(slc))
+                int_obs.insert(0, {"hi": p_high[ob_i], "lo": p_low[ob_i], "bias": -1, "idx": ob_i})
+                if len(int_obs) > 10:
+                    int_obs.pop()
+            if is_last and tag == "CHOCH" and sw_bias == -1:
+                stp = max(h[i], h[i - 1])
+                sp = (stp - c[i]) / c[i] * 100.0 if stp > c[i] else 0.0
+                if 0.8 <= sp <= 5.0:
+                    res["shortIntChoch"] = {"price": c[i], "lvl": in_lo, "stopP": stp, "stopPct": sp}
+
+        if sw_hi is not None and (not sw_hi_cr) and c[i - 1] <= sw_hi and c[i] > sw_hi:
+            sw_hi_cr = True; sw_bias = 1
+        if sw_lo is not None and (not sw_lo_cr) and c[i - 1] >= sw_lo and c[i] < sw_lo:
+            sw_lo_cr = True; sw_bias = -1
+
+        new_obs = []
+        for ob in int_obs:
+            if ob["bias"] == 1:
+                if l[i] < ob["lo"]:
+                    continue
+                if l[i] <= ob["hi"] and c[i] > ob["lo"] and (i - ob["idx"]) >= 2:
+                    continue
+            else:
+                if h[i] > ob["hi"]:
+                    continue
+                if h[i] >= ob["lo"] and c[i] < ob["hi"] and (i - ob["idx"]) >= 2:
+                    if is_last and sw_bias == -1 and res["shortObRetest"] is None:
+                        stp = ob["hi"] + 0.1 * a14[i]
+                        sp = (stp - c[i]) / c[i] * 100.0 if stp > c[i] else 0.0
+                        if 0.8 <= sp <= 5.0:
+                            res["shortObRetest"] = {"price": c[i], "lvl": ob["lo"], "stopP": stp, "stopPct": sp}
+                    continue
+            new_obs.append(ob)
+        int_obs = new_obs
+    res["swBias"] = sw_bias
+    return res
+
+
 def fetch_ext_24h_volumes():
     """Параллельный 24ч объём в USD по всем фьючерсам OKX и Gate.io (всего 2 быстрых запроса)."""
     ext = {}
@@ -645,7 +762,7 @@ def main():
                     }
         utc_hr = datetime.now(timezone.utc).hour
 
-        # 1B-NEW (v18.4, 7.5/10): КРИПТО LONG 1H ЛП (1D↑ + Глубокий хвост >=45% + Рынок -> WR 47.8%, Blind PF 3.62, DD 2.1R!)
+        # 1B-NEW (v19.0, 7.5/10): КРИПТО LONG 1H ЛП (1D↑ + Глубокий хвост >=45% + Рынок -> WR 47.8%, Blind PF 3.62, DD 2.1R!)
         if cl_sig is None and ctx["d1Up"]:
             lp_1hl = analyze_lp("LONG", c1h)
             if lp_1hl and (not lp_1hl["mChop"]) and lp_1hl["wickRatio"] >= 0.45 and min_stop <= lp_1hl["stopPct"] <= max_stop:
@@ -665,25 +782,28 @@ def main():
                     "minuses": "Чисто"
                 }
 
-        # 1C-NEW (v18.4, 7/10): КРИПТО LONG 15M ЛП (Глубокий хвост >=40% + ATR<=100% + Лимит @ Уровень -> WR 53.3%, Blind PF 3.47!)
-        if cl_sig is None and ctx["atrPct"] <= 100.0 and len(c15) >= 45:
-            lp_15l = analyze_lp("LONG", c15)
-            if lp_15l and (not lp_15l["mChop"]) and lp_15l["wickRatio"] >= 0.40 and min_stop <= lp_15l["stopPct"] <= max_stop:
-                lim_p = lp_15l["lvl"]
-                tp_15l = lim_p + rr_mult * max(lim_p - lp_15l["stopP"], 1e-9)
-                be_p = round_price(lim_p + 1.2 * max(lim_p - lp_15l["stopP"], 1e-9))
+        # 1C-SMC (v19.0 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 1.69, Blind OOS 1.63, DD 5.2R!)
+        smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=35, int_len=5) if len(c4h) >= 50 else None
+        if cl_sig is None and smc4 and smc4["longIntBos"]:
+            lb = smc4["longIntBos"]
+            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
+            has_oi = bool(agg and agg["regime"] == "NEW_LONGS")
+            if has_oi or (not strict_oi_l) or show_b:
+                tp_sl = lb["price"] + rr_mult * (lb["price"] - lb["stopP"])
+                be_sl = round_price(lb["price"] + 1.2 * (lb["price"] - lb["stopP"]))
+                oi_lbl = f"\U0001f3c6 [SMC 4H LONG BOS] OI:NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "SMC 4H LONG BOS (без OI, ранг B), "
                 cl_sig = {
-                    "sym": sym, "qv": round(qv), "tf": "15M", "mode": "ЛП / ОТБОЙ",
-                    "status": f"ЛИМИТ @ {round_price(lim_p)} (0.5R)",
-                    "rank": 2, "oiBoost": True, "warnBg": False,
-                    "price": round_price(lim_p), "lvl": round_price(lim_p),
-                    "stopP": round_price(lp_15l["stopP"]), "tpP": round_price(tp_15l), "stopPct": round(lp_15l["stopPct"], 2),
-                    "distPct": lp_15l["distPct"],
-                    "pluses": f"\U0001f525 [15M LONG ЛП] Вход: ЛИМИТ @ {round_price(lim_p)} | БУ +1.2R: {be_p} | Хвост:{int(lp_15l['wickRatio']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{lp_15l['stopPct']:.1f}%",
-                    "minuses": "Риск 0.5R (15M)"
+                    "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
+                    "status": "ВХОД: Рынок (SMC BOS)" if has_oi else "SMC BOS (Нет OI)",
+                    "rank": 1 if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
+                    "price": round_price(lb["price"]), "lvl": round_price(lb["lvl"]),
+                    "stopP": round_price(lb["stopP"]), "tpP": round_price(tp_sl), "stopPct": round(lb["stopPct"], 2),
+                    "distPct": round(abs(lb["price"] - lb["lvl"]) / lb["price"] * 100.0, 2),
+                    "pluses": f"{oi_lbl}Вход: Рынок | БУ +1.2R: {be_sl} | Swing↑, ATR:{ctx['atrTxt']}, Стоп:{lb['stopPct']:.1f}%",
+                    "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
                 }
 
-        # 2.0-NEW (v18.4, 9/10 ГЛАВНЫЙ ЛОКОМОТИВ): КРИПТО SHORT 4H ПРОБОЙ (BTC4H↓ + 1D↓ + OI:NEW_SHORTS >=+1.5% или Ловушка >=+1.0%+CVD↑ + Рынок + БУ +1.2R -> SL 25%, PF 4.16!)
+        # 2.0-NEW (v19.0, 9/10 ГЛАВНЫЙ ЛОКОМОТИВ): КРИПТО SHORT 4H ПРОБОЙ (BTC4H↓ + 1D↓ + OI:NEW_SHORTS >=+1.5% или Ловушка >=+1.0%+CVD↑ + Рынок + БУ +1.2R -> SL 25%, PF 4.16!)
         btc4_ok_s = (btc4h == "DOWN") or (not strict_btc)
         if cs_sig is None and btc4_ok_s and ctx["d1Dn"] and ctx["atrPct"] <= 100.0 and len(c4h) >= 40:
             pa4s = analyze_break("SHORT", c4h, max_dist)
@@ -715,7 +835,47 @@ def main():
                         "minuses": "Чисто" if has_elite else "OI NEW_SHORTS < +1.5%"
                     }
 
-        # 2C-NEW (v18.4, 8/10): КРИПТО SHORT 4H ЛП NY (Fib4H>=60% + ВЕТО Лондон 08-15 UTC + Об 0.8-1.8x + Стоп 1.5-4.5% + Рынок + БУ +1.2R -> 4 мес+ подряд!)
+        # 2.1-SMC (v19.0 TOP-6, 9/10): LuxAlgo 4H SHORT OB Retest (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.44, OOS SL 14.3%, PF 6.28, DD 4.1R!)
+        if cs_sig is None and smc4 and smc4["shortObRetest"]:
+            ob = smc4["shortObRetest"]
+            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
+            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS")
+            if has_oi or (not strict_oi_s) or show_b:
+                tp_ob = ob["price"] - rr_mult * (ob["stopP"] - ob["price"])
+                be_ob = round_price(ob["price"] - 1.2 * (ob["stopP"] - ob["price"]))
+                oi_lbl = f"\U0001f3c6 [SMC 4H OB RETEST] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "SMC 4H OB Retest (без OI, ранг B), "
+                cs_sig = {
+                    "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
+                    "status": "ВХОД: Рынок (SMC OB)" if has_oi else "SMC OB (Нет OI)",
+                    "rank": 1 if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
+                    "price": round_price(ob["price"]), "lvl": round_price(ob["lvl"]),
+                    "stopP": round_price(ob["stopP"]), "tpP": round_price(tp_ob), "stopPct": round(ob["stopPct"], 2),
+                    "distPct": round(abs(ob["price"] - ob["lvl"]) / ob["price"] * 100.0, 2),
+                    "pluses": f"{oi_lbl}Вход: Рынок (откат OB) | БУ +1.2R: {be_ob} | Swing↓, ATR:{ctx['atrTxt']}, Стоп:{ob['stopPct']:.1f}%",
+                    "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
+                }
+
+        # 2.2-SMC (v19.0 TOP-6, 8.5/10): LuxAlgo 4H SHORT Internal CHoCH (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.11, OOS SL 30.3%, DD 3.4R!)
+        if cs_sig is None and smc4 and smc4["shortIntChoch"]:
+            ch = smc4["shortIntChoch"]
+            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
+            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS")
+            if has_oi or (not strict_oi_s) or show_b:
+                tp_ch = ch["price"] - rr_mult * (ch["stopP"] - ch["price"])
+                be_ch = round_price(ch["price"] - 1.2 * (ch["stopP"] - ch["price"]))
+                oi_lbl = f"\U0001f3c6 [SMC 4H CHoCH] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "SMC 4H CHoCH (без OI, ранг B), "
+                cs_sig = {
+                    "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
+                    "status": "ВХОД: Рынок (SMC CHoCH)" if has_oi else "SMC CHoCH (Нет OI)",
+                    "rank": 1 if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
+                    "price": round_price(ch["price"]), "lvl": round_price(ch["lvl"]),
+                    "stopP": round_price(ch["stopP"]), "tpP": round_price(tp_ch), "stopPct": round(ch["stopPct"], 2),
+                    "distPct": round(abs(ch["price"] - ch["lvl"]) / ch["price"] * 100.0, 2),
+                    "pluses": f"{oi_lbl}Вход: Рынок (слом отката) | БУ +1.2R: {be_ch} | Swing↓, ATR:{ctx['atrTxt']}, Стоп:{ch['stopPct']:.1f}%",
+                    "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
+                }
+
+        # 2C-NEW (v19.0, 8/10): КРИПТО SHORT 4H ЛП NY (Fib4H>=60% + ВЕТО Лондон 08-15 UTC + Об 0.8-1.8x + Стоп 1.5-4.5% + Рынок + БУ +1.2R -> 4 мес+ подряд!)
         is_london_veto = (8 <= utc_hr <= 15)
         is_ny_prime = (16 <= utc_hr <= 23)
         if cs_sig is None and (not is_london_veto) and ctx["pos4"] >= 0.60 and ctx["atrPct"] <= 120.0 and len(c4h) >= 40:

@@ -356,6 +356,54 @@ def analyze_lp(direction: str, candles):
 
 
 
+
+def analyze_swing_break_4h(direction: str, candles, max_dist_pct: float = 0.8):
+    """Точная 1-в-1 копия бэктеста: пробой последнего подтверждённого 4H-свинга (k=3, Zero Lookahead)."""
+    n = len(candles)
+    if n < 30:
+        return None
+    a = calc_atr(candles, 14)[-1]
+    if a <= 0:
+        return None
+    # Находим последний подтверждённый свинг (индекс p <= n-5, подтверждён 3 правыми закрытыми свечами до n-2)
+    sw_lvl = None
+    for p in range(n - 5, 3, -1):
+        if direction == "LONG":
+            if candles[p]["h"] == max(candles[j]["h"] for j in range(p - 3, p + 4)):
+                sw_lvl = candles[p]["h"]
+                break
+        else:
+            if candles[p]["l"] == min(candles[j]["l"] for j in range(p - 3, p + 4)):
+                sw_lvl = candles[p]["l"]
+                break
+    if sw_lvl is None:
+        return None
+    bar, prev = candles[-1], candles[-2]
+    price = bar["c"]
+    dist_pct = abs(price - sw_lvl) / price * 100.0
+    if direction == "LONG":
+        broke = bar["c"] > sw_lvl and prev["c"] <= sw_lvl * 1.002
+        near = (sw_lvl >= bar["c"]) and ((sw_lvl - bar["c"]) / bar["c"] <= max_dist_pct / 100.0)
+        stop_p = min(bar["l"], prev["l"])
+    else:
+        broke = bar["c"] < sw_lvl and prev["c"] >= sw_lvl * 0.998
+        near = (bar["c"] >= sw_lvl) and ((bar["c"] - sw_lvl) / bar["c"] <= max_dist_pct / 100.0)
+        stop_p = max(bar["h"], prev["h"])
+    if not (broke or near):
+        return None
+    last6 = candles[-6:]
+    rng6 = max(x["h"] for x in last6) - min(x["l"] for x in last6)
+    sum6 = sum(x["h"] - x["l"] for x in last6)
+    m_chop = (rng6 > 0 and (sum6 / rng6) >= 3.2)
+    stop_pct = abs(price - stop_p) / price * 100.0
+    tp_p = (price + 2.0 * (price - stop_p)) if direction == "LONG" else (price - 2.0 * (stop_p - price))
+    return {
+        "lvl": sw_lvl, "price": price, "stopP": stop_p, "tpP": tp_p, "distPct": round(dist_pct, 2),
+        "status": "ВХОД (4H Свинг-пробой)" if broke else "ГОТОВ К 4H ПРОБОЮ",
+        "rank": 1 if broke else 2, "mChop": m_chop, "stopPct": stop_pct
+    }
+
+
 def analyze_luxalgo_smc_4h(candles, swing_len: int = 35, int_len: int = 5):
     """Точная Zero-Lookahead реализация LuxAlgo Smart Money Concepts на закрытых 4H-свечах.
     Возвращает словарь с активными на последнем закрытом баре сигналами:
@@ -690,7 +738,7 @@ def main():
     tradfis = [p for p in tradfis_all if p["qv"] >= min_vol_t] if min_vol_t > 0 else tradfis_all
 
     btc_1d = fetch_klines("BTCUSDT", "1d", 35)
-    btc_4h = fetch_klines("BTCUSDT", "4h", 45)
+    btc_4h = fetch_klines("BTCUSDT", "4h", 120)
     btc_1h = fetch_klines("BTCUSDT", "1h", 60)
     btc_15 = fetch_klines("BTCUSDT", "15m", 55) if btc_15m else []
     spy_1h = fetch_klines("SPYUSDT", "1h", 60)
@@ -740,15 +788,14 @@ def main():
         if is_toxic:
             return None, None
         sym, qv = p["sym"], p["qv"]
+        c4h = fetch_klines(sym, "4h", 120)
+        if len(c4h) < 40:
+            return None, None
         c1h = fetch_klines(sym, "1h", 60)
         if len(c1h) < 45:
             return None, None
         last = c1h[-1]["c"]
-        lb = c1h[-37:-1]
-        if abs(max(x["h"] for x in lb) - last) / last > 0.045 and abs(last - min(x["l"] for x in lb)) / last > 0.045:
-            return None, None
         c1d = fetch_klines(sym, "1d", 35)
-        c4h = fetch_klines(sym, "4h", 45)
         c15 = fetch_klines(sym, "15m", 55)
         if len(c1d) < 25 or len(c4h) < 25:
             return None, None
@@ -781,7 +828,7 @@ def main():
                     }
         utc_hr = datetime.now(timezone.utc).hour
 
-        # 1B-NEW (v19.1, 7.5/10): КРИПТО LONG 1H ЛП (1D↑ + Глубокий хвост >=45% + Рынок -> WR 47.8%, Blind PF 3.62, DD 2.1R!)
+        # 1B-NEW (v19.2, 7.5/10): КРИПТО LONG 1H ЛП (1D↑ + Глубокий хвост >=45% + Рынок -> WR 47.8%, Blind PF 3.62, DD 2.1R!)
         if cl_sig is None and ctx["d1Up"]:
             lp_1hl = analyze_lp("LONG", c1h)
             if lp_1hl and (not lp_1hl["mChop"]) and lp_1hl["wickRatio"] >= 0.45 and min_stop <= lp_1hl["stopPct"] <= max_stop:
@@ -801,7 +848,7 @@ def main():
                     "minuses": "Чисто"
                 }
 
-        # 1C-SMC (v19.1 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 1.69, Blind OOS 1.63, DD 5.2R!)
+        # 1C-SMC (v19.2 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 1.69, Blind OOS 1.63, DD 5.2R!)
         smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=35, int_len=5) if len(c4h) >= 50 else None
         if cl_sig is None and smc4 and smc4["longIntBos"]:
             lb = smc4["longIntBos"]
@@ -822,10 +869,10 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
                 }
 
-        # 2.0-NEW (v19.1, 9/10 ГЛАВНЫЙ ЛОКОМОТИВ): КРИПТО SHORT 4H ПРОБОЙ (BTC4H↓ + 1D↓ + OI:NEW_SHORTS >=+1.5% или Ловушка >=+1.0%+CVD↑ + Рынок + БУ +1.2R -> SL 25%, PF 4.16!)
+        # 2.0-NEW (v19.2, 9/10 ГЛАВНЫЙ ЛОКОМОТИВ): КРИПТО SHORT 4H ПРОБОЙ (BTC4H↓ + 1D↓ + OI:NEW_SHORTS >=+1.5% или Ловушка >=+1.0%+CVD↑ + Рынок + БУ +1.2R -> SL 25%, PF 4.16!)
         btc4_ok_s = (btc4h == "DOWN") or (not strict_btc)
         if cs_sig is None and btc4_ok_s and ctx["d1Dn"] and ctx["atrPct"] <= 100.0 and len(c4h) >= 40:
-            pa4s = analyze_break("SHORT", c4h, max_dist)
+            pa4s = analyze_swing_break_4h("SHORT", c4h, max_dist)
             if pa4s and (not pa4s["mChop"]) and 1.5 <= pa4s["stopPct"] <= 4.5:
                 p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
                 cvd4s = analyze_cvd(c4h)["dir"]
@@ -855,7 +902,7 @@ def main():
                         "minuses": "Чисто" if has_elite else "OI NEW_SHORTS < +1.5%"
                     }
 
-        # 2.1-SMC (v19.1 TOP-6, 9/10): LuxAlgo 4H SHORT OB Retest (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.44, OOS SL 14.3%, PF 6.28, DD 4.1R!)
+        # 2.1-SMC (v19.2 TOP-6, 9/10): LuxAlgo 4H SHORT OB Retest (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.44, OOS SL 14.3%, PF 6.28, DD 4.1R!)
         if cs_sig is None and smc4 and smc4["shortObRetest"]:
             ob = smc4["shortObRetest"]
             cvd_ob = analyze_cvd(c4h)
@@ -876,7 +923,7 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
                 }
 
-        # 2.2-SMC (v19.1 TOP-6, 8.5/10): LuxAlgo 4H SHORT Internal CHoCH (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.11, OOS SL 30.3%, DD 3.4R!)
+        # 2.2-SMC (v19.2 TOP-6, 8.5/10): LuxAlgo 4H SHORT Internal CHoCH (Swing↓ + OI:NEW_SHORTS + БУ +1.2R -> PF 2.11, OOS SL 30.3%, DD 3.4R!)
         if cs_sig is None and smc4 and smc4["shortIntChoch"]:
             ch = smc4["shortIntChoch"]
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
@@ -896,7 +943,7 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
                 }
 
-        # 2C-NEW (v19.1, 8/10): КРИПТО SHORT 4H ЛП NY (Fib4H>=60% + ВЕТО Лондон 08-15 UTC + Об 0.8-1.8x + Стоп 1.5-4.5% + Рынок + БУ +1.2R -> 4 мес+ подряд!)
+        # 2C-NEW (v19.2, 8/10): КРИПТО SHORT 4H ЛП NY (Fib4H>=60% + ВЕТО Лондон 08-15 UTC + Об 0.8-1.8x + Стоп 1.5-4.5% + Рынок + БУ +1.2R -> 4 мес+ подряд!)
         is_london_veto = (8 <= utc_hr <= 15)
         is_ny_prime = (16 <= utc_hr <= 23)
         if cs_sig is None and (not is_london_veto) and ctx["pos4"] >= 0.60 and ctx["atrPct"] <= 120.0 and len(c4h) >= 40:

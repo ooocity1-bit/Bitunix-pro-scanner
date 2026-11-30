@@ -117,7 +117,7 @@ DEFAULT_CFG = {
 TRADFI_SET = {
     "CLUSDT", "DKNGUSDT", "SKHYUSDT", "EWZSUSDT", "NGUSDT", "BRENTUSDT", "WTIUSDT",
     "XAGUSDT", "XAUUSDT", "XAUTUSDT", "NDXUSDT", "US30USDT", "US100USDT", "US500USDT",
-    "SPYUSDT", "QQQUSDT", "IWMUSDT", "NVDAUSDT", "AAPLUSDT", "TSLAUSDT", "MSFTUSDT",
+    "SPYUSDT", "QQQUSDT", "IWMUSDT", "NVDAUSDT", "GPROUSDT", "AAPLUSDT", "TSLAUSDT", "MSFTUSDT",
     "AMZNUSDT", "METAUSDT", "GOOGLUSDT", "NFLXUSDT", "AMDUSDT", "INTCUSDT", "AVGOUSDT", "PLTRUSDT",
     "COINUSDT", "MSTRUSDT", "HOODUSDT", "SOXLUSDT", "SOXSUSDT", "TQQQUSDT", "SQQQUSDT", "UVXYUSDT",
     "BABAUSDT", "JDUSDT", "PDDUSDT", "NIOUSDT", "BAUSDT", "DISUSDT", "NKEUSDT", "KOUSDT", "PEPUSDT",
@@ -1403,7 +1403,7 @@ def main():
         print("CRYPTO WORKER ERRORS (sample):", c_errs)
 
     checked_t, checked_s = 0, 0
-    is_us_cash_now = (15 <= h_utc < 21)
+    is_us_cash_now = (14 <= h_utc < 21)
     is_asia_cash_now = (0 <= h_utc < 8)
     is_asia_tf = (0 <= h_utc < 7)
     is_ny_eve_tf = (17 <= h_utc < 21)
@@ -1480,7 +1480,7 @@ def main():
             return "ok", tl_s, ts_s
 
         # === ВОРОНКИ №5 и №6: АКЦИИ (ЖЁСТКИЕ БИРЖЕВЫЕ СЕССИИ: США 14–21 UTC / АЗИЯ 00–08 UTC) ===
-        is_us_cash_now = (15 <= h_utc < 21)     # NYSE / NASDAQ регулярная сессия (09:00–16:00 EST)
+        is_us_cash_now = (14 <= h_utc < 21)     # NYSE / NASDAQ регулярная сессия (09:00–16:00 EST)
         is_asia_cash_now = (0 <= h_utc < 8)     # KRX / HKEX / TSE регулярная сессия
 
         def scan_stock_one(p):
@@ -1572,7 +1572,7 @@ def main():
                             "price": round_price(lp1l["price"]), "lvl": round_price(lp1l["lvl"]),
                             "stopP": round_price(lp1l["stopP"]), "tpP": round_price(lp1l["tpP"]),
                             "stopPct": round(lp1l["stopPct"], 2), "distPct": lp1l["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США LONG × SPY↑] Сессия NYSE 18:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1l['stopPct']:.1f}%",
+                            "pluses": f"\U0001f3c6 [АКЦИИ США LONG × SPY↑] Сессия NYSE 17:00–00:00 МСК | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1l['stopPct']:.1f}%",
                             "minuses": "Чисто"
                         }
 
@@ -1587,7 +1587,7 @@ def main():
                             "price": round_price(lp1s["price"]), "lvl": round_price(lp1s["lvl"]),
                             "stopP": round_price(lp1s["stopP"]), "tpP": round_price(lp1s["tpP"]),
                             "stopPct": round(lp1s["stopPct"], 2), "distPct": lp1s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США SHORT ЛП] Сессия NYSE 18:00–00:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
+                            "pluses": f"\U0001f3c6 [АКЦИИ США SHORT ЛП] Сессия NYSE 17:00–00:00 МСК, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
                             "minuses": "Чисто"
                         }
 
@@ -1672,7 +1672,7 @@ def main():
 
     checked_c_real = c_stat["ok"]
     st_sess_note = " (пауза сессии)" if (not is_us_cash_now and not is_asia_cash_now) else (" (Азия)" if is_asia_cash_now else " (США)")
-    diag_s = f"v20.9 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)}{st_sess_note} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v20.10 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)}{st_sess_note} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

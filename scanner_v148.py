@@ -23,7 +23,7 @@ SESSION = requests.Session()
 _adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
 SESSION.mount("https://", _adapter)
 SESSION.mount("http://", _adapter)
-SESSION.headers.update({"User-Agent": "BitunixPRO-v20.1-Scanner/1.0"})
+SESSION.headers.update({"User-Agent": "BitunixPRO-v20.2-Scanner/1.0"})
 
 _STAT_LOCK = threading.Lock()
 NET_STATS = {"req": 0, "ok": 0, "http_429": 0, "http_err": 0, "exc": 0, "saved_1h": 0}
@@ -167,7 +167,7 @@ def is_tradfi(sym: str) -> bool:
     return (
         sym in TRADFI_SET
         or sym.startswith(("CSOP", "KODEX", "SAMSUNG"))
-        or sym.endswith(("STOCKUSDT", "USUSDT", "SOLUTIONSUSDT"))
+        or sym.endswith(("STOCKUSDT", "SOLUTIONSUSDT"))
     )
 
 
@@ -971,11 +971,16 @@ def main():
     btc_4h = fetch_klines("BTCUSDT", "4h", 120)
     btc_1h = fetch_klines("BTCUSDT", "1h", 60)
     btc_15 = fetch_klines("BTCUSDT", "15m", 55) if btc_15m else []
+    spy_1d = fetch_klines("SPYUSDT", "1d", 35)
     spy_1h = fetch_klines("SPYUSDT", "1h", 60) or fetch_klines("QQQUSDT", "1h", 60)
     spy_4h = fetch_klines("SPYUSDT", "4h", 60) or fetch_klines("QQQUSDT", "4h", 60)
+    qqq_1h = fetch_klines("QQQUSDT", "1h", 60)
+    qqq_4h = fetch_klines("QQQUSDT", "4h", 60)
 
     btc1h, btc4h = trend_from_klines(btc_1h, 9, 21), trend_from_klines(btc_4h, 20, 50)
     spy1h, spy4h = trend_from_klines(spy_1h, 9, 21), trend_from_klines(spy_4h, 20, 50)
+    qqq1h, qqq4h = trend_from_klines(qqq_1h, 9, 21), trend_from_klines(qqq_4h, 20, 50)
+    spy_ctx = (get_context(spy_1h[-1]["c"], spy_1d, spy_4h, spy_1h, atr_lo, atr_hi, is_tradfi=True) if (spy_1d and spy_4h and spy_1h) else None) or {"atrTxt": "Н/Д"}
     btc_agg = fetch_agg_oi_cvd("BTCUSDT", "1H", min_oi_chg, fallback_p_up=(btc_1h[-1]["c"] >= btc_1h[-4]["c"]) if len(btc_1h) >= 4 else None, bitunix_cvd=analyze_cvd(btc_1h)["dir"] if len(btc_1h) >= 15 else "FLAT")
     btc_ctx = (get_context(btc_1h[-1]["c"], btc_1d, btc_4h, btc_1h, atr_lo, atr_hi) if (btc_1d and btc_4h and btc_1h) else None) or {"atrPct": -1, "atrTxt": "Н/Д"}
     btc_qv = next((x["qv"] for x in cryptos_all if x["sym"] == "BTCUSDT"), 0.0)
@@ -987,7 +992,8 @@ def main():
     if (not is_toxic) and btc_1d and btc_4h and btc_1h and 0 <= btc_ctx["atrPct"] <= max_atr:
         oi_reg = btc_agg["regime"] if btc_agg else "NONE"
         oi_tag = f"({btc_agg['src']} {btc_agg['oiChg']:+.2f}%)" if btc_agg else ""
-        tfs_btc = [("4H", btc_4h), ("1H", btc_1h)] + ([("15M", btc_15)] if btc_15m else [])
+        # v20.2 аудит: 1H BTC PRO отключён (WR 16.7%, SL 66.7%, PF 0.39); оставлено чистое 4H-ядро (6W/0L, +11.4R!)
+        tfs_btc = [("4H", btc_4h)] + ([("15M", btc_15)] if btc_15m else [])
         for tf_name, c_e in tfs_btc:
             if len(c_e) < 40:
                 continue
@@ -1101,7 +1107,7 @@ def main():
                 ext_vr_ok = (agg is None) or (agg.get("extVolR") is None) or (agg["extVolR"] >= 0.85)
                 has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and agg["aggCvd"] != "DOWN" and ext_vr_ok)
                 ext_v_s = f" | ExtVol:{agg['extVolR']}x" if (agg and agg.get("extVolR") is not None) else ""
-                if has_oi or (not strict_oi_l) or show_b:
+                if has_oi or (not strict_oi_l):  # v20.2: ранг B без OI в LONG отключён (SL 71%, -14.1R!)
                     tag = f"\U0001f525 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%{ext_v_s}), " if has_oi else "Без OI (на заметку), "
                     cl_sig = {
                         "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
@@ -1135,11 +1141,11 @@ def main():
 
         # 1C-SMC (v19.5 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 2.84, DD 3.1R!)
         smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=35, int_len=5) if len(c4h) >= 50 else None
-        if cl_sig is None and smc4 and smc4["longIntBos"] and min_stop <= smc4["longIntBos"]["stopPct"] <= max_stop:
+        if cl_sig is None and (btc4h != "DOWN" or (not strict_btc)) and smc4 and smc4["longIntBos"] and min_stop <= smc4["longIntBos"]["stopPct"] <= max_stop:
             lb = smc4["longIntBos"]
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
             has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and agg.get("oi1Chg", 0.0) > 0)
-            if has_oi or (not strict_oi_l) or show_b:
+            if has_oi or (not strict_oi_l):  # v20.2: ранг B без OI в LONG отключён (OOS SL 92%!)
                 tp_sl = lb["price"] + rr_mult * (lb["price"] - lb["stopP"])
                 be_sl = round_price(lb["price"] + 1.2 * (lb["price"] - lb["stopP"]))
                 oi_lbl = f"\U0001f3c6 [SMC 4H LONG BOS] OI:NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%), " if has_oi else "SMC 4H LONG BOS (без OI, ранг B), "
@@ -1452,8 +1458,11 @@ def main():
             sl_s, ss_s = None, None
             c15 = None
 
-            # 5. АКЦИИ LONG (ТОП-1): 15M Пробой (без запила, ATR<=100%, БУ +1.2R -> PF 1.86, WR 50%, OOS PF 3.60, DD 3.7R!)
-            if ctx["atrPct"] <= max_atr:
+            # 5. АКЦИИ LONG (ТОП-1): 15M Пробой (ленивый 15M: грузим только если цена в верхней половине 12H — экономия ~90 запросов!)
+            lb12 = c1h[-12:]
+            h12, l12 = max(x["h"] for x in lb12), min(x["l"] for x in lb12)
+            pos12 = (c1h[-1]["c"] - l12) / (h12 - l12) if h12 > l12 else 0.5
+            if ctx["atrPct"] <= max_atr and pos12 >= 0.45:
                 c15 = fetch_klines(sym, "15m", 55)
                 if c15 and len(c15) >= 45:
                     pa15 = analyze_swing_break_4h("LONG", c15, max_dist, rr_mult)
@@ -1580,9 +1589,10 @@ def main():
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
     checked_c_real = c_stat["ok"]
-    diag_s = f"v20.1 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v20.2 · К:{checked_c_real}/{len(cryptos)} · Т:{checked_t}/{len(tradfis)} · А:{checked_s}/{len(stocks)} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
-    btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | SPY(S&P500) 1H/4H: {spy1h}/{spy4h} | 1D ATR: {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
+    btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
+    spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"
     payload = {
         "secret": WEBHOOK_SECRET,
         "meta": {
@@ -1591,7 +1601,7 @@ def main():
             "checkedT": checked_t, "totalT": len(tradfis_all),
             "checkedS": checked_s, "totalS": len(stocks_all),
             "sessName": sess_name + (" (Выходной — TradFi/Акции пауза)" if (veto_tf_wknd and is_weekend) else "") + f" | {diag_s}",
-            "btcBrief": btc_brief, "sec": round(time.time() - t0, 1),
+            "btcBrief": btc_brief, "spyBrief": spy_brief, "sec": round(time.time() - t0, 1),
             "cryptoSyms": sorted([p["sym"] for p in cryptos_all]),
             "tradfiSyms": sorted([p["sym"] for p in tradfis_all] + [p["sym"] for p in stocks_all])
         },

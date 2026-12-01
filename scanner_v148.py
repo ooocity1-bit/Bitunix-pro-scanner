@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v23.3 COMMISSION-FIXED PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
+Bitunix PRO v24.2 ASYMMETRIC LUX-SANCHO PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -37,7 +37,7 @@ def get_session() -> requests.Session:
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", ad)
         s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v23.3-Scanner/1.0"})
+        s.headers.update({"User-Agent": "BitunixPRO-v24.2-Scanner/1.0"})
         _TLS.session = s
     return s
 
@@ -669,20 +669,152 @@ def analyze_cvd(candles):
     return {"dir": d, "haDir": ha_d, "bullDiv": bull_div, "bearDiv": bear_div}
 
 
-def trend_from_klines(candles, fast: int = 9, slow: int = 21) -> str:
-    if len(candles) < max(25, slow + 2):
+def luxalgo_swing_trend(candles, size: int = 35) -> str:
+    """Точный LuxAlgo SMC leg(size) + close BOS/CHoCH (Zero-Lookahead, 0 EMA) — победитель комиссии на 4H."""
+    n = len(candles)
+    if n < size + 5:
         return "FLAT"
-    closes = [x["c"] for x in candles]
-    ef, es = calc_ema(closes, fast)[-1], calc_ema(closes, slow)[-1]
-    return "UP" if ef > es * 1.001 else ("DOWN" if ef < es * 0.999 else "FLAT")
+    hi = [x["h"] for x in candles]
+    lo = [x["l"] for x in candles]
+    cl = [x["c"] for x in candles]
+    cur_leg = 0
+    sh = None
+    sl = None
+    sh_x = True
+    sl_x = True
+    bias = "FLAT"
+    for i in range(size, n):
+        w_hi = max(hi[i - size + 1: i + 1])
+        w_lo = min(lo[i - size + 1: i + 1])
+        new_leg = cur_leg
+        if hi[i - size] > w_hi:
+            new_leg = 0
+        elif lo[i - size] < w_lo:
+            new_leg = 1
+        if new_leg != cur_leg:
+            if new_leg == 0:
+                sh = hi[i - size]
+                sh_x = False
+            else:
+                sl = lo[i - size]
+                sl_x = False
+            cur_leg = new_leg
+        if (not sh_x) and (sh is not None) and cl[i] > sh:
+            sh_x = True
+            bias = "UP"
+        elif (not sl_x) and (sl is not None) and cl[i] < sl:
+            sl_x = True
+            bias = "DOWN"
+    return bias
+
+
+def sancho_smc_trend(candles, lr: int = 3, require_fvg: bool = True, wick_break: bool = True) -> str:
+    """Модель SanchoDT (Сильные/Слабые свинги + обязательный FVG-имбаланс при истинном сломе, Zero-Lookahead, 0 EMA).
+    Победитель комиссии на 1D (lr=3, wick+FVG), 1H (lr=3, wick+FVG) и 15M (lr=2, close+FVG)."""
+    n = len(candles)
+    if n < lr * 2 + 5:
+        return "FLAT"
+    hi = [x["h"] for x in candles]
+    lo = [x["l"] for x in candles]
+    cl = [x["c"] for x in candles]
+    last_sh = None
+    last_sl = None
+    strong_hl = None
+    strong_lh = None
+    bias = "FLAT"
+    for i in range(lr * 2, n):
+        p = i - lr
+        if hi[p] >= max(hi[p - lr: i + 1]):
+            last_sh = hi[p]
+            if bias == "DOWN":
+                strong_lh = hi[p]
+        if lo[p] <= min(lo[p - lr: i + 1]):
+            last_sl = lo[p]
+            if bias == "UP":
+                strong_hl = lo[p]
+        has_bull_fvg = False
+        has_bear_fvg = False
+        for k in range(max(2, i - 2), i + 1):
+            if lo[k] > hi[k - 2]:
+                has_bull_fvg = True
+            if hi[k] < lo[k - 2]:
+                has_bear_fvg = True
+        px_up = hi[i] if wick_break else cl[i]
+        px_dn = lo[i] if wick_break else cl[i]
+        up_lvl = strong_lh if (bias == "DOWN" and strong_lh is not None) else last_sh
+        dn_lvl = strong_hl if (bias == "UP" and strong_hl is not None) else last_sl
+        if (up_lvl is not None) and px_up > up_lvl:
+            if (not require_fvg) or has_bull_fvg or bias == "UP":
+                bias = "UP"
+                strong_hl = last_sl
+        elif (dn_lvl is not None) and px_dn < dn_lvl:
+            if (not require_fvg) or has_bear_fvg or bias == "DOWN":
+                bias = "DOWN"
+                strong_lh = last_sh
+    return bias
+
+
+def smc_trend_side(candles, tf_code: str = "4H", side: str = "SHORT") -> str:
+    """АСИММЕТРИЧНЫЙ движок структуры LuxAlgo x SanchoDT (ZERO EMA, ZERO LOOKAHEAD):
+    Откалиброван раздельно для растущего рынка (LONG) и падающего рынка (SHORT) по всем 468 инструментам:
+    - 1D LONG:  SanchoDT 5-bar (lr=2, wick+FVG)        [PF 2.34, SL 33.3%, OOS ∞]
+    - 1D SHORT: LuxAlgo Swing leg(5) [close]           [PF 3.21, SL 33.3%, OOS PF 7.97]
+    - 4H LONG:  SanchoDT 5-bar (lr=2, wick+FVG)        [быстрый разворот с FVG-фильтром]
+    - 4H SHORT: LuxAlgo Swing leg(35->20->10) [close]  [мин. пила 0.49%, без ложных выносов]
+    - 1H:       SanchoDT 7-bar (lr=3, wick+FVG)        [единственный положительный Edge на 1H]
+    - 15M:      SanchoDT 5-bar (lr=2, close+FVG)       [пила 1.76% — в 3.4x чище без FVG]"""
+    tf = str(tf_code or "4H").upper()
+    is_l = (str(side or "SHORT").upper() == "LONG")
+    if tf == "1D":
+        if is_l:
+            return sancho_smc_trend(candles, lr=2, require_fvg=True, wick_break=True)
+        for sz in (5, 3):
+            if len(candles) >= sz + 6:
+                b = luxalgo_swing_trend(candles, size=sz)
+                if b != "FLAT":
+                    return b
+        return sancho_smc_trend(candles, lr=3, require_fvg=True, wick_break=True)
+    if tf == "4H":
+        if is_l:
+            return sancho_smc_trend(candles, lr=2, require_fvg=True, wick_break=True)
+        for sz in (35, 20, 10):
+            if len(candles) >= sz + 6:
+                b = luxalgo_swing_trend(candles, size=sz)
+                if b != "FLAT":
+                    return b
+        return "FLAT"
+    if tf == "1H":
+        return sancho_smc_trend(candles, lr=3, require_fvg=True, wick_break=True)
+    return sancho_smc_trend(candles, lr=2, require_fvg=True, wick_break=False)
+
+
+def minor_structure_tag(candles, side: str = "SHORT") -> str:
+    """Майнер-структура SanchoDT (5-bar lr=2 + FVG): показывает синхронизацию внутренней структуры с внешней Swing-структурой."""
+    m = sancho_smc_trend(candles, lr=2, require_fvg=True, wick_break=True)
+    want = "UP" if str(side).upper() == "LONG" else "DOWN"
+    if m == want:
+        return f"Minor:{m}\u2705"
+    if m == "FLAT":
+        return "Minor:FLAT"
+    return f"Sub:{m}\u26a0"
+
+
+def smc_trend_from_klines(candles, tf_code: str = "4H") -> str:
+    return smc_trend_side(candles, tf_code=tf_code, side="SHORT")
+
+
+def trend_from_klines(candles, fast: int = 9, slow: int = 21) -> str:
+    """Обёртка совместимости -> адаптированный LuxAlgo x SanchoDT по ТФ (4H если slow>=40, иначе 1H)."""
+    return smc_trend_from_klines(candles, "4H" if slow >= 40 else "1H")
 
 
 def get_context_4h1d(c1d, c4h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False):
     """Быстрый контекст по 1D+4H без запроса 1H (экономит ~400 HTTP-запросов Bitunix без единого пропуска)."""
     if (not c1d) or (not c4h) or len(c1d) < 7 or len(c4h) < 10:
         return None
-    dc = [x["c"] for x in c1d[:-1]] if len(c1d) >= 22 else [x["c"] for x in c1d]
-    df, ds = calc_ema(dc, 7)[-1], calc_ema(dc, 21)[-1]
+    d1_bars = c1d[:-1] if len(c1d) >= 12 else c1d
+    d1_up_smc = (smc_trend_side(d1_bars, "1D", "LONG") == "UP")
+    d1_dn_smc = (smc_trend_side(d1_bars, "1D", "SHORT") == "DOWN")
     a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
     day_bar = c1d[-1]
     today_tr = max(0.0, day_bar["h"] - day_bar["l"])
@@ -696,14 +828,15 @@ def get_context_4h1d(c1d, c4h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: 
         return None
     price = c4h[-1]["c"]
     pos4 = (price - lo4) / (hi4 - lo4)
-    return {"atrPct": atr_pct, "atr5d": a1d, "todayTr": today_tr, "atrTxt": atr_txt, "d1Up": df > ds, "d1Dn": df < ds, "pos4": pos4}
+    return {"atrPct": atr_pct, "atr5d": a1d, "todayTr": today_tr, "atrTxt": atr_txt, "d1Up": d1_up_smc, "d1Dn": d1_dn_smc, "pos4": pos4}
 
 
 def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: bool = False):
     if (not c1d) or (not c4h) or (not c1h) or len(c1d) < 7 or len(c4h) < 10 or len(c1h) < 22:
         return None
-    dc = [x["c"] for x in c1d[:-1]] if len(c1d) >= 22 else [x["c"] for x in c1d]
-    df, ds = calc_ema(dc, 7)[-1], calc_ema(dc, 21)[-1]
+    d1_bars = c1d[:-1] if len(c1d) >= 12 else c1d
+    d1_up_smc = (smc_trend_side(d1_bars, "1D", "LONG") == "UP")
+    d1_dn_smc = (smc_trend_side(d1_bars, "1D", "SHORT") == "DOWN")
     a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
     day_bar = c1d[-1]
     today_tr = max(0.0, day_bar["h"] - day_bar["l"])
@@ -711,8 +844,7 @@ def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.
         return None
     atr_pct = (today_tr / a1d) * 100.0
     atr_txt = f"{int(round(atr_pct))}% ({fmt_atr_num(today_tr)}/{fmt_atr_num(a1d)})"
-    hc = [x["c"] for x in c1h]
-    hf, hs = calc_ema(hc, 9)[-1], calc_ema(hc, 21)[-1]
+    h1_smc = smc_trend_from_klines(c1h, "1H")
     a1h = calc_atr(c1h, 14)[-1]
     lb4 = c4h[-25:]
     hi4, lo4 = max(x["h"] for x in lb4), min(x["l"] for x in lb4)
@@ -721,7 +853,7 @@ def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.
     pos4 = (price - lo4) / (hi4 - lo4)
     b_slice = c1h[-7:-1]
     base1h = (max(x["h"] for x in b_slice) - min(x["l"] for x in b_slice)) <= (a1h * 1.65)
-    return {"atrPct": atr_pct, "atr5d": a1d, "todayTr": today_tr, "atrTxt": atr_txt, "d1Up": df > ds, "d1Dn": df < ds, "h1Up": hf > hs, "h1Dn": hf < hs, "pos4": pos4, "base1h": base1h}
+    return {"atrPct": atr_pct, "atr5d": a1d, "todayTr": today_tr, "atrTxt": atr_txt, "d1Up": d1_up_smc, "d1Dn": d1_dn_smc, "h1Up": h1_smc == "UP", "h1Dn": h1_smc == "DOWN", "pos4": pos4, "base1h": base1h}
 
 
 def analyze_break(direction: str, candles, max_dist_pct: float = 0.8, rr_mult: float = 2.0):
@@ -1273,6 +1405,26 @@ _OI_CACHE = {}
 _EXT_VOL_KNOWN = set()
 
 
+def _calc_adaptive_oi_wave(vals: list):
+    """Измеряет реальную волну набора OI от локального минимума за последние <=18 баров (72ч на 4H) + 24ч (6 баров) + 12ч (3 бара) + 1 бар."""
+    clean = [float(x) for x in vals if x is not None and float(x) > 0]
+    if len(clean) < 4:
+        return None
+    cur = clean[-1]
+    prev1 = clean[-2]
+    v3 = clean[-4]
+    v6 = clean[-7] if len(clean) >= 7 else clean[0]
+    win = clean[-19:] if len(clean) >= 19 else clean
+    min_v = min(win)
+    min_idx = win.index(min_v)
+    acc_bars = (len(win) - 1) - min_idx
+    acc_pct = ((cur - min_v) / min_v * 100.0) if min_v > 0 else 0.0
+    chg3 = ((cur - v3) / v3 * 100.0) if v3 > 0 else 0.0
+    chg6 = ((cur - v6) / v6 * 100.0) if v6 > 0 else 0.0
+    chg1 = ((cur - prev1) / prev1 * 100.0) if prev1 > 0 else 0.0
+    return {"chg3": chg3, "chg6": chg6, "chg1": chg1, "accPct": acc_pct, "accBars": acc_bars}
+
+
 def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback_p_up: bool = None, bitunix_cvd: str = "FLAT"):
     """Мультибиржевой OI + реальный Taker CVD + проверка объёма: Coinalyze (Binance+Bybit) + OKX + Gate + Bitget."""
     if _EXT_VOL_KNOWN and (sym not in _EXT_VOL_KNOWN) and (not COINALYZE_API_KEY):
@@ -1288,7 +1440,7 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
     bg_iv = "15m" if tf_label == "15M" else ("4H" if tf_label == "4H" else "1H")
     iv_sec = 900 if tf_label == "15M" else (14400 if tf_label == "4H" else 3600)
 
-    oi_chgs, oi1_chgs, srcs = [], [], []
+    oi_chgs, oi1_chgs, oi24_chgs, acc_pcts, acc_bars_l, srcs = [], [], [], [], [], []
     p_votes, cvd_votes, ext_vrs = [], [], []
     if bitunix_cvd in ("UP", "DOWN"):
         cvd_votes.append(1 if bitunix_cvd == "UP" else -1)
@@ -1297,7 +1449,7 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
     if COINALYZE_API_KEY and (not _CZ_DISABLED):
         cz_iv = "15min" if tf_label == "15M" else ("4hour" if tf_label == "4H" else "1hour")
         now_s = int(time.time())
-        t_from_oi = now_s - iv_sec * 10
+        t_from_oi = now_s - iv_sec * 22
         t_from_cvd = now_s - iv_sec * 24
         m_cz = _CZ_MARKETS.get(sym) or {}
         cz_list = [m_cz[k] for k in ("Bin", "Byb") if k in m_cz]
@@ -1310,16 +1462,15 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
                 for entry in j_cz_oi:
                     hist = entry.get("history") or []
                     closed_h = [x for x in hist if int(x.get("t") or 0) + iv_sec <= now_s]
-                    if len(closed_h) >= 4:
-                        v0 = float(closed_h[-4].get("c") or 0)
-                        vp = float(closed_h[-2].get("c") or 0)
-                        v1 = float(closed_h[-1].get("c") or 0)
-                        if v0 > 0:
-                            oi_chgs.append((v1 - v0) / v0 * 100.0)
-                            tag_ex = "Bin" if str(entry.get("symbol", "")).endswith(".A") else "Byb"
-                            srcs.append(tag_ex)
-                        if vp > 0:
-                            oi1_chgs.append((v1 - vp) / vp * 100.0)
+                    w_cz = _calc_adaptive_oi_wave([x.get("c") for x in closed_h])
+                    if w_cz:
+                        oi_chgs.append(w_cz["chg3"])
+                        oi1_chgs.append(w_cz["chg1"])
+                        oi24_chgs.append(w_cz["chg6"])
+                        acc_pcts.append(w_cz["accPct"])
+                        acc_bars_l.append(w_cz["accBars"])
+                        tag_ex = "Bin" if str(entry.get("symbol", "")).endswith(".A") else "Byb"
+                        srcs.append(tag_ex)
             j_cz_ohlcv = _cz_get("ohlcv-history", {"symbols": cz_syms, "interval": cz_iv, "from": t_from_cvd, "to": now_s})
             if isinstance(j_cz_ohlcv, list):
                 for entry in j_cz_ohlcv:
@@ -1344,29 +1495,31 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
                                     _CZ_VOL24.setdefault(sym, {})[ex_nm] = v24_cz
 
     # 2. OKX + Gate.io + Bitget (всегда работают без ключей с US IP GitHub Actions)
-    j_okx_oi = get_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId={okx_inst}&period={okx_per}&limit=8", 6)
-    j_gate_oi = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract={gate_con}&interval={gate_iv}&limit=8", 6)
+    j_okx_oi = get_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId={okx_inst}&period={okx_per}&limit=20", 6)
+    j_gate_oi = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract={gate_con}&interval={gate_iv}&limit=20", 6)
     j_okx_c = get_json(f"https://www.okx.com/api/v5/market/candles?instId={okx_inst}&bar={okx_per}&limit=20", 6)
     j_gate_c = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={gate_con}&interval={gate_iv}&limit=20", 6)
     j_bg_c = get_json(f"https://api.bitget.com/api/v2/mix/market/candles?symbol={sym}&productType=USDT-FUTURES&granularity={bg_iv}&limit=20", 6)
 
     if j_okx_oi and isinstance(j_okx_oi.get("data"), list) and len(j_okx_oi["data"]) >= 4:
         arr = list(reversed(j_okx_oi["data"]))
-        v0, v_prev, v1 = float(arr[-4][1]), float(arr[-2][1]), float(arr[-1][1])
-        if v0 > 0:
-            oi_chgs.append((v1 - v0) / v0 * 100.0)
+        w_okx = _calc_adaptive_oi_wave([r[1] for r in arr if len(r) > 1])
+        if w_okx:
+            oi_chgs.append(w_okx["chg3"])
+            oi1_chgs.append(w_okx["chg1"])
+            oi24_chgs.append(w_okx["chg6"])
+            acc_pcts.append(w_okx["accPct"])
+            acc_bars_l.append(w_okx["accBars"])
             srcs.append("OKX")
-        if v_prev > 0:
-            oi1_chgs.append((v1 - v_prev) / v_prev * 100.0)
     if isinstance(j_gate_oi, list) and len(j_gate_oi) >= 4:
-        v0 = float(j_gate_oi[-4].get("open_interest") or 0)
-        v_prev = float(j_gate_oi[-2].get("open_interest") or 0)
-        v1 = float(j_gate_oi[-1].get("open_interest") or 0)
-        if v0 > 0:
-            oi_chgs.append((v1 - v0) / v0 * 100.0)
+        w_gt = _calc_adaptive_oi_wave([x.get("open_interest") for x in j_gate_oi])
+        if w_gt:
+            oi_chgs.append(w_gt["chg3"])
+            oi1_chgs.append(w_gt["chg1"])
+            oi24_chgs.append(w_gt["chg6"])
+            acc_pcts.append(w_gt["accPct"])
+            acc_bars_l.append(w_gt["accBars"])
             srcs.append("Gate")
-        if v_prev > 0:
-            oi1_chgs.append((v1 - v_prev) / v_prev * 100.0)
 
     if not oi_chgs:
         with _OI_CACHE_LOCK:
@@ -1414,8 +1567,14 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
         regime = "LONG_LIQ"
 
     oi1_chg = round(sum(oi1_chgs) / len(oi1_chgs), 2) if oi1_chgs else 0.0
+    oi24_chg = round(sum(oi24_chgs) / len(oi24_chgs), 2) if oi24_chgs else oi_chg
+    acc_pct = round(sum(acc_pcts) / len(acc_pcts), 2) if acc_pcts else max(0.0, oi_chg)
+    acc_bars = int(round(sum(acc_bars_l) / len(acc_bars_l))) if acc_bars_l else 3
+    acc_h = acc_bars * (4 if tf_label == "4H" else (1 if tf_label == "1H" else 0.25))
     res_oi = {
-        "oiChg": oi_chg, "oi1Chg": oi1_chg, "regime": regime, "src": "+".join(srcs),
+        "oiChg": oi_chg, "oi1Chg": oi1_chg, "oi24Chg": oi24_chg,
+        "accPct": acc_pct, "accBars": acc_bars, "accHours": int(round(acc_h)),
+        "regime": regime, "src": "+".join(srcs),
         "aggCvd": agg_cvd, "extVolR": ext_vol_r, "volCnt": vol_cnt
     }
     with _OI_CACHE_LOCK:
@@ -1503,7 +1662,7 @@ def main():
     stocks = [p for p in stocks_all if p["qv"] >= min_vol_t] if min_vol_t > 0 else stocks_all
 
     btc_1d = fetch_klines("BTCUSDT", "1d", 35)
-    btc_4h = fetch_klines("BTCUSDT", "4h", 120)
+    btc_4h = fetch_klines("BTCUSDT", "4h", 200)
     btc_1h = fetch_klines("BTCUSDT", "1h", 60)
     btc_15 = fetch_klines("BTCUSDT", "15m", 55) if btc_15m else []
     spy_1d = fetch_klines("SPYUSDT", "1d", 35)
@@ -1512,7 +1671,9 @@ def main():
     qqq_1h = fetch_klines("QQQUSDT", "1h", 60)
     qqq_4h = fetch_klines("QQQUSDT", "4h", 60)
 
-    btc1h, btc4h = trend_from_klines(btc_1h, 9, 21), trend_from_klines(btc_4h, 20, 50)
+    btc1h = smc_trend_side(btc_1h, "1H", "SHORT")
+    btc4h = smc_trend_side(btc_4h, "4H", "SHORT")
+    btc4h_long = smc_trend_side(btc_4h, "4H", "LONG")
     spy1h, spy4h = trend_from_klines(spy_1h, 9, 21), trend_from_klines(spy_4h, 20, 50)
     qqq1h, qqq4h = trend_from_klines(qqq_1h, 9, 21), trend_from_klines(qqq_4h, 20, 50)
     spy_ctx = (get_context(spy_1h[-1]["c"], spy_1d, spy_4h, spy_1h, atr_lo, atr_hi, is_tradfi=True) if (spy_1d and spy_4h and spy_1h) else None) or {"atrTxt": "Н/Д"}
@@ -1639,7 +1800,7 @@ def main():
                     }
 
         # 1D (v22.5 PRO, зеркало 2.0): КРИПТО LONG 4H СВИНГ-ПРОБОЙ (1D↑ + BTC4H≠↓ + OI:NEW_LONGS>=+1.5% + oi1>0 -> PF 2.21, +10.6R, DD 3.4R; убыточный 1B отключён!)
-        btc4_ok_l = (btc4h != "DOWN") or (not strict_btc)
+        btc4_ok_l = (btc4h_long != "DOWN") or (not strict_btc)
         if cl_sig is None and btc4_ok_l and ctx["d1Up"] and ctx["atrPct"] <= atr_cap_v23 and len(c4h) >= 40:
             pa4l = analyze_swing_break_4h("LONG", c4h, 0.0, rr_mult)
             if pa4l and (not pa4l["mChop"]) and max(min_stop, 1.5) <= pa4l["stopPct"] <= max_stop:
@@ -1650,14 +1811,19 @@ def main():
                 oi1_val = agg.get("oi1Chg", 0.0) if agg else 0.0
                 ext_vr_l = agg.get("extVolR") if agg else None
                 vol_ok_l = (ext_vr_l is None) or (ext_vr_l >= 0.85)
-                has_elite_l = bool(agg and agg["regime"] == "NEW_LONGS" and oi_val >= 1.5 and oi1_val > 0 and vol_ok_l)
+                oi24_l = agg.get("oi24Chg", 0.0) if agg else 0.0
+                acc_p_l = agg.get("accPct", 0.0) if agg else 0.0
+                acc_b_l = agg.get("accBars", 0) if agg else 0
+                acc_h_l = agg.get("accHours", 0) if agg else 0
+                oi_wave_ok_l = (oi24_l >= 2.0) or (acc_b_l >= 3 and acc_p_l >= 3.0)
+                has_elite_l = bool(agg and agg["regime"] == "NEW_LONGS" and oi_wave_ok_l and oi1_val > 0 and vol_ok_l)
                 if has_elite_l or (not strict_oi_l):
                     tp_4l = pa4l["price"] + rr_mult * (pa4l["price"] - pa4l["stopP"])
                     be_4l = round_price(pa4l["price"] + 1.2 * (pa4l["price"] - pa4l["stopP"]))
                     agg_cvd_l = agg.get("aggCvd", cvd4l) if agg else cvd4l
                     cvd_tag = "CVD↑" if agg_cvd_l == "UP" else ("Поглощение CVD↓" if agg_cvd_l == "DOWN" else "CVD→")
                     v_tag_l = f" | Объём:{ext_vr_l:.2f}x ({agg.get('volCnt', 0)}б)" if ext_vr_l is not None else ""
-                    oi_lbl = f"\U0001f3c6 [ТОП-1 4H LONG] OI:NEW_LONGS ({agg['src']} {oi_val:+.2f}%) + {cvd_tag}{v_tag_l}, " if has_elite_l else f"4H Пробой LONG (слабый OI {oi_val:+.2f}%), "
+                    oi_lbl = f"\U0001f3c6 [ТОП-1 4H LONG] OI Набор {acc_h_l}ч ({agg['src']} +{acc_p_l:.1f}% | 24ч:{oi24_l:+.1f}%) + {cvd_tag}{v_tag_l}, " if has_elite_l else f"4H Пробой LONG (слабый OI {oi24_l:+.1f}%), "
                     cl_sig = {
                         "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
                         "status": ("ВХОД: Рынок (4H LONG)" if pa4l["rank"] == 1 else pa4l["status"]) if has_elite_l else (pa4l["status"] + " (Слабый OI)"),
@@ -1665,13 +1831,13 @@ def main():
                         "price": round_price(pa4l["price"]), "lvl": round_price(pa4l["lvl"]),
                         "stopP": round_price(pa4l["stopP"]), "tpP": round_price(tp_4l), "stopPct": round(pa4l["stopPct"], 2),
                         "distPct": pa4l["distPct"],
-                        "pluses": f"{oi_lbl}Вход: Рынок | БУ +1.2R: {be_4l} | BTC4H≠↓, 1D↑, ATR:{ctx['atrTxt']}, Стоп:{pa4l['stopPct']:.1f}%",
+                        "pluses": f"{oi_lbl}Вход: Рынок | БУ +1.2R: {be_4l} | BTC4H≠↓, 1D↑, {minor_structure_tag(c4h, 'LONG')}, ATR:{ctx['atrTxt']}, Стоп:{pa4l['stopPct']:.1f}%",
                         "minuses": "Чисто" if has_elite_l else "OI NEW_LONGS < +1.5%"
                     }
 
         # 1C-SMC (v19.5 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 2.84, DD 3.1R!)
         smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=35, int_len=5) if len(c4h) >= 50 else None
-        if cl_sig is None and ctx["atrPct"] <= atr_cap_v23 and (btc4h != "DOWN" or (not strict_btc)) and smc4 and smc4["longIntBos"] and min_stop <= smc4["longIntBos"]["stopPct"] <= max_stop:
+        if cl_sig is None and ctx["atrPct"] <= atr_cap_v23 and (btc4h_long != "DOWN" or (not strict_btc)) and smc4 and smc4["longIntBos"] and min_stop <= smc4["longIntBos"]["stopPct"] <= max_stop:
             lb = smc4["longIntBos"]
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
             vr_1c = agg.get("extVolR") if agg else None
@@ -1705,19 +1871,24 @@ def main():
                 ext_vr_s = agg.get("extVolR") if agg else None
                 vol_ok_s = (ext_vr_s is None) or (ext_vr_s >= 0.85)
                 agg_cvd_s = agg.get("aggCvd", cvd4s) if agg else cvd4s
-                is_top_ns = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.5 and oi1_val > 0 and vol_ok_s)
-                is_trap = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.0 and oi1_val > 0 and agg_cvd_s == "UP" and vol_ok_s)
+                oi24_s = agg.get("oi24Chg", 0.0) if agg else 0.0
+                acc_p_s = agg.get("accPct", 0.0) if agg else 0.0
+                acc_b_s = agg.get("accBars", 0) if agg else 0
+                acc_h_s = agg.get("accHours", 0) if agg else 0
+                oi_wave_ok_s = (oi24_s >= 2.0) or (acc_b_s >= 3 and acc_p_s >= 3.0)
+                is_top_ns = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_wave_ok_s and oi1_val > 0 and vol_ok_s)
+                is_trap = bool(agg and agg["regime"] == "NEW_SHORTS" and (oi24_s >= 1.5 or acc_p_s >= 2.5) and oi1_val > 0 and agg_cvd_s == "UP" and vol_ok_s)
                 has_elite = is_top_ns or is_trap
                 if has_elite or (not strict_oi_s) or show_b:
                     tp_4s = pa4s["price"] - rr_mult * (pa4s["stopP"] - pa4s["price"])
                     be_4s = round_price(pa4s["price"] - 1.2 * (pa4s["stopP"] - pa4s["price"]))
                     v_tag_s = f" | Объём:{ext_vr_s:.2f}x ({agg.get('volCnt', 0)}б)" if ext_vr_s is not None else ""
                     if is_trap:
-                        oi_lbl = f"\U0001f3c6 [ТОП-1 ЛОВУШКА] OI:NEW_SHORTS ({agg['src']} {oi_val:+.2f}%) + CVD↑{v_tag_s}, "
+                        oi_lbl = f"\U0001f3c6 [ТОП-1 ЛОВУШКА] OI Набор {acc_h_s}ч ({agg['src']} +{acc_p_s:.1f}%) + CVD↑{v_tag_s}, "
                     elif is_top_ns:
-                        oi_lbl = f"\U0001f3c6 [ТОП-1 4H] OI:NEW_SHORTS ({agg['src']} {oi_val:+.2f}%){v_tag_s}, "
+                        oi_lbl = f"\U0001f3c6 [ТОП-1 4H] OI Набор {acc_h_s}ч ({agg['src']} +{acc_p_s:.1f}% | 24ч:{oi24_s:+.1f}%){v_tag_s}, "
                     else:
-                        oi_lbl = f"4H Пробой (слабый OI {oi_val:+.2f}%, ранг B), "
+                        oi_lbl = f"4H Пробой (слабый OI {oi24_s:+.1f}%, ранг B), "
                     cs_sig = {
                         "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
                         "status": "ВХОД: Рынок (4H ТОП-1)" if has_elite else (pa4s["status"] + " (Слабый OI)"),
@@ -1725,7 +1896,7 @@ def main():
                         "price": round_price(pa4s["price"]), "lvl": round_price(pa4s["lvl"]),
                         "stopP": round_price(pa4s["stopP"]), "tpP": round_price(tp_4s), "stopPct": round(pa4s["stopPct"], 2),
                         "distPct": pa4s["distPct"],
-                        "pluses": f"{oi_lbl}Вход: Рынок | БУ +1.2R: {be_4s} | BTC4H↓, 1D↓, ATR:{ctx['atrTxt']}, Стоп:{pa4s['stopPct']:.1f}%",
+                        "pluses": f"{oi_lbl}Вход: Рынок | БУ +1.2R: {be_4s} | BTC4H↓, 1D↓, {minor_structure_tag(c4h, 'SHORT')}, ATR:{ctx['atrTxt']}, Стоп:{pa4s['stopPct']:.1f}%",
                         "minuses": (("Перегрет ATR (>80%)" if ctx["atrPct"] > 80.0 else "Чисто") if has_elite else ("OI NEW_SHORTS < +1.5%" + (", Перегрет ATR (>80%)" if ctx["atrPct"] > 80.0 else "")))
                     }
 
@@ -2133,10 +2304,10 @@ def main():
     cz_live = bool(COINALYZE_API_KEY and (not _CZ_DISABLED) and (cz_bin_n + cz_byb_n > 0))
     ex_tags = list(_LIVE_EX_OK) + (["Bin"] if cz_bin_n > 0 else []) + (["Byb"] if cz_byb_n > 0 else []) + ["Bitunix"]
     cz_lbl = f"CZ:ON({cz_bin_n}Bin/{cz_byb_n}Byb)" if cz_live else ("CZ:ERR" if _CZ_DISABLED else "CZ:OFF")
-    diag_s = f"v23.3 · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v24.2(AsymSMC+Minor+OI) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
-    btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
-    spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"
+    btc_brief = f"BTC(SMC) 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
+    spy_brief = f"SPY(SMC) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"
     eval_results = evaluate_pending_signals(pending_eval, rr_target=rr_mult) if pending_eval else {}
     payload = {
         "secret": WEBHOOK_SECRET,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v22.5 (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
+Bitunix PRO v22.6 (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -30,7 +30,7 @@ def get_session() -> requests.Session:
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", ad)
         s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v22.5-Scanner/1.0"})
+        s.headers.update({"User-Agent": "BitunixPRO-v22.6-Scanner/1.0"})
         _TLS.session = s
     return s
 
@@ -296,23 +296,187 @@ def get_json(url: str, timeout: int = 10, retries: int = 4):
 
 def load_sheet_config():
     cfg = dict(DEFAULT_CFG)
+    pending_eval = []
     if not WEBHOOK_URL:
-        return cfg
+        return cfg, pending_eval
     for attempt in range(3):
         try:
-            r = get_session().get(WEBHOOK_URL, params={"action": "config", "secret": WEBHOOK_SECRET}, timeout=18)
+            r = get_session().get(WEBHOOK_URL, params={"action": "config", "secret": WEBHOOK_SECRET}, timeout=22)
             if r.status_code == 200:
                 j = r.json()
                 if isinstance(j, dict) and j.get("ok") and isinstance(j.get("config"), dict):
                     cfg.update(j["config"])
-                    print("Loaded config from Sheet ⚙️ НАСТРОЙКИ:", cfg)
-                    return cfg
+                    if isinstance(j.get("pendingEval"), list):
+                        pending_eval = j["pendingEval"]
+                    print("Loaded config from Sheet \u2699\ufe0f НАСТРОЙКИ:", cfg, f"| pendingEval: {len(pending_eval)}")
+                    return cfg, pending_eval
         except Exception as e:
             print(f"Config fetch attempt {attempt + 1} failed:", e)
         if attempt < 2:
             time.sleep(2.0 * (attempt + 1))
     print("Config fetch fallback to defaults")
-    return cfg
+    return cfg, pending_eval
+
+
+def evaluate_one_signal(sig: dict, candles: list, now_ms: int, rr_target: float = 2.0) -> str:
+    """Честная свечная проверка отработки сигнала (SL-First, Zero-Illusion, MFE, БУ +1R, TTL)."""
+    try:
+        entry = float(sig.get("entry") or 0.0)
+        stop_pct = float(sig.get("stopPct") or 0.0)
+        first_ts = int(sig.get("firstTsMs") or 0)
+    except Exception:
+        return "\u26aa Нет ТВХ/SL"
+    if entry <= 0.0 or stop_pct <= 0.0 or first_ts <= 0:
+        return "\u26aa Нет ТВХ/SL"
+    risk = entry * (stop_pct / 100.0)
+    if risk <= 0.0:
+        return "\u26aa Нет ТВХ/SL"
+
+    side = str(sig.get("side") or "LONG").upper()
+    is_long = (side != "SHORT")
+    tf = str(sig.get("tf") or "1H").upper()
+    is_ready = bool(sig.get("isReady", False))
+    rr_tgt = max(1.5, min(5.0, float(rr_target or 2.0)))
+
+    if "15" in tf:
+        ttl_ms = 24 * 3600 * 1000
+        ready_ttl_ms = 12 * 3600 * 1000
+    elif "4H" in tf:
+        ttl_ms = 72 * 3600 * 1000
+        ready_ttl_ms = 36 * 3600 * 1000
+    else:
+        ttl_ms = 48 * 3600 * 1000
+        ready_ttl_ms = 24 * 3600 * 1000
+
+    if is_long:
+        sl_price = entry - risk
+        tp_price = entry + rr_tgt * risk
+    else:
+        sl_price = entry + risk
+        tp_price = entry - rr_tgt * risk
+
+    # Zero-Lookahead старт: не берем свечу, начавшуюся задолго до появления сигнала
+    # (допуск <= 2 мин на задержку записи скана в начале 15м бара)
+    iv_15m = 900000
+    rem = first_ts % iv_15m
+    start_t = (first_ts - rem) if rem <= 120000 else first_ts
+    end_t = first_ts + ttl_ms
+
+    bars = [b for b in (candles or []) if b.get("t", 0) >= start_t and b.get("t", 0) <= end_t]
+    bars.sort(key=lambda x: x["t"])
+
+    if not bars:
+        elapsed_ms = max(0, now_ms - first_ts)
+        if is_ready and elapsed_ms >= ready_ttl_ms:
+            return "\u26aa НЕ АКТИВИРОВАН"
+        if elapsed_ms >= ttl_ms:
+            return "\u23f1 ИСТЁК (нет свечей)"
+        return "\u23f3 Ждёт ТВХ" if is_ready else "\u23f3 Ждёт свечу"
+
+    activated = not is_ready
+    max_r = 0.0
+    hit_be = False
+    last_close = entry
+    rr_lbl = f"{rr_tgt:.0f}R" if abs(rr_tgt - round(rr_tgt)) < 0.01 else f"{rr_tgt:.1f}R"
+
+    for b in bars:
+        h, l, c, bt = b["h"], b["l"], b["c"], b["t"]
+        last_close = c
+        if not activated:
+            if bt > first_ts + ready_ttl_ms:
+                return "\u26aa НЕ АКТИВИРОВАН"
+            if l <= entry <= h:
+                activated = True
+            else:
+                continue
+
+        if is_long:
+            sl_hit = (l <= sl_price)
+            tp_hit = (h >= tp_price)
+            bar_fav_r = (h - entry) / risk
+        else:
+            sl_hit = (h >= sl_price)
+            tp_hit = (l <= tp_price)
+            bar_fav_r = (entry - l) / risk
+
+        # ЖЁСТКОЕ ПРАВИЛО SL-FIRST: если в одной свече задело и SL, и TP -> всегда СТОП!
+        if sl_hit:
+            if hit_be:
+                return f"\U0001f7e1 БУ / СТОП (макс +{max_r:.1f}R)"
+            if max_r >= 0.3:
+                return f"\u274c СТОП -1R (макс +{max_r:.1f}R)"
+            return "\u274c СТОП (-1R)"
+
+        if bar_fav_r > max_r:
+            max_r = bar_fav_r
+        if max_r >= 1.0:
+            hit_be = True
+
+        if tp_hit:
+            if max_r >= rr_tgt + 0.2:
+                return f"\u2705 TP +{rr_lbl} (макс +{max_r:.1f}R)"
+            return f"\u2705 TP (+{rr_lbl})"
+
+    elapsed_ms = max(0, now_ms - first_ts)
+    if not activated:
+        if elapsed_ms >= ready_ttl_ms:
+            return "\u26aa НЕ АКТИВИРОВАН"
+        return "\u23f3 Ждёт ТВХ"
+
+    cur_r = ((last_close - entry) / risk) if is_long else ((entry - last_close) / risk)
+    if elapsed_ms >= ttl_ms:
+        return f"\u23f1 ИСТЁК ({cur_r:+.1f}R | макс +{max_r:.1f}R)"
+    if hit_be:
+        return f"\u23f3 В работе {cur_r:+.1f}R (БУ+ | макс +{max_r:.1f}R)"
+    return f"\u23f3 В работе ({cur_r:+.1f}R | макс +{max_r:.1f}R)"
+
+
+def evaluate_pending_signals(pending_list: list, rr_target: float = 2.0) -> dict:
+    """Параллельно загружает свечи 15m (+1h для >46ч) для открытых сигналов из Истории и проверяет их отработку."""
+    results = {}
+    if not pending_list:
+        return results
+    now_ms = int(time.time() * 1000)
+    by_sym = {}
+    for sig in pending_list[:60]:
+        if not isinstance(sig, dict):
+            continue
+        sym = str(sig.get("sym") or "").strip().upper()
+        ek = str(sig.get("evalKey") or "").strip()
+        if not sym or not ek:
+            continue
+        by_sym.setdefault(sym, []).append(sig)
+
+    def _eval_sym(item):
+        sym, sigs = item
+        out_local = {}
+        try:
+            min_ts = min(int(s.get("firstTsMs") or now_ms) for s in sigs)
+            age_h = max(0.0, (now_ms - min_ts) / 3600000.0)
+            c15, f15 = fetch_klines(sym, "15m", 200, return_forming=True)
+            bars = list(c15 or [])
+            if f15:
+                bars.append(f15)
+            if age_h > 46.0:
+                c1h, f1h = fetch_klines(sym, "1h", 160, return_forming=True)
+                h_bars = list(c1h or [])
+                if f1h:
+                    h_bars.append(f1h)
+                min_15_t = bars[0]["t"] if bars else now_ms
+                older = [b for b in h_bars if b["t"] < min_15_t]
+                bars = older + bars
+            for s in sigs:
+                ek = str(s.get("evalKey") or "")
+                out_local[ek] = evaluate_one_signal(s, bars, now_ms, rr_target=rr_target)
+        except Exception as e:
+            print(f"Auto-eval error for {sym}: {e}")
+        return out_local
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for part in ex.map(_eval_sym, by_sym.items()):
+            results.update(part)
+    print(f"Auto-eval checked {len(results)} signals across {len(by_sym)} symbols")
+    return results
 
 
 def post_webhook_with_retry(payload):
@@ -982,7 +1146,7 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
 
 def main():
     t0 = time.time()
-    cfg = load_sheet_config()
+    cfg, pending_eval = load_sheet_config()
     min_vol_c = float(cfg.get("minVolCrypto", 0))
     min_vol_t = float(cfg.get("minVolTradfi", 0))
     min_vol_1h = max(0.0, float(cfg.get("minVol1h", 10000)))
@@ -1646,12 +1810,14 @@ def main():
     us_cash_lbl = "16–23 МСК" if is_us_dst else "17–00 МСК"
     tf_disp = "пауза (выходной)" if (veto_tf_wknd and is_weekend) else f"{checked_t}/{len(tradfis)}"
     st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else f"пауза (03–11/{us_cash_lbl})"
-    diag_s = f"v22.5 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v22.6 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"
+    eval_results = evaluate_pending_signals(pending_eval, rr_target=rr_mult) if pending_eval else {}
     payload = {
         "secret": WEBHOOK_SECRET,
+        "evalResults": eval_results,
         "meta": {
             "btc": f"{btc1h}/{btc4h}", "spy": f"{spy1h}/{spy4h}",
             "checkedC": checked_c_real, "totalC": len(cryptos_all),

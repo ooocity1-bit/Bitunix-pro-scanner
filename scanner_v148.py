@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v24.5 ASYMMETRIC LUX-SANCHO PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
+Bitunix PRO v24.6 ASYMMETRIC LUX-SANCHO PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -37,7 +37,7 @@ def get_session() -> requests.Session:
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", ad)
         s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v24.5-Scanner/1.0"})
+        s.headers.update({"User-Agent": "BitunixPRO-v24.6-Scanner/1.0"})
         _TLS.session = s
     return s
 
@@ -1983,6 +1983,27 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
                 }
 
+        # 2.3-LP (v24.6 PRO): 4H ЛП SHORT после сильного пампа (>=+6% за 6 баров или ATR>=80%) + рост OI >= +1.0% («ловушка на хаях», PF 1.67, OOS 1.51, DD 5.6R, Риск 0.5R)
+        if cs_sig is None and len(c4h) >= 40:
+            imp6_s = ((c4h[-1]["h"] - c4h[-7]["l"]) / c4h[-7]["l"] * 100.0) if c4h[-7]["l"] > 0 else 0.0
+            if (imp6_s >= 6.0 or ctx["atrPct"] >= 80.0) and c4h[-1]["c"] > c4h[-7]["c"]:
+                lp_s = analyze_lp("SHORT", c4h, rr_mult)
+                if lp_s and (not lp_s["mChop"]) and 0.8 <= lp_s["stopPct"] <= max_stop_c4h:
+                    agg_lp = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=True, bitunix_cvd=analyze_cvd(c4h)["dir"])
+                    if agg_lp and (agg_lp.get("oiChg") is not None) and (agg_lp["oiChg"] >= 1.0):
+                        tp_lp = lp_s["price"] - rr_mult * (lp_s["stopP"] - lp_s["price"])
+                        be_lp = round_price(lp_s["price"] - 1.2 * (lp_s["stopP"] - lp_s["price"]))
+                        cs_sig = {
+                            "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
+                            "status": "ВХОД: Рынок (4H ЛП Памп)",
+                            "rank": 1, "oiBoost": True, "warnBg": False,
+                            "price": round_price(lp_s["price"]), "lvl": round_price(lp_s["lvl"]),
+                            "stopP": round_price(lp_s["stopP"]), "tpP": round_price(tp_lp), "stopPct": round(lp_s["stopPct"], 2),
+                            "distPct": lp_s["distPct"],
+                            "pluses": f"\u26a0\ufe0f [Риск 0.5R] \U0001f3c6 [2.3 ЛП ПОСЛЕ ПАМПА] Памп +{imp6_s:.1f}% + OI:{agg_lp['src']} {agg_lp['oiChg']:+.2f}% (ловушка на хаях) | Вход: Рынок | БУ +1.2R: {be_lp} | ATR:{ctx['atrTxt']}, Стоп:{lp_s['stopPct']:.1f}%",
+                            "minuses": "Чисто"
+                        }
+
         # v22.5 PRO: правила 2C (4H ЛП, -10.5R, DD 26.5R), 2A (15M) и 2B (1H ЛП, -4.4R) отключены по Zero-Lookahead аудиту.
         if (cl_sig or cs_sig) and c15 is None:
             c15 = fetch_klines(sym, "15m", 10)
@@ -2335,7 +2356,7 @@ def main():
             if not s["pluses"].startswith("\U0001f3c6 [ЛИДЕР-"):
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
-    # v24.5 RISK BADGE: явная маркировка рекомендуемого риска по OOS-аудиту комиссии
+    # v24.6 RISK BADGE: явная маркировка рекомендуемого риска по OOS-аудиту комиссии
     _RISK_BADGE_V243 = {
         "BTC": "\U0001f6e1 [Риск 1.0R]",
         "CS":  "\U0001f6e1 [Риск 1.0R]",
@@ -2359,7 +2380,7 @@ def main():
     cz_live = bool(COINALYZE_API_KEY and (not _CZ_DISABLED) and (cz_bin_n + cz_byb_n > 0))
     ex_tags = list(_LIVE_EX_OK) + (["Bin"] if cz_bin_n > 0 else []) + (["Byb"] if cz_byb_n > 0 else []) + ["Bitunix"]
     cz_lbl = f"CZ:ON({cz_bin_n}Bin/{cz_byb_n}Byb)" if cz_live else ("CZ:ERR" if _CZ_DISABLED else "CZ:OFF")
-    diag_s = f"v24.5(AsymSMC+Minor+OI) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v24.6(AsymSMC+Minor+OI) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC(SMC) 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"SPY(SMC) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

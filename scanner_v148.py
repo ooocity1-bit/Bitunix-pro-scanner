@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v23.0 ZERO-LEAK PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
+Bitunix PRO v23.1 MULTI-EXCHANGE PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -19,6 +19,10 @@ from requests.adapters import HTTPAdapter
 BASE = "https://fapi.bitunix.com"
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
+COINALYZE_API_KEY = os.environ.get("COINALYZE_API_KEY", "").strip()
+_CZ_LOCK = threading.Lock()
+_CZ_LAST_TS = 0.0
+_CZ_DISABLED = False
 
 _TLS = threading.local()
 
@@ -30,7 +34,7 @@ def get_session() -> requests.Session:
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", ad)
         s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v23.0-Scanner/1.0"})
+        s.headers.update({"User-Agent": "BitunixPRO-v23.1-Scanner/1.0"})
         _TLS.session = s
     return s
 
@@ -970,7 +974,7 @@ def analyze_luxalgo_smc_4h(candles, swing_len: int = 35, int_len: int = 5):
 
 
 def fetch_ext_24h_volumes():
-    """Параллельный 24ч объём в USD по всем фьючерсам OKX и Gate.io (возвращает (dict, both_ok))."""
+    """Параллельный 24ч объём в USD по фьючерсам OKX + Gate.io + Bitget (возвращает (dict, all_ok))."""
     ext = {}
     j_okx = get_json("https://www.okx.com/api/v5/market/tickers?instType=SWAP", 10)
     okx_ok = bool(j_okx and isinstance(j_okx.get("data"), list) and len(j_okx["data"]) > 50)
@@ -998,7 +1002,97 @@ def fetch_ext_24h_volumes():
                         ext[sym] = ext.get(sym, 0.0) + v_usd
                 except Exception:
                     pass
+    j_bg = get_json("https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES", 10)
+    bg_ok = bool(j_bg and isinstance(j_bg.get("data"), list) and len(j_bg["data"]) > 50)
+    if bg_ok:
+        for x in j_bg["data"]:
+            sym = str(x.get("symbol") or "").upper()
+            if sym.endswith("USDT"):
+                try:
+                    v_usd = float(x.get("usdtVolume") or x.get("quoteVolume") or 0)
+                    if v_usd > 0:
+                        ext[sym] = ext.get(sym, 0.0) + v_usd
+                except Exception:
+                    pass
     return ext, (okx_ok and gate_ok)
+
+
+def _parse_bitget_candles(j, iv_sec: int = 3600):
+    if not j or not isinstance(j.get("data"), list):
+        return []
+    out = []
+    now_sec = int(time.time())
+    for r in j["data"]:
+        try:
+            t_ms = int(r[0])
+            if (t_ms // 1000) + iv_sec > now_sec:
+                continue
+            v_q = float(r[6]) if len(r) > 6 and float(r[6]) > 0 else (float(r[5]) * float(r[4]))
+            out.append({"t": t_ms, "o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4]), "v": v_q})
+        except Exception:
+            pass
+    out.sort(key=lambda x: x["t"])
+    return out
+
+
+def _cz_get(endpoint: str, params: dict, timeout: int = 8):
+    """Потокобезопасный клиент Coinalyze API v1 (лимит 40 req/min, защита от 429/401)."""
+    global _CZ_LAST_TS, _CZ_DISABLED
+    if (not COINALYZE_API_KEY) or _CZ_DISABLED:
+        return None
+    p = dict(params)
+    p["api_key"] = COINALYZE_API_KEY
+    url = f"https://api.coinalyze.net/v1/{endpoint}"
+    with _CZ_LOCK:
+        now = time.monotonic()
+        wait = 1.65 - (now - _CZ_LAST_TS)
+        if wait > 0:
+            time.sleep(wait)
+        _CZ_LAST_TS = time.monotonic()
+    try:
+        r = get_session().get(url, params=p, timeout=timeout)
+        if r.status_code == 200:
+            return r.json()
+        if r.status_code == 401:
+            _CZ_DISABLED = True
+            print("Coinalyze API key rejected (401) — fallback to OKX+Gate+Bitget")
+            return None
+        if r.status_code == 429:
+            ra = float(r.headers.get("Retry-After") or 3.0)
+            time.sleep(min(ra, 6.0))
+            return None
+    except Exception:
+        return None
+    return None
+
+
+def _analyze_coinalyze_taker_cvd(hist: list):
+    """Реальный Taker Buy/Sell CVD по полю bv (buy volume) и v (total volume) Coinalyze."""
+    if not hist or len(hist) < 10:
+        return "FLAT"
+    cum = 0.0
+    series = []
+    for x in hist:
+        try:
+            v = float(x.get("v") or 0.0)
+            bv = float(x.get("bv") or 0.0)
+            if v <= 0:
+                series.append(cum)
+                continue
+            delta = (2.0 * bv - v) if bv > 0 else 0.0
+            cum += delta
+            series.append(cum)
+        except Exception:
+            continue
+    if len(series) < 8:
+        return "FLAT"
+    e_f = calc_ema(series, 5)
+    e_s = calc_ema(series, 13)
+    if e_f[-1] > e_s[-1]:
+        return "UP"
+    if e_f[-1] < e_s[-1]:
+        return "DOWN"
+    return "FLAT"
 
 
 def _parse_okx_candles(j):
@@ -1047,8 +1141,8 @@ _EXT_VOL_KNOWN = set()
 
 
 def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback_p_up: bool = None, bitunix_cvd: str = "FLAT"):
-    """Честный агрегированный OI (в контрактах на OKX+Gate, без искажения ценой), CVD и объём свечи по 3 биржам."""
-    if _EXT_VOL_KNOWN and (sym not in _EXT_VOL_KNOWN):
+    """Мультибиржевой OI + реальный Taker CVD + проверка объёма: Coinalyze (Binance+Bybit) + OKX + Gate + Bitget."""
+    if _EXT_VOL_KNOWN and (sym not in _EXT_VOL_KNOWN) and (not COINALYZE_API_KEY):
         return None
     ckey = (sym, tf_label)
     with _OI_CACHE_LOCK:
@@ -1058,23 +1152,69 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
     okx_inst, gate_con = f"{base}-USDT-SWAP", f"{base}_USDT"
     okx_per = "15m" if tf_label == "15M" else ("4H" if tf_label == "4H" else "1H")
     gate_iv = "15m" if tf_label == "15M" else ("4h" if tf_label == "4H" else "1h")
+    bg_iv = "15m" if tf_label == "15M" else ("4H" if tf_label == "4H" else "1H")
+    iv_sec = 900 if tf_label == "15M" else (14400 if tf_label == "4H" else 3600)
 
+    oi_chgs, oi1_chgs, srcs = [], [], []
+    p_votes, cvd_votes, ext_vrs = [], [], []
+    if bitunix_cvd in ("UP", "DOWN"):
+        cvd_votes.append(1 if bitunix_cvd == "UP" else -1)
+
+    # 1. Coinalyze (Binance .A + Bybit .6): мировой OI + НАСТОЯЩИЙ Taker Buy/Sell CVD + Объём!
+    if COINALYZE_API_KEY and (not _CZ_DISABLED):
+        cz_iv = "15min" if tf_label == "15M" else ("4hour" if tf_label == "4H" else "1hour")
+        now_s = int(time.time())
+        t_from_oi = now_s - iv_sec * 10
+        t_from_cvd = now_s - iv_sec * 24
+        cz_syms = f"{base}USDT_PERP.A,{base}USDT_PERP.6"
+        j_cz_oi = _cz_get("open-interest-history", {"symbols": cz_syms, "interval": cz_iv, "from": t_from_oi, "to": now_s, "convert_to_usd": "false"})
+        if isinstance(j_cz_oi, list):
+            for entry in j_cz_oi:
+                hist = entry.get("history") or []
+                closed_h = [x for x in hist if int(x.get("t") or 0) + iv_sec <= now_s]
+                if len(closed_h) >= 4:
+                    v0 = float(closed_h[-4].get("c") or 0)
+                    vp = float(closed_h[-2].get("c") or 0)
+                    v1 = float(closed_h[-1].get("c") or 0)
+                    if v0 > 0:
+                        oi_chgs.append((v1 - v0) / v0 * 100.0)
+                        tag_ex = "Bin" if str(entry.get("symbol", "")).endswith(".A") else "Byb"
+                        srcs.append(tag_ex)
+                    if vp > 0:
+                        oi1_chgs.append((v1 - vp) / vp * 100.0)
+        j_cz_ohlcv = _cz_get("ohlcv-history", {"symbols": cz_syms, "interval": cz_iv, "from": t_from_cvd, "to": now_s})
+        if isinstance(j_cz_ohlcv, list):
+            for entry in j_cz_ohlcv:
+                hist = entry.get("history") or []
+                closed_h = [x for x in hist if int(x.get("t") or 0) + iv_sec <= now_s]
+                if len(closed_h) >= 4:
+                    p_votes.append(1 if float(closed_h[-1].get("c") or 0) >= float(closed_h[-4].get("c") or 0) else -1)
+                if len(closed_h) >= 12:
+                    t_cvd = _analyze_coinalyze_taker_cvd(closed_h)
+                    if t_cvd in ("UP", "DOWN"):
+                        # Настоящий Taker CVD (Binance/Bybit) имеет вес x2!
+                        cvd_votes.append(2 if t_cvd == "UP" else -2)
+                    kc_cz = [{"v": float(x.get("v") or 0.0)} for x in closed_h]
+                    vr_cz = _calc_vol_ratio(kc_cz)
+                    if vr_cz is not None:
+                        ext_vrs.append(vr_cz)
+
+    # 2. OKX + Gate.io + Bitget (всегда работают без ключей с US IP GitHub Actions)
     j_okx_oi = get_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId={okx_inst}&period={okx_per}&limit=8", 6)
     j_gate_oi = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract={gate_con}&interval={gate_iv}&limit=8", 6)
     j_okx_c = get_json(f"https://www.okx.com/api/v5/market/candles?instId={okx_inst}&bar={okx_per}&limit=20", 6)
     j_gate_c = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={gate_con}&interval={gate_iv}&limit=20", 6)
+    j_bg_c = get_json(f"https://api.bitget.com/api/v2/mix/market/candles?symbol={sym}&productType=USDT-FUTURES&granularity={bg_iv}&limit=20", 6)
 
-    oi_chgs, oi1_chgs, srcs = [], [], []
     if j_okx_oi and isinstance(j_okx_oi.get("data"), list) and len(j_okx_oi["data"]) >= 4:
         arr = list(reversed(j_okx_oi["data"]))
-        v0, v_prev, v1 = float(arr[-4][1]), float(arr[-2][1]), float(arr[-1][1])  # Чистый OI в контрактах
+        v0, v_prev, v1 = float(arr[-4][1]), float(arr[-2][1]), float(arr[-1][1])
         if v0 > 0:
             oi_chgs.append((v1 - v0) / v0 * 100.0)
             srcs.append("OKX")
         if v_prev > 0:
             oi1_chgs.append((v1 - v_prev) / v_prev * 100.0)
     if isinstance(j_gate_oi, list) and len(j_gate_oi) >= 4:
-        # СТРОГО чистый OI в контрактах (open_interest), без подмены на open_interest_usd!
         v0 = float(j_gate_oi[-4].get("open_interest") or 0)
         v_prev = float(j_gate_oi[-2].get("open_interest") or 0)
         v1 = float(j_gate_oi[-1].get("open_interest") or 0)
@@ -1083,33 +1223,19 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
             srcs.append("Gate")
         if v_prev > 0:
             oi1_chgs.append((v1 - v_prev) / v_prev * 100.0)
+
     if not oi_chgs:
         with _OI_CACHE_LOCK:
             _OI_CACHE[ckey] = None
         return None
 
     k_okx = _parse_okx_candles(j_okx_c)
-    gate_iv_sec = 900 if tf_label == "15M" else (14400 if tf_label == "4H" else 3600)
-    k_gate = _parse_gate_candles(j_gate_c, gate_iv_sec)
+    k_gate = _parse_gate_candles(j_gate_c, iv_sec)
+    k_bg = _parse_bitget_candles(j_bg_c, iv_sec)
 
-    # Направление цены по OKX + Gate + Bitunix (устраняет баг залипания p_up=True для монет только на Gate!)
-    p_votes = []
-    for kc in (k_okx, k_gate):
+    for kc in (k_okx, k_gate, k_bg):
         if len(kc) >= 4:
             p_votes.append(1 if kc[-1]["c"] >= kc[-4]["c"] else -1)
-    if p_votes:
-        p_up = sum(p_votes) >= 0
-    elif fallback_p_up is not None:
-        p_up = bool(fallback_p_up)
-    else:
-        return None  # Нет реальных свечей для направления цены — не угадываем!
-
-    # Параллельный CVD и всплеск объёма свечи (Bitunix + OKX + Gate)
-    cvd_votes = []
-    if bitunix_cvd in ("UP", "DOWN"):
-        cvd_votes.append(1 if bitunix_cvd == "UP" else -1)
-    ext_vrs = []
-    for kc in (k_okx, k_gate):
         if len(kc) >= 15:
             cd = analyze_cvd(kc)["dir"]
             if cd in ("UP", "DOWN"):
@@ -1117,8 +1243,17 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
         vr = _calc_vol_ratio(kc)
         if vr is not None:
             ext_vrs.append(vr)
+
+    if p_votes:
+        p_up = sum(p_votes) >= 0
+    elif fallback_p_up is not None:
+        p_up = bool(fallback_p_up)
+    else:
+        return None
+
     agg_cvd = "UP" if sum(cvd_votes) > 0 else ("DOWN" if sum(cvd_votes) < 0 else "FLAT")
     ext_vol_r = round(sum(ext_vrs) / len(ext_vrs), 2) if ext_vrs else None
+    vol_cnt = len(ext_vrs)
 
     oi_chg = round(sum(oi_chgs) / len(oi_chgs), 2)
     oi_dir = "UP" if oi_chg > min_oi_chg else ("DOWN" if oi_chg < -min_oi_chg else "FLAT")
@@ -1137,7 +1272,7 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
     oi1_chg = round(sum(oi1_chgs) / len(oi1_chgs), 2) if oi1_chgs else 0.0
     res_oi = {
         "oiChg": oi_chg, "oi1Chg": oi1_chg, "regime": regime, "src": "+".join(srcs),
-        "aggCvd": agg_cvd, "extVolR": ext_vol_r
+        "aggCvd": agg_cvd, "extVolR": ext_vol_r, "volCnt": vol_cnt
     }
     with _OI_CACHE_LOCK:
         _OI_CACHE[ckey] = res_oi
@@ -1366,12 +1501,16 @@ def main():
                 agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4l)
                 oi_val = agg["oiChg"] if (agg and agg.get("oiChg") is not None) else 0.0
                 oi1_val = agg.get("oi1Chg", 0.0) if agg else 0.0
-                has_elite_l = bool(agg and agg["regime"] == "NEW_LONGS" and oi_val >= 1.5 and oi1_val > 0)
+                ext_vr_l = agg.get("extVolR") if agg else None
+                vol_ok_l = (ext_vr_l is None) or (ext_vr_l >= 0.85)
+                has_elite_l = bool(agg and agg["regime"] == "NEW_LONGS" and oi_val >= 1.5 and oi1_val > 0 and vol_ok_l)
                 if has_elite_l or (not strict_oi_l):
                     tp_4l = pa4l["price"] + rr_mult * (pa4l["price"] - pa4l["stopP"])
                     be_4l = round_price(pa4l["price"] + 1.2 * (pa4l["price"] - pa4l["stopP"]))
-                    cvd_tag = "CVD↑" if cvd4l == "UP" else ("Поглощение CVD↓" if cvd4l == "DOWN" else "CVD→")
-                    oi_lbl = f"\U0001f3c6 [ТОП-1 4H LONG] OI:NEW_LONGS ({agg['src']} {oi_val:+.2f}%) + {cvd_tag}, " if has_elite_l else f"4H Пробой LONG (слабый OI {oi_val:+.2f}%), "
+                    agg_cvd_l = agg.get("aggCvd", cvd4l) if agg else cvd4l
+                    cvd_tag = "CVD↑" if agg_cvd_l == "UP" else ("Поглощение CVD↓" if agg_cvd_l == "DOWN" else "CVD→")
+                    v_tag_l = f" | Объём:{ext_vr_l:.2f}x ({agg.get('volCnt', 0)}б)" if ext_vr_l is not None else ""
+                    oi_lbl = f"\U0001f3c6 [ТОП-1 4H LONG] OI:NEW_LONGS ({agg['src']} {oi_val:+.2f}%) + {cvd_tag}{v_tag_l}, " if has_elite_l else f"4H Пробой LONG (слабый OI {oi_val:+.2f}%), "
                     cl_sig = {
                         "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
                         "status": ("ВХОД: Рынок (4H LONG)" if pa4l["rank"] == 1 else pa4l["status"]) if has_elite_l else (pa4l["status"] + " (Слабый OI)"),
@@ -1414,16 +1553,20 @@ def main():
                 agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4s)
                 oi_val = agg["oiChg"] if (agg and agg.get("oiChg") is not None) else 0.0
                 oi1_val = agg.get("oi1Chg", 0.0) if agg else 0.0
-                is_top_ns = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.5 and oi1_val > 0)
-                is_trap = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.0 and oi1_val > 0 and cvd4s == "UP")
+                ext_vr_s = agg.get("extVolR") if agg else None
+                vol_ok_s = (ext_vr_s is None) or (ext_vr_s >= 0.85)
+                agg_cvd_s = agg.get("aggCvd", cvd4s) if agg else cvd4s
+                is_top_ns = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.5 and oi1_val > 0 and vol_ok_s)
+                is_trap = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_val >= 1.0 and oi1_val > 0 and agg_cvd_s == "UP" and vol_ok_s)
                 has_elite = is_top_ns or is_trap
                 if has_elite or (not strict_oi_s) or show_b:
                     tp_4s = pa4s["price"] - rr_mult * (pa4s["stopP"] - pa4s["price"])
                     be_4s = round_price(pa4s["price"] - 1.2 * (pa4s["stopP"] - pa4s["price"]))
+                    v_tag_s = f" | Объём:{ext_vr_s:.2f}x ({agg.get('volCnt', 0)}б)" if ext_vr_s is not None else ""
                     if is_trap:
-                        oi_lbl = f"\U0001f3c6 [ТОП-1 ЛОВУШКА] OI:NEW_SHORTS ({agg['src']} {oi_val:+.2f}%) + CVD↑, "
+                        oi_lbl = f"\U0001f3c6 [ТОП-1 ЛОВУШКА] OI:NEW_SHORTS ({agg['src']} {oi_val:+.2f}%) + CVD↑{v_tag_s}, "
                     elif is_top_ns:
-                        oi_lbl = f"\U0001f3c6 [ТОП-1 4H] OI:NEW_SHORTS ({agg['src']} {oi_val:+.2f}%), "
+                        oi_lbl = f"\U0001f3c6 [ТОП-1 4H] OI:NEW_SHORTS ({agg['src']} {oi_val:+.2f}%){v_tag_s}, "
                     else:
                         oi_lbl = f"4H Пробой (слабый OI {oi_val:+.2f}%, ранг B), "
                     cs_sig = {
@@ -1442,7 +1585,7 @@ def main():
             ob = smc4["shortObRetest"]
             cvd_ob = analyze_cvd(c4h)
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=cvd_ob["dir"])
-            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS" and cvd_ob["haDir"] == "DOWN")
+            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS" and cvd_ob["haDir"] == "DOWN" and ((agg.get("extVolR") is None) or (agg["extVolR"] >= 0.75)))
             if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
                 tp_ob = ob["price"] - rr_mult * (ob["stopP"] - ob["price"])
                 be_ob = round_price(ob["price"] - 1.2 * (ob["stopP"] - ob["price"]))
@@ -1463,7 +1606,7 @@ def main():
             ch = smc4["shortIntChoch"]
             cvd_ch = analyze_cvd(c4h)
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=cvd_ch["dir"])
-            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS" and cvd_ch["haDir"] == "DOWN")
+            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS" and cvd_ch["haDir"] == "DOWN" and ((agg.get("extVolR") is None) or (agg["extVolR"] >= 0.75)))
             if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
                 tp_ch = ch["price"] - rr_mult * (ch["stopP"] - ch["price"])
                 be_ch = round_price(ch["price"] - 1.2 * (ch["stopP"] - ch["price"]))
@@ -1813,7 +1956,7 @@ def main():
     us_cash_lbl = "16–23 МСК" if is_us_dst else "17–00 МСК"
     tf_disp = "пауза (выходной)" if (veto_tf_wknd and is_weekend) else f"{checked_t}/{len(tradfis)}"
     st_disp = f"{checked_s}/{len(stocks)} ({'Азия' if is_asia_cash_now else 'США'})" if (is_us_cash_now or is_asia_cash_now) else f"пауза (03–11/{us_cash_lbl})"
-    diag_s = f"v23.0 · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v23.1 ({('CZ:ON' if COINALYZE_API_KEY else 'OKX+Gate+Bitget')}) · Крипта 24/7: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"S&P 500 (SPY) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

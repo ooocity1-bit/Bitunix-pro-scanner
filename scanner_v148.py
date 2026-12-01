@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v24.4 ASYMMETRIC LUX-SANCHO PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
+Bitunix PRO v24.5 ASYMMETRIC LUX-SANCHO PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -37,7 +37,7 @@ def get_session() -> requests.Session:
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", ad)
         s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v24.4-Scanner/1.0"})
+        s.headers.update({"User-Agent": "BitunixPRO-v24.5-Scanner/1.0"})
         _TLS.session = s
     return s
 
@@ -1803,11 +1803,12 @@ def main():
 
         # 1D (v22.5 PRO, зеркало 2.0): КРИПТО LONG 4H СВИНГ-ПРОБОЙ (1D↑ + BTC4H≠↓ + OI:NEW_LONGS>=+1.5% + oi1>0 -> PF 2.21, +10.6R, DD 3.4R; убыточный 1B отключён!)
         btc4_ok_l = (btc4h_long != "DOWN") or (not strict_btc)
-        if cl_sig is None and btc4_ok_l and ctx["d1Up"] and ctx["atrPct"] <= atr_cap_crypto_v244 and len(c4h) >= 40:
+        if cl_sig is None and btc4_ok_l and ctx["atrPct"] <= atr_cap_crypto_v244 and len(c4h) >= 40:
             pa4l = analyze_swing_break_4h("LONG", c4h, 0.0, rr_mult)
             if pa4l and (not pa4l["mChop"]) and 0.8 <= pa4l["stopPct"] <= max_stop_c4h:
                 p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
-                cvd4l = analyze_cvd(c4h)["dir"]
+                cvd4l_full = analyze_cvd(c4h)
+                cvd4l = cvd4l_full["dir"]
                 agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4l)
                 oi_val = agg["oiChg"] if (agg and agg.get("oiChg") is not None) else 0.0
                 oi1_val = agg.get("oi1Chg", 0.0) if agg else 0.0
@@ -1819,14 +1820,21 @@ def main():
                 acc_h_l = agg.get("accHours", 0) if agg else 0
                 oi_wave_ok_l = (oi24_l >= 1.2) or (acc_b_l >= 2 and acc_p_l >= 2.0)
                 oi1_ok_l = (oi1_val > 0) or (acc_p_l >= 2.5)
-                has_elite_l = bool(agg and agg["regime"] == "NEW_LONGS" and oi_wave_ok_l and oi1_ok_l and vol_ok_l)
+                vr_c4l = _calc_vol_ratio(c4h)
+                no_oi_l = bool((agg is None) and (vr_c4l is not None) and (vr_c4l >= 1.5) and (cvd4l_full["haDir"] == "UP"))
+                has_elite_l = bool((agg and agg["regime"] == "NEW_LONGS" and oi_wave_ok_l and oi1_ok_l and vol_ok_l) or no_oi_l)
                 if has_elite_l or (not strict_oi_l):
                     tp_4l = pa4l["price"] + rr_mult * (pa4l["price"] - pa4l["stopP"])
                     be_4l = round_price(pa4l["price"] + 1.2 * (pa4l["price"] - pa4l["stopP"]))
                     agg_cvd_l = agg.get("aggCvd", cvd4l) if agg else cvd4l
                     cvd_tag = "CVD↑" if agg_cvd_l == "UP" else ("Поглощение CVD↓" if agg_cvd_l == "DOWN" else "CVD→")
                     v_tag_l = f" | Объём:{ext_vr_l:.2f}x ({agg.get('volCnt', 0)}б)" if ext_vr_l is not None else ""
-                    oi_lbl = f"\U0001f3c6 [ТОП-1 4H LONG] OI Набор {acc_h_l}ч ({agg['src']} +{acc_p_l:.1f}% | 24ч:{oi24_l:+.1f}%) + {cvd_tag}{v_tag_l}, " if has_elite_l else f"4H Пробой LONG (слабый OI {oi24_l:+.1f}%), "
+                    if no_oi_l:
+                        oi_lbl = f"\U0001f3c6 [4H LONG VOL] Объём {vr_c4l:.2f}x + HA_CVD↑ (без OI-фида), "
+                    elif has_elite_l:
+                        oi_lbl = f"\U0001f3c6 [ТОП-1 4H LONG] OI Набор {acc_h_l}ч ({agg['src']} +{acc_p_l:.1f}% | 24ч:{oi24_l:+.1f}%) + {cvd_tag}{v_tag_l}, "
+                    else:
+                        oi_lbl = f"4H Пробой LONG (слабый OI {oi24_l:+.1f}%), "
                     cl_sig = {
                         "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
                         "status": ("ВХОД: Рынок (4H LONG)" if pa4l["rank"] == 1 else pa4l["status"]) if has_elite_l else (pa4l["status"] + " (Слабый OI)"),
@@ -1839,17 +1847,25 @@ def main():
                     }
 
         # 1C-SMC (v19.5 TOP-6): LuxAlgo 4H LONG Internal BOS (Swing↑ + OI:NEW_LONGS + БУ +1.2R -> PF 2.84, DD 3.1R!)
-        smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=35, int_len=5) if len(c4h) >= 50 else None
+        smc4 = analyze_luxalgo_smc_4h(c4h, swing_len=20, int_len=5) if len(c4h) >= 35 else None
         if cl_sig is None and ctx["atrPct"] <= atr_cap_crypto_v244 and (btc4h_long != "DOWN" or (not strict_btc)) and smc4 and smc4["longIntBos"] and 0.8 <= smc4["longIntBos"]["stopPct"] <= max_stop_c4h:
             lb = smc4["longIntBos"]
-            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=analyze_cvd(c4h)["dir"])
+            cvd_1c = analyze_cvd(c4h)
+            agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=cvd_1c["dir"])
             vr_1c = agg.get("extVolR") if agg else None
-            has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and (agg.get("oi1Chg", 0.0) > 0 or agg.get("accPct", 0.0) >= 2.5) and ((vr_1c is None) or (vr_1c >= 0.75)))
+            vr_c4_1c = _calc_vol_ratio(c4h)
+            no_oi_1c = bool((agg is None) and (vr_c4_1c is not None) and (vr_c4_1c >= 1.4) and (cvd_1c["haDir"] == "UP"))
+            has_oi = bool((agg and agg["regime"] == "NEW_LONGS" and (agg.get("oi1Chg", 0.0) > 0 or agg.get("accPct", 0.0) >= 2.5) and ((vr_1c is None) or (vr_1c >= 0.75))) or no_oi_1c)
             if has_oi or (not strict_oi_l):  # v20.2: ранг B без OI в LONG отключён (OOS SL 92%!)
                 tp_sl = lb["price"] + rr_mult * (lb["price"] - lb["stopP"])
                 be_sl = round_price(lb["price"] + 1.2 * (lb["price"] - lb["stopP"]))
                 v_1c = f" | Объём:{vr_1c:.2f}x ({agg.get('volCnt', 0)}б)" if vr_1c is not None else ""
-                oi_lbl = f"\U0001f3c6 [SMC 4H LONG BOS] OI:NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%){v_1c}, " if has_oi else "SMC 4H LONG BOS (без OI, ранг B), "
+                if no_oi_1c:
+                    oi_lbl = f"\U0001f3c6 [SMC 4H LONG BOS] Объём {vr_c4_1c:.2f}x + HA_CVD↑ (без OI-фида), "
+                elif has_oi:
+                    oi_lbl = f"\U0001f3c6 [SMC 4H LONG BOS] OI:NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%){v_1c}, "
+                else:
+                    oi_lbl = "SMC 4H LONG BOS (без OI, ранг B), "
                 cl_sig = {
                     "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
                     "status": "ВХОД: Рынок (SMC BOS)" if has_oi else "SMC BOS (Нет OI)",
@@ -1867,7 +1883,8 @@ def main():
             pa4s = analyze_swing_break_4h("SHORT", c4h, 0.0, rr_mult)
             if pa4s and (not pa4s["mChop"]) and 0.8 <= pa4s["stopPct"] <= max_stop_c4h:
                 p_up_4h = c4h[-1]["c"] >= c4h[-4]["c"]
-                cvd4s = analyze_cvd(c4h)["dir"]
+                cvd4s_full = analyze_cvd(c4h)
+                cvd4s = cvd4s_full["dir"]
                 agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=p_up_4h, bitunix_cvd=cvd4s)
                 oi_val = agg["oiChg"] if (agg and agg.get("oiChg") is not None) else 0.0
                 oi1_val = agg.get("oi1Chg", 0.0) if agg else 0.0
@@ -1880,14 +1897,18 @@ def main():
                 acc_h_s = agg.get("accHours", 0) if agg else 0
                 oi_wave_ok_s = (oi24_s >= 1.2) or (acc_b_s >= 2 and acc_p_s >= 2.0)
                 oi1_ok_s = (oi1_val > 0) or (acc_p_s >= 2.5)
+                vr_c4s = _calc_vol_ratio(c4h)
+                no_oi_s = bool((agg is None) and (vr_c4s is not None) and (vr_c4s >= 1.5) and (cvd4s_full["haDir"] == "DOWN"))
                 is_top_ns = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_wave_ok_s and oi1_ok_s and vol_ok_s)
                 is_trap = bool(agg and agg["regime"] == "NEW_SHORTS" and (oi24_s >= 1.2 or acc_p_s >= 2.0) and oi1_ok_s and agg_cvd_s == "UP" and vol_ok_s)
-                has_elite = is_top_ns or is_trap
+                has_elite = is_top_ns or is_trap or no_oi_s
                 if has_elite or (not strict_oi_s) or show_b:
                     tp_4s = pa4s["price"] - rr_mult * (pa4s["stopP"] - pa4s["price"])
                     be_4s = round_price(pa4s["price"] - 1.2 * (pa4s["stopP"] - pa4s["price"]))
                     v_tag_s = f" | Объём:{ext_vr_s:.2f}x ({agg.get('volCnt', 0)}б)" if ext_vr_s is not None else ""
-                    if is_trap:
+                    if no_oi_s:
+                        oi_lbl = f"\U0001f3c6 [4H SHORT VOL] Объём {vr_c4s:.2f}x + HA_CVD↓ (без OI-фида), "
+                    elif is_trap:
                         oi_lbl = f"\U0001f3c6 [ТОП-1 ЛОВУШКА] OI Набор {acc_h_s}ч ({agg['src']} +{acc_p_s:.1f}%) + CVD↑{v_tag_s}, "
                     elif is_top_ns:
                         oi_lbl = f"\U0001f3c6 [ТОП-1 4H] OI Набор {acc_h_s}ч ({agg['src']} +{acc_p_s:.1f}% | 24ч:{oi24_s:+.1f}%){v_tag_s}, "
@@ -1909,12 +1930,19 @@ def main():
             ob = smc4["shortObRetest"]
             cvd_ob = analyze_cvd(c4h)
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=cvd_ob["dir"])
-            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS" and cvd_ob["haDir"] == "DOWN" and ((agg.get("extVolR") is None) or (agg["extVolR"] >= 0.75)))
+            vr_c4_21 = _calc_vol_ratio(c4h)
+            no_oi_21 = bool((agg is None) and (vr_c4_21 is not None) and (vr_c4_21 >= 1.4) and (cvd_ob["haDir"] == "DOWN"))
+            has_oi = bool((agg and agg["regime"] == "NEW_SHORTS" and cvd_ob["haDir"] == "DOWN" and ((agg.get("extVolR") is None) or (agg["extVolR"] >= 0.75))) or no_oi_21)
             if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
                 tp_ob = ob["price"] - rr_mult * (ob["stopP"] - ob["price"])
                 be_ob = round_price(ob["price"] - 1.2 * (ob["stopP"] - ob["price"]))
                 v_21 = f" | Объём:{agg['extVolR']:.2f}x ({agg.get('volCnt', 0)}б)" if (agg and agg.get("extVolR") is not None) else ""
-                oi_lbl = f"\U0001f3c6 [SMC 4H OB RETEST] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%){v_21}, " if has_oi else "SMC 4H OB Retest (без OI, ранг B), "
+                if no_oi_21:
+                    oi_lbl = f"\U0001f3c6 [SMC 4H OB RETEST] Объём {vr_c4_21:.2f}x + HA_CVD↓ (без OI-фида), "
+                elif has_oi:
+                    oi_lbl = f"\U0001f3c6 [SMC 4H OB RETEST] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%){v_21}, "
+                else:
+                    oi_lbl = "SMC 4H OB Retest (без OI, ранг B), "
                 cs_sig = {
                     "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
                     "status": "ВХОД: Рынок (SMC OB)" if has_oi else "SMC OB (Нет OI)",
@@ -1931,12 +1959,19 @@ def main():
             ch = smc4["shortIntChoch"]
             cvd_ch = analyze_cvd(c4h)
             agg = fetch_agg_oi_cvd(sym, "4H", min_oi_chg, fallback_p_up=(c4h[-1]["c"] >= c4h[-4]["c"]), bitunix_cvd=cvd_ch["dir"])
-            has_oi = bool(agg and agg["regime"] == "NEW_SHORTS" and cvd_ch["haDir"] == "DOWN" and ((agg.get("extVolR") is None) or (agg["extVolR"] >= 0.75)))
+            vr_c4_22 = _calc_vol_ratio(c4h)
+            no_oi_22 = bool((agg is None) and (vr_c4_22 is not None) and (vr_c4_22 >= 1.4) and (cvd_ch["haDir"] == "DOWN"))
+            has_oi = bool((agg and agg["regime"] == "NEW_SHORTS" and cvd_ch["haDir"] == "DOWN" and ((agg.get("extVolR") is None) or (agg["extVolR"] >= 0.75))) or no_oi_22)
             if has_oi or ((cs_sig is None) and ((not strict_oi_s) or show_b)):
                 tp_ch = ch["price"] - rr_mult * (ch["stopP"] - ch["price"])
                 be_ch = round_price(ch["price"] - 1.2 * (ch["stopP"] - ch["price"]))
                 v_22 = f" | Объём:{agg['extVolR']:.2f}x ({agg.get('volCnt', 0)}б)" if (agg and agg.get("extVolR") is not None) else ""
-                oi_lbl = f"\U0001f3c6 [SMC 4H CHoCH] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%){v_22}, " if has_oi else "SMC 4H CHoCH (без OI, ранг B), "
+                if no_oi_22:
+                    oi_lbl = f"\U0001f3c6 [SMC 4H CHoCH] Объём {vr_c4_22:.2f}x + HA_CVD↓ (без OI-фида), "
+                elif has_oi:
+                    oi_lbl = f"\U0001f3c6 [SMC 4H CHoCH] OI:NEW_SHORTS ({agg['src']} {agg['oiChg']:+.2f}%){v_22}, "
+                else:
+                    oi_lbl = "SMC 4H CHoCH (без OI, ранг B), "
                 cs_sig = {
                     "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ПРОБОЙ",
                     "status": "ВХОД: Рынок (SMC CHoCH)" if has_oi else "SMC CHoCH (Нет OI)",
@@ -2289,7 +2324,7 @@ def main():
     # v23.0 ZERO-LEAK CAP: ограничиваем коррелированные пачки до ТОП-2 лучших лидеров на воронку за скан!
     for k_side in ("CL", "CS"):
         live[k_side].sort(key=lambda s: (1 if s.get("oiBoost") else 0, s.get("qv", 0) + ext_vol24.get(s.get("sym", ""), 0.0)), reverse=True)
-        live[k_side] = live[k_side][:3]
+        live[k_side] = live[k_side][:5]
         for idx, s in enumerate(live[k_side], start=1):
             if not s["pluses"].startswith("\U0001f3c6 [ЛИДЕР-"):
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
@@ -2300,7 +2335,7 @@ def main():
             if not s["pluses"].startswith("\U0001f3c6 [ЛИДЕР-"):
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
-    # v24.4 RISK BADGE: явная маркировка рекомендуемого риска по OOS-аудиту комиссии
+    # v24.5 RISK BADGE: явная маркировка рекомендуемого риска по OOS-аудиту комиссии
     _RISK_BADGE_V243 = {
         "BTC": "\U0001f6e1 [Риск 1.0R]",
         "CS":  "\U0001f6e1 [Риск 1.0R]",
@@ -2324,7 +2359,7 @@ def main():
     cz_live = bool(COINALYZE_API_KEY and (not _CZ_DISABLED) and (cz_bin_n + cz_byb_n > 0))
     ex_tags = list(_LIVE_EX_OK) + (["Bin"] if cz_bin_n > 0 else []) + (["Byb"] if cz_byb_n > 0 else []) + ["Bitunix"]
     cz_lbl = f"CZ:ON({cz_bin_n}Bin/{cz_byb_n}Byb)" if cz_live else ("CZ:ERR" if _CZ_DISABLED else "CZ:OFF")
-    diag_s = f"v24.4(AsymSMC+Minor+OI) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v24.5(AsymSMC+Minor+OI) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC(SMC) 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"SPY(SMC) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v24.6 ASYMMETRIC LUX-SANCHO PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
+Bitunix PRO v24.7 ASYMMETRIC LUX-SANCHO PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -37,7 +37,7 @@ def get_session() -> requests.Session:
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", ad)
         s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v24.6-Scanner/1.0"})
+        s.headers.update({"User-Agent": "BitunixPRO-v24.7-Scanner/1.0"})
         _TLS.session = s
     return s
 
@@ -1983,7 +1983,7 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
                 }
 
-        # 2.3-LP (v24.6 PRO): 4H ЛП SHORT после сильного пампа (>=+6% за 6 баров или ATR>=80%) + рост OI >= +1.0% («ловушка на хаях», PF 1.67, OOS 1.51, DD 5.6R, Риск 0.5R)
+        # 2.3-LP (v24.7 PRO): 4H ЛП SHORT после сильного пампа (>=+6% за 6 баров или ATR>=80%) + рост OI >= +1.0% («ловушка на хаях», PF 1.67, OOS 1.51, DD 5.6R, Риск 0.5R)
         if cs_sig is None and len(c4h) >= 40:
             imp6_s = ((c4h[-1]["h"] - c4h[-7]["l"]) / c4h[-7]["l"] * 100.0) if c4h[-7]["l"] > 0 else 0.0
             if (imp6_s >= 6.0 or ctx["atrPct"] >= 80.0) and c4h[-1]["c"] > c4h[-7]["c"]:
@@ -2356,7 +2356,7 @@ def main():
             if not s["pluses"].startswith("\U0001f3c6 [ЛИДЕР-"):
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
-    # v24.6 RISK BADGE: явная маркировка рекомендуемого риска по OOS-аудиту комиссии
+    # v24.7 RISK BADGE: явная маркировка рекомендуемого риска по OOS-аудиту комиссии
     _RISK_BADGE_V243 = {
         "BTC": "\U0001f6e1 [Риск 1.0R]",
         "CS":  "\U0001f6e1 [Риск 1.0R]",
@@ -2380,14 +2380,52 @@ def main():
     cz_live = bool(COINALYZE_API_KEY and (not _CZ_DISABLED) and (cz_bin_n + cz_byb_n > 0))
     ex_tags = list(_LIVE_EX_OK) + (["Bin"] if cz_bin_n > 0 else []) + (["Byb"] if cz_byb_n > 0 else []) + ["Bitunix"]
     cz_lbl = f"CZ:ON({cz_bin_n}Bin/{cz_byb_n}Byb)" if cz_live else ("CZ:ERR" if _CZ_DISABLED else "CZ:OFF")
-    diag_s = f"v24.6(AsymSMC+Minor+OI) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v24.7(AsymSMC+Minor+OI) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC(SMC) 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"SPY(SMC) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"
     eval_results = evaluate_pending_signals(pending_eval, rr_target=rr_mult) if pending_eval else {}
+    # v24.7: Живое обновление фактического ATR (без потолка 100% — если 200%, то 200%) и 9-биржевых объёмов у активных сигналов
+    live_updates = {}
+    if pending_eval:
+        _qv_all = {p["sym"]: float(p.get("qv") or 0.0) for p in (cryptos_all + tradfis_all + stocks_all)}
+        _seen_lu = {}
+        for _pe in pending_eval:
+            _ek = str(_pe.get("evalKey") or "")
+            _sym = str(_pe.get("sym") or "")
+            if (not _ek) or (not _sym):
+                continue
+            _ev_s = str(eval_results.get(_ek) or "")
+            if _ev_s.startswith(("✅", "\U0001f7e1", "❌")):
+                continue  # Завершённые сигналы не перезаписываем
+            if _sym not in _seen_lu:
+                _atr_live = 0
+                try:
+                    _c1d_lu = fetch_klines(_sym, "1d", 14)
+                    if _c1d_lu and len(_c1d_lu) >= 7:
+                        _a5_lu = calc_clean_daily_atr5(_c1d_lu, atr_lo_m, atr_hi_m, is_tradfi=is_tradfi(_sym))
+                        if _a5_lu > 0:
+                            _tr_lu = max(0.0, _c1d_lu[-1]["h"] - _c1d_lu[-1]["l"])
+                            _atr_live = int(round((_tr_lu / _a5_lu) * 100.0))
+                except Exception:
+                    _atr_live = 0
+                _ex_lu = {}
+                if _qv_all.get(_sym, 0.0) > 0:
+                    _ex_lu["Bitunix"] = _qv_all[_sym]
+                if not is_tradfi(_sym):
+                    for _en, _ev in (ext_by_ex.get(_sym) or {}).items():
+                        if _ev > 0: _ex_lu[_en] = _ev
+                    for _en, _ev in (_CZ_VOL24.get(_sym) or {}).items():
+                        if _ev > 0: _ex_lu[_en] = _ev
+                _tot_lu = round(sum(_ex_lu.values())) if _ex_lu else 0
+                _ex_txt_lu = " · ".join(f"{en} {fmt_vol_mb(ev)}" for en, ev in sorted(_ex_lu.items(), key=lambda kv: kv[1], reverse=True)) if _ex_lu else ""
+                _seen_lu[_sym] = {"atrPct": _atr_live, "volAll24": _tot_lu, "exVols": _ex_txt_lu}
+            if _seen_lu[_sym]["atrPct"] > 0 or _seen_lu[_sym]["volAll24"] > 0:
+                live_updates[_ek] = _seen_lu[_sym]
     payload = {
         "secret": WEBHOOK_SECRET,
         "evalResults": eval_results,
+        "liveUpdates": live_updates,
         "meta": {
             "btc": f"{btc1h}/{btc4h}", "spy": f"{spy1h}/{spy4h}",
             "checkedC": checked_c_real, "totalC": len(cryptos_all),

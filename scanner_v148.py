@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v25.0 ASYMMETRIC LUX-SANCHO PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
+Bitunix PRO v25.2 ASYMMETRIC LUX-SANCHO PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -37,7 +37,7 @@ def get_session() -> requests.Session:
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", ad)
         s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v25.0-Scanner/1.0"})
+        s.headers.update({"User-Agent": "BitunixPRO-v25.2-Scanner/1.0"})
         _TLS.session = s
     return s
 
@@ -1733,18 +1733,6 @@ def main():
                         "distPct": brk["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
                     })
             # 0B: отключён по Zero-Leakage аудиту v23.0 (WR 0%, -1.2R на 15m/1h)
-            if False and btc_ctx["d1Up"]:
-                brk_l = analyze_swing_break_4h("LONG", c_e, max_dist, rr_mult) if tf_name == "4H" else analyze_break("LONG", c_e, max_dist, rr_mult)
-                if brk_l and not brk_l["mChop"] and oi_reg == "NEW_LONGS" and btc_min_stop <= brk_l["stopPct"] <= max_stop:
-                    be_bl = round_price(brk_l["price"] + 1.2 * (brk_l["price"] - brk_l["stopP"]))
-                    pl = [f"\U0001f525 BTC LONG 1D↑ {oi_tag}", f"Вход: Рынок | БУ +1.2R: {be_bl}", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk_l['stopPct']:.1f}%"]
-                    live["BTC"].append({
-                        "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "\U0001f7e2 LONG · ПРОБОЙ",
-                        "status": brk_l["status"] + " (LONG)", "rank": brk_l["rank"], "oiBoost": True,
-                        "price": round_price(brk_l["price"]), "lvl": round_price(brk_l["lvl"]), "stopP": round_price(brk_l["stopP"]), "tpP": round_price(brk_l["tpP"]), "stopPct": round(brk_l["stopPct"], 2),
-                        "distPct": brk_l["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
-                    })
-
     MAX_SCAN_SEC = 250.0
 
     def scan_crypto_one(p):
@@ -1795,28 +1783,6 @@ def main():
             _bump_stat("saved_1h")
 
         # 1A отключён по Zero-Leakage аудиту v23.0 (WR 0% на 15m/1h; оставлено сильное 4H ядро 1D -> WR 66.7%, PF 3.66!)
-        if False and c1h is not None and atr_in_range and btc_ok_l:
-            pa = analyze_break("LONG", c1h, max_dist, rr_mult)
-            cvd_l = analyze_cvd(c1h)
-            if pa and not pa["mChop"] and pa["volRatio"] >= 1.2 and cvd_l["dir"] == "UP" and min_stop <= pa["stopPct"] <= max_stop:
-                p_up_1h = c1h[-1]["c"] >= c1h[-4]["c"]
-                agg = fetch_agg_oi_cvd(sym, "1H", min_oi_chg, fallback_p_up=p_up_1h, bitunix_cvd=cvd_l["dir"])
-                ext_vr_ok = (agg is None) or (agg.get("extVolR") is None) or (agg["extVolR"] >= 0.85)
-                has_oi = bool(agg and agg["regime"] == "NEW_LONGS" and agg["aggCvd"] != "DOWN" and ext_vr_ok)
-                ext_v_s = f" | ExtVol:{agg['extVolR']}x" if (agg and agg.get("extVolR") is not None) else ""
-                if has_oi or (not strict_oi_l):
-                    be_1a = round_price(pa["price"] + 1.2 * (pa["price"] - pa["stopP"]))
-                    tag = f"\U0001f525 AGG OI: NEW_LONGS ({agg['src']} {agg['oiChg']:+.2f}%{ext_v_s}), " if has_oi else "Без OI (на заметку), "
-                    cl_sig = {
-                        "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
-                        "status": pa["status"] if has_oi else (pa["status"] + " (Нет OI)"),
-                        "rank": pa["rank"] if has_oi else 3, "oiBoost": has_oi, "warnBg": not has_oi,
-                        "price": round_price(pa["price"]), "lvl": round_price(pa["lvl"]), "stopP": round_price(pa["stopP"]), "tpP": round_price(pa["tpP"]), "stopPct": round(pa["stopPct"], 2),
-                        "distPct": pa["distPct"],
-                        "pluses": f"{tag}CVD↑, Об≥1.2x, БУ +1.2R: {be_1a}, БЕЗ 1H базы, Fib4H:{int(ctx['pos4']*100)}%, ATR:{ctx['atrTxt']}, Стоп:{pa['stopPct']:.1f}%",
-                        "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_LONGS"
-                    }
-
         # 1D (v22.5 PRO, зеркало 2.0): КРИПТО LONG 4H СВИНГ-ПРОБОЙ (1D↑ + BTC4H≠↓ + OI:NEW_LONGS>=+1.5% + oi1>0 -> PF 2.21, +10.6R, DD 3.4R; убыточный 1B отключён!)
         btc4_ok_l = (btc4h_long != "DOWN") or (not strict_btc)
         pd4_pos = _ext_pd_pos(c4h, 40)
@@ -2001,7 +1967,7 @@ def main():
                     "minuses": "Чисто" if has_oi else "Нет AGG OI NEW_SHORTS"
                 }
 
-        # 2.3-LP (v25.0 PRO): 4H ЛП SHORT после сильного пампа (>=+6% за 6 баров или ATR>=80%) + рост OI >= +1.0% («ловушка на хаях», PF 1.67, OOS 1.51, DD 5.6R, Риск 0.5R)
+        # 2.3-LP (v25.2 PRO): 4H ЛП SHORT после сильного пампа (>=+6% за 6 баров или ATR>=80%) + рост OI >= +1.0% («ловушка на хаях», PF 1.67, OOS 1.51, DD 5.6R, Риск 0.5R)
         if cs_sig is None and len(c4h) >= 40:
             imp6_s = ((c4h[-1]["h"] - c4h[-7]["l"]) / c4h[-7]["l"] * 100.0) if c4h[-7]["l"] > 0 else 0.0
             if (imp6_s >= 6.0 or ctx["atrPct"] >= 80.0) and c4h[-1]["c"] > c4h[-7]["c"]:
@@ -2142,20 +2108,6 @@ def main():
                     }
 
             # 4C отключён по Zero-Leakage аудиту v23.0 (на 15m/1h PF 0.43, WR 16.7%, -2.4R)
-            if False and ts_s is None and len(c4h) >= 40 and ctx["d1Dn"] and ctx["atrPct"] <= atr_cap_v23 and cvd4_tf["haDir"] == "DOWN":
-                lp4s = analyze_lp("SHORT", c4h, rr_mult)
-                if lp4s and not lp4s["mChop"] and min_stop <= lp4s["stopPct"] <= max_stop:
-                    be_p = round_price(lp4s["price"] - 1.2 * (lp4s["stopP"] - lp4s["price"]))
-                    ts_s = {
-                        "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ",
-                        "status": "ВХОД: Рынок (ETF 4H ЛП)", "rank": 1, "oiBoost": True,
-                        "price": round_price(lp4s["price"]), "lvl": round_price(lp4s["lvl"]),
-                        "stopP": round_price(lp4s["stopP"]), "tpP": round_price(lp4s["tpP"]),
-                        "stopPct": round(lp4s["stopPct"], 2), "distPct": lp4s["distPct"],
-                        "pluses": f"\U0001f3c6 [TRADFI 4H ЛП] 1D↓, HA_CVD↓ | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp4s['stopPct']:.1f}%",
-                        "minuses": "Чисто"
-                    }
-
             v1h_tf_val = calc_vol_1h_val([], c1h) if (tl_s or ts_s) else 0
             if tl_s: tl_s["vol1h"] = v1h_tf_val
             if ts_s: ts_s["vol1h"] = v1h_tf_val
@@ -2211,51 +2163,11 @@ def main():
                                 "minuses": "Макс. 1-2 акции в день (высокая корреляция)"
                             }
                 # 6-ASIA SHORT: НА ПАУЗЕ по вердикту Руководителя v23.0 (малая выборка / слабый OOS)
-                if False and spy4h != "UP" and 60.0 < ctx["atrPct"] <= atr_cap_v23 and cvd1_st["haDir"] == "DOWN":
-                    pa1s = analyze_swing_break_4h("SHORT", c1h, max_dist, rr_mult)
-                    if pa1s and not pa1s["mChop"] and min_stop <= pa1s["stopPct"] <= max_stop:
-                        be_p = round_price(pa1s["price"] - 1.2 * (pa1s["stopP"] - pa1s["price"]))
-                        ss_s = {
-                            "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ",
-                            "status": "ВХОД: Рынок (Азия 1H)" if pa1s["rank"] == 1 else "ГОТОВ К 1H ПРОБОЮ",
-                            "rank": pa1s["rank"], "oiBoost": True,
-                            "price": round_price(pa1s["price"]), "lvl": round_price(pa1s["lvl"]),
-                            "stopP": round_price(pa1s["stopP"]), "tpP": round_price(pa1s["tpP"]),
-                            "stopPct": round(pa1s["stopPct"], 2), "distPct": pa1s["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ SHORT] HA_CVD↓, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{pa1s['stopPct']:.1f}%",
-                            "minuses": "Чисто"
-                        }
-                    if ss_s is None:
-                        lp1s = analyze_lp("SHORT", c1h, rr_mult)
-                        if lp1s and not lp1s["mChop"] and min_stop <= lp1s["stopPct"] <= max_stop:
-                            be_p = round_price(lp1s["price"] - 1.2 * (lp1s["stopP"] - lp1s["price"]))
-                            ss_s = {
-                                "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
-                                "status": "ВХОД: Рынок (Азия 1H ЛП)", "rank": 1, "oiBoost": True,
-                                "price": round_price(lp1s["price"]), "lvl": round_price(lp1s["lvl"]),
-                                "stopP": round_price(lp1s["stopP"]), "tpP": round_price(lp1s["tpP"]),
-                                "stopPct": round(lp1s["stopPct"], 2), "distPct": lp1s["distPct"],
-                                "pluses": f"\U0001f3c6 [АКЦИИ АЗИЯ ЛП] HA_CVD↓, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1s['stopPct']:.1f}%",
-                                "minuses": "Чисто"
-                            }
             else:
+                pass
                 # --- АМЕРИКАНСКИЕ АКЦИИ (NYSE/NASDAQ, СТРОГО 09:00–16:00 NY авто-DST) ---
                 # v22.5 PRO: убыточные 5-US (-8.8R, DD 50.3R) и 6B-US (PF40 0.90) отключены!
                 # 6C-US SHORT: НА ПАУЗЕ по вердикту Руководителя v23.0 (при CAP=2: WR 12.5%, SL% 81.2%, PF 0.24, -11.8R!)
-                if False and spy4h != "UP" and ctx["atrPct"] <= atr_cap_v23 and cvd1_st["haDir"] == "DOWN":
-                    lp1u = analyze_lp("SHORT", c1h, rr_mult)
-                    if lp1u and not lp1u["mChop"] and min_stop <= lp1u["stopPct"] <= max_stop:
-                        be_p = round_price(lp1u["price"] - 1.2 * (lp1u["stopP"] - lp1u["price"]))
-                        ss_s = {
-                            "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ",
-                            "status": "ВХОД: Рынок (США 1H ЛП)", "rank": 1, "oiBoost": True,
-                            "price": round_price(lp1u["price"]), "lvl": round_price(lp1u["lvl"]),
-                            "stopP": round_price(lp1u["stopP"]), "tpP": round_price(lp1u["tpP"]),
-                            "stopPct": round(lp1u["stopPct"], 2), "distPct": lp1u["distPct"],
-                            "pluses": f"\U0001f3c6 [АКЦИИ США 1H ЛП] HA_CVD↓, SPY4H:{spy4h} | БУ +1.2R: {be_p} | ATR:{ctx['atrTxt']}, Стоп:{lp1u['stopPct']:.1f}%",
-                            "minuses": "Чисто"
-                        }
-
             v1h_st_val = calc_vol_1h_val(c15 or [], c1h) if (sl_s or ss_s) else 0
             if sl_s: sl_s["vol1h"] = v1h_st_val
             if ss_s: ss_s["vol1h"] = v1h_st_val
@@ -2374,7 +2286,7 @@ def main():
             if not s["pluses"].startswith("\U0001f3c6 [ЛИДЕР-"):
                 s["pluses"] = f"\U0001f3c6 [ЛИДЕР-{idx}] " + s["pluses"]
 
-    # v25.0 RISK BADGE: явная маркировка рекомендуемого риска по OOS-аудиту комиссии
+    # v25.2 RISK BADGE: явная маркировка рекомендуемого риска по OOS-аудиту комиссии
     _RISK_BADGE_V243 = {
         "BTC": "\U0001f6e1 [Риск 1.0R]",
         "CS":  "\U0001f6e1 [Риск 1.0R]",
@@ -2398,48 +2310,70 @@ def main():
     cz_live = bool(COINALYZE_API_KEY and (not _CZ_DISABLED) and (cz_bin_n + cz_byb_n > 0))
     ex_tags = list(_LIVE_EX_OK) + (["Bin"] if cz_bin_n > 0 else []) + (["Byb"] if cz_byb_n > 0 else []) + ["Bitunix"]
     cz_lbl = f"CZ:ON({cz_bin_n}Bin/{cz_byb_n}Byb)" if cz_live else ("CZ:ERR" if _CZ_DISABLED else "CZ:OFF")
-    diag_s = f"v25.0(AsymSMC+Minor+OI) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v25.2(AsymSMC+Minor+OI) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_brief = f"BTC(SMC) 1H: {btc1h} | 4H: {btc4h} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"
     spy_brief = f"SPY(SMC) 1H: {spy1h} | 4H: {spy4h} | Nasdaq (QQQ) 1H/4H: {qqq1h}/{qqq4h} | SPY 1D ATR: {spy_ctx.get('atrTxt', 'Н/Д')} | Сессия: {sess_name}"
     eval_results = evaluate_pending_signals(pending_eval, rr_target=rr_mult) if pending_eval else {}
-    # v25.0: Живое обновление фактического ATR (без потолка 100% — если 200%, то 200%) и 9-биржевых объёмов у активных сигналов
+    # v25.2: Живое обновление фактического ATR (без потолка 100% — если 200%, то 200%) и 9-биржевых объёмов у активных сигналов
     live_updates = {}
     if pending_eval:
         _qv_all = {p["sym"]: float(p.get("qv") or 0.0) for p in (cryptos_all + tradfis_all + stocks_all)}
-        _seen_lu = {}
+        _open_pairs = []
+        _uniq_syms = []
         for _pe in pending_eval:
             _ek = str(_pe.get("evalKey") or "")
             _sym = str(_pe.get("sym") or "")
             if (not _ek) or (not _sym):
                 continue
             _ev_s = str(eval_results.get(_ek) or "")
-            if _ev_s.startswith(("✅", "\U0001f7e1", "❌")):
+            if _ev_s.startswith(("\u2705", "\U0001f7e1", "\u274c")):
                 continue  # Завершённые сигналы не перезаписываем
-            if _sym not in _seen_lu:
+            _open_pairs.append((_ek, _sym))
+            if _sym not in _uniq_syms:
+                _uniq_syms.append(_sym)
+
+        def _fetch_lu_one(_sym):
+            _atr_live = 0
+            try:
+                _c1d_lu = fetch_klines(_sym, "1d", 35)
+                if _c1d_lu and len(_c1d_lu) >= 7:
+                    _a5_lu = calc_clean_daily_atr5(_c1d_lu, atr_lo, atr_hi, is_tradfi=is_tradfi(_sym))
+                    if _a5_lu > 0:
+                        _tr_lu = max(0.0, _c1d_lu[-1]["h"] - _c1d_lu[-1]["l"])
+                        _atr_live = int(round((_tr_lu / _a5_lu) * 100.0))
+            except Exception:
                 _atr_live = 0
+            if (not is_tradfi(_sym)) and (_sym not in _CZ_VOL24):
                 try:
-                    _c1d_lu = fetch_klines(_sym, "1d", 35)
-                    if _c1d_lu and len(_c1d_lu) >= 7:
-                        _a5_lu = calc_clean_daily_atr5(_c1d_lu, atr_lo_m, atr_hi_m, is_tradfi=is_tradfi(_sym))
-                        if _a5_lu > 0:
-                            _tr_lu = max(0.0, _c1d_lu[-1]["h"] - _c1d_lu[-1]["l"])
-                            _atr_live = int(round((_tr_lu / _a5_lu) * 100.0))
+                    fetch_agg_oi_cvd(_sym, "4H", min_oi_chg)
                 except Exception:
-                    _atr_live = 0
-                _ex_lu = {}
-                if _qv_all.get(_sym, 0.0) > 0:
-                    _ex_lu["Bitunix"] = _qv_all[_sym]
-                if not is_tradfi(_sym):
-                    for _en, _ev in (ext_by_ex.get(_sym) or {}).items():
-                        if _ev > 0: _ex_lu[_en] = _ev
-                    for _en, _ev in (_CZ_VOL24.get(_sym) or {}).items():
-                        if _ev > 0: _ex_lu[_en] = _ev
-                _tot_lu = round(sum(_ex_lu.values())) if _ex_lu else 0
-                _ex_txt_lu = " · ".join(f"{en} {fmt_vol_mb(ev)}" for en, ev in sorted(_ex_lu.items(), key=lambda kv: kv[1], reverse=True)) if _ex_lu else ""
-                _seen_lu[_sym] = {"atrPct": _atr_live, "volAll24": _tot_lu, "exVols": _ex_txt_lu}
-            if _seen_lu[_sym]["atrPct"] > 0 or _seen_lu[_sym]["volAll24"] > 0:
-                live_updates[_ek] = _seen_lu[_sym]
+                    pass
+            _ex_lu = {}
+            if _qv_all.get(_sym, 0.0) > 0:
+                _ex_lu["Bitunix"] = _qv_all[_sym]
+            if not is_tradfi(_sym):
+                for _en, _ev in (ext_by_ex.get(_sym) or {}).items():
+                    if _ev > 0: _ex_lu[_en] = _ev
+                for _en, _ev in (_CZ_VOL24.get(_sym) or {}).items():
+                    if _ev > 0: _ex_lu[_en] = _ev
+            _tot_lu = round(sum(_ex_lu.values())) if _ex_lu else 0
+            _ex_txt_lu = " · ".join(f"{en} {fmt_vol_mb(ev)}" for en, ev in sorted(_ex_lu.items(), key=lambda kv: kv[1], reverse=True)) if _ex_lu else ""
+            return _sym, {"atrPct": _atr_live, "volAll24": _tot_lu, "exVols": _ex_txt_lu}
+
+        _seen_lu = {}
+        if _uniq_syms:
+            with ThreadPoolExecutor(max_workers=4) as _ex_lu_pool:
+                for _fut in as_completed([_ex_lu_pool.submit(_fetch_lu_one, _s) for _s in _uniq_syms[:25]]):
+                    try:
+                        _sm, _lu_d = _fut.result()
+                        _seen_lu[_sm] = _lu_d
+                    except Exception:
+                        pass
+        for _ek, _sym in _open_pairs:
+            _d = _seen_lu.get(_sym)
+            if _d and (_d["atrPct"] > 0 or _d["volAll24"] > 0):
+                live_updates[_ek] = _d
     payload = {
         "secret": WEBHOOK_SECRET,
         "evalResults": eval_results,

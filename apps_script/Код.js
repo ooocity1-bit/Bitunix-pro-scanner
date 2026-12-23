@@ -1,5 +1,5 @@
 /**
- * ВОРОНКА КОНТЕКСТА PRO v18.35 (под сканер Bitunix PRO v26.2 + ПРОВЕРКА ВХОДА + LIVE-СВЕЧА + 30Д БЕЗ ТОРМОЗОВ)
+ * ЧЕК-ЛИСТ ВХОДОВ BITUNIX PRO v18.36 (РЕЖИМ ЧЕК-ЛИСТ + 7 БИРЖ + СТРУКТУРА D1/4H/1H/15M/5M + BTC/SPY)
  *
  * Главные улучшения v16.0 (проверено на 3-ступенчатом слепом тесте Train 50% / Val 25% / Blind 25%):
  * 1. Встроены зоны коррекции Фибоначчи по 4H (Fib 0.236–0.786 / 0.382–0.618 / <=0.50 / >=0.50).
@@ -113,24 +113,17 @@ const SPECS_V7 = {
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('⚡ Воронка Bitunix PRO v18.35')
-    .addItem('\uD83D\uDE80 Обновить через GitHub сейчас (25 сек)', 'triggerGitHubScanV161')
-    .addItem('⏱ Включить точный авто-скан GitHub (каждые 15 мин)', 'enableGitHubAuto15mV163')
-    .addItem('⏹ Остановить авто-скан GitHub', 'disableAutoScanV142')
+    .createMenu('\uD83C\uDFAF Чек-лист Bitunix PRO v18.36')
+    .addItem('\uD83C\uDFAF Проверить МОИ ВХОДЫ сейчас (все строки)', 'checkManualEntriesMenuV1835')
+    .addItem('\uD83E\uDDF9 Убрать лишние вкладки (оставить только Чек-лист)', 'enableChecklistOnlyModeMenuV1836')
+    .addItem('\uD83D\uDDD1 Очистить список входов', 'clearManualEntriesMenuV1835')
     .addSeparator()
     .addItem('\uD83D\uDCE1 Обновить РЫНОК LIVE сейчас (все пары + 7 бирж)', 'refreshLiveMarketMenuV1831')
     .addItem('\uD83D\uDCCA Загрузить ДАННЫЕ 30Д (выбранный тикер / ТФ)', 'loadHistory30dMenuV1831')
-    .addItem('⚡ Включить Live-рынок (1 мин) + авто-загрузку 30Д', 'enableLiveMarket1mV1831')
+    .addItem('⚡ Включить авто-проверку + Live-рынок (1 мин)', 'enableLiveMarket1mV1831')
     .addItem('⏹ Остановить Live-рынок (1 мин)', 'disableLiveMarket1mV1831')
     .addSeparator()
-    .addItem('\uD83C\uDFAF Проверить МОИ ВХОДЫ сейчас (все строки)', 'checkManualEntriesMenuV1835')
-    .addItem('\uD83E\uDDF9 Очистить список МОИХ ВХОДОВ', 'clearManualEntriesMenuV1835')
-    .addSeparator()
-    .addItem('\uD83D\uDCE7 Тест письма на почту (и выдать права)', 'testEmailAlertV162')
-    .addItem('\uD83D\uDD11 Настроить токен GitHub (1 раз)', 'setGitHubTokenV161')
-    .addItem('⚙️ Обновить / восстановить вкладку НАСТРОЙКИ', 'resetSettingsTabV161')
-    .addSeparator()
-    .addItem('\uD83E\uDDF9 Удалить старые вкладки', 'cleanupOldTabsMenuV142')
+    .addItem('⚙️ Восстановить вкладку НАСТРОЙКИ', 'resetSettingsTabV161')
     .addToUi();
 }
 
@@ -562,9 +555,9 @@ const DAILY_TAB_PREFIX_V162 = '\uD83D\uDCC5 ';
 
 function ensureTabOrderV175_(ss) {
   const desired = [
+    TAB_MANUAL_CHECK_V1835, TAB_LIVE_MARKET_V1831, TAB_HISTORY_30D_V1831, TAB_SETTINGS_V150,
     TAB7_BTC, TAB7_CL, TAB7_CS, TAB7_TL, TAB7_TS, TAB7_SL, TAB7_SS,
-    TAB_MANUAL_CHECK_V1835, TAB_LIVE_MARKET_V1831, TAB_HISTORY_30D_V1831,
-    TAB_SETTINGS_V150, TAB_HISTORY_V166, TAB_LISTINGS_V164
+    TAB_HISTORY_V166, TAB_LISTINGS_V164
   ];
   let pos = 1;
   desired.forEach(name => {
@@ -584,7 +577,7 @@ function ensureTabOrderV175_(ss) {
 
 function ensureSettingsTabV150_(ss) {
   let sh = ss.getSheetByName(TAB_SETTINGS_V150);
-  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.35') >= 0) return sh;
+  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.36') >= 0) return sh;
 
 
   // Сохраняем уже настроенные пользователем значения при обновлении с v16.0/v16.1 до v16.2
@@ -603,7 +596,7 @@ function ensureSettingsTabV150_(ss) {
   if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V150, 0);
   sh.clear();
   const rows = [
-    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.35 (24/7 GitHub · v26.2 · Проверка входа · Live 1м · 30Д ТФ)', '', ''],
+    ['⚙️ НАСТРОЙКИ ЧЕК-ЛИСТА BITUNIX PRO v18.36 (лимиты стопа, ATR, BTC-лидера, ликвидности и RR)', '', ''],
     ['Меняй числа или переключай выпадающие списки ДА/НЕТ в колонке B — GitHub и почта подхватят всё автоматически!', '', ''],
     ['Параметр', 'Значение', 'Что делает (подсказка трейдера)'],
     ['1. Мин. объём 24ч Крипто ($)', 0, '0 = сканировать ВСЕ 791 USDT-M пары Bitunix | либо 1000000 / 5000000'],
@@ -1631,7 +1624,7 @@ function doGet(e) {
       const pendingEval = collectPendingEvalV1817_(ss);
       return ContentService.createTextOutput(JSON.stringify({ ok: true, config: cfg, pendingEval: pendingEval })).setMimeType(ContentService.MimeType.JSON);
     }
-    return ContentService.createTextOutput('Bitunix PRO v18.35 BTC-PRO+ADAPTIVE-LONG+MANUAL-CHECK+LIVE-30D (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
+    return ContentService.createTextOutput('Bitunix PRO v18.36 CHECKLIST-ONLY+LIVE-30D (OK)').setMimeType(ContentService.MimeType.TEXT);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -1647,6 +1640,9 @@ function doPost(e) {
     const data = JSON.parse(e.postData.contents);
     if (data.secret !== WEBHOOK_SECRET_V148) {
       return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Bad secret' })).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (PropertiesService.getScriptProperties().getProperty('CHECKLIST_ONLY_MODE_V1836') === '1') {
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, mode: 'checklist_only_skip_funnels' })).setMimeType(ContentService.MimeType.JSON);
     }
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     ensureSettingsTabV150_(ss);
@@ -2158,7 +2154,7 @@ function refreshLiveMarketV1831_(ss, forceStyle, forceExt) {
     }
   }
 
-  syncLiveListingsV1832_(ss, tickers);
+  if (PropertiesService.getScriptProperties().getProperty('CHECKLIST_ONLY_MODE_V1836') !== '1') syncLiveListingsV1832_(ss, tickers);
   return { count: vals.length, extOk: ext.okCount, sec: ((Date.now() - t0) / 1000).toFixed(1) };
 }
 
@@ -2921,7 +2917,7 @@ function ensureManualCheckTabV1835_(ss, forceStyle) {
     sh.getRange(MANUAL_FIRST_ROW_V1835, 16, MANUAL_MAX_ROWS_V1835, 1).setHorizontalAlignment('center');
 
     const dirRule = SpreadsheetApp.newDataValidation().requireValueInList(['LONG', 'SHORT'], true).setAllowInvalid(false).build();
-    const tfRule = SpreadsheetApp.newDataValidation().requireValueInList(['15m', '1h', '4h'], true).setAllowInvalid(false).build();
+    const tfRule = SpreadsheetApp.newDataValidation().requireValueInList(['5m', '15m', '1h', '4h'], true).setAllowInvalid(false).build();
     sh.getRange(MANUAL_FIRST_ROW_V1835, 2, MANUAL_MAX_ROWS_V1835, 1).setDataValidation(dirRule);
     sh.getRange(MANUAL_FIRST_ROW_V1835, 3, MANUAL_MAX_ROWS_V1835, 1).setDataValidation(tfRule);
 
@@ -3220,7 +3216,7 @@ function evaluateManualEntryV1835_(rawSym, rawDir, rawTf, rawStop, cfg, extVolMa
   const sym = normalizeManualSymV1835_(rawSym);
   const dir = String(rawDir || '').trim().toUpperCase();
   const tfRaw = String(rawTf || '1h').trim().toLowerCase();
-  const tf = (tfRaw === '15m' || tfRaw === '4h') ? tfRaw : '1h';
+  const tf = (tfRaw === '5m' || tfRaw === '15m' || tfRaw === '4h') ? tfRaw : '1h';
   const customStop = (rawStop !== '' && rawStop !== null && !isNaN(Number(rawStop)) && Number(rawStop) > 0) ? Number(rawStop) : 0;
 
   if (!sym || (dir !== 'LONG' && dir !== 'SHORT')) {
@@ -3240,10 +3236,10 @@ function evaluateManualEntryV1835_(rawSym, rawDir, rawTf, rawStop, cfg, extVolMa
     { url: kBase + '&interval=4h&limit=70', method: 'get', muteHttpExceptions: true },
     { url: kBase + '&interval=1h&limit=80', method: 'get', muteHttpExceptions: true }
   ];
-  let idx15 = -1, idxOkxOi = -1, idxGateOi = -1;
-  if (tf === '15m') {
-    idx15 = reqs.length;
-    reqs.push({ url: kBase + '&interval=15m&limit=80', method: 'get', muteHttpExceptions: true });
+  let idxLow = -1, idxOkxOi = -1, idxGateOi = -1;
+  if (tf === '5m' || tf === '15m') {
+    idxLow = reqs.length;
+    reqs.push({ url: kBase + '&interval=' + tf + '&limit=80', method: 'get', muteHttpExceptions: true });
   }
   if (!isTradfi && base) {
     idxOkxOi = reqs.length;
@@ -3263,12 +3259,13 @@ function evaluateManualEntryV1835_(rawSym, rawDir, rawTf, rawStop, cfg, extVolMa
     }
   } catch (e) {}
 
-  let d1 = [], h4 = [], h1 = [], m15 = [];
+  let d1 = [], h4 = [], h1 = [], lowBars = [];
   try { if (resps[1] && resps[1].getResponseCode() === 200) d1 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[1].getContentText(), sym), 1440); } catch (e) {}
   try { if (resps[2] && resps[2].getResponseCode() === 200) h4 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[2].getContentText(), sym), 240); } catch (e) {}
   try { if (resps[3] && resps[3].getResponseCode() === 200) h1 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[3].getContentText(), sym), 60); } catch (e) {}
-  if (idx15 >= 0) {
-    try { if (resps[idx15] && resps[idx15].getResponseCode() === 200) m15 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[idx15].getContentText(), sym), 15); } catch (e) {}
+  if (idxLow >= 0) {
+    const lowMin = (tf === '5m') ? 5 : 15;
+    try { if (resps[idxLow] && resps[idxLow].getResponseCode() === 200) lowBars = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[idxLow].getContentText(), sym), lowMin); } catch (e) {}
   }
 
   const livePrice = ticker ? Number(ticker.lastPrice || ticker.last || ticker.markPrice || 0) : (h1.length ? h1[h1.length - 1].c : 0);
@@ -3301,7 +3298,7 @@ function evaluateManualEntryV1835_(rawSym, rawDir, rawTf, rawStop, cfg, extVolMa
   const h1Trend = calc1hEmaTrendV1835_(h1);
   const h1Swing = calcLuxSwingBiasV1835_(h1, 50);
   const h1Smc = calcSanchoSmcBiasV1835_(h1, 3);
-  const m15Smc = (tf === '15m' && m15.length >= 20) ? calcSanchoSmcBiasV1835_(m15, 2) : null;
+  const lowSmc = ((tf === '5m' || tf === '15m') && lowBars.length >= 20) ? calcSanchoSmcBiasV1835_(lowBars, 2) : null;
 
   const liveH = ticker ? Number(ticker.high || livePrice) : livePrice;
   const liveL = ticker ? Number(ticker.low || livePrice) : livePrice;
@@ -3350,7 +3347,7 @@ function evaluateManualEntryV1835_(rawSym, rawDir, rawTf, rawStop, cfg, extVolMa
   }
 
   // Стоп и тейк
-  const entryBars = (tf === '15m' && m15.length >= 16) ? m15 : ((tf === '4h') ? h4 : h1);
+  const entryBars = ((tf === '5m' || tf === '15m') && lowBars.length >= 16) ? lowBars : ((tf === '4h') ? h4 : h1);
   const atrEntry = calcAtr14V1835_(entryBars);
   const autoStopPct = livePrice > 0 ? Number(((1.5 * atrEntry / livePrice) * 100).toFixed(2)) : 1.5;
   const stopPct = customStop > 0 ? Number(customStop.toFixed(2)) : autoStopPct;
@@ -3410,11 +3407,11 @@ function evaluateManualEntryV1835_(rawSym, rawDir, rawTf, rawStop, cfg, extVolMa
   const h1Dir = h1Swing !== 0 ? h1Swing : h1Smc.bias;
   const h1With = (h1Trend === wantEma || h1Dir === wantSign);
   const h1Opp = (h1Trend === oppEma && h1Dir === -wantSign);
-  const m15With = m15Smc ? (m15Smc.bias === wantSign || m15Smc.fvg === wantSign) : true;
-  if (h1With && m15With) {
+  const lowWith = lowSmc ? (lowSmc.bias === wantSign || lowSmc.fvg === wantSign) : true;
+  if (h1With && lowWith) {
     score++;
     pluses.push(tf.toUpperCase() + ' структура за');
-  } else if (h1With || (tf === '15m' && m15With)) {
+  } else if (h1With || ((tf === '5m' || tf === '15m') && lowWith)) {
     score += 0.5;
   } else if (h1Opp) {
     warns.push('1H против');
@@ -3425,8 +3422,13 @@ function evaluateManualEntryV1835_(rawSym, rawDir, rawTf, rawStop, cfg, extVolMa
     vetoes.push('Структура D1+4H+1H полностью против ' + dir);
   }
 
-  // 4. Зона 4H Fib (Премиум / Дисконт)
-  if ((isLong && fibObj.pos <= 45) || (!isLong && fibObj.pos >= 55)) {
+  // 4. Зона 4H Fib (Откат в Премиум/Дисконт ИЛИ Поджатие на пробой по синхронному тренду!)
+  const strongTrendBreakout = d1With && h1With && (ldrFullWith || sym === leaderSym) && (atrObj.atrPct <= 65);
+  const isBreakoutEdge = strongTrendBreakout && ((isLong && fibObj.pos >= 80) || (!isLong && fibObj.pos <= 20));
+  if (isBreakoutEdge) {
+    score++;
+    pluses.push('Поджатие/пробой по тренду (Fib ' + fibObj.pos + '%)');
+  } else if ((isLong && fibObj.pos <= 45) || (!isLong && fibObj.pos >= 55)) {
     score++;
     pluses.push('Fib ' + fibObj.pos + '% (выгодно)');
   } else if ((isLong && fibObj.pos <= 60) || (!isLong && fibObj.pos >= 40)) {
@@ -3451,9 +3453,10 @@ function evaluateManualEntryV1835_(rawSym, rawDir, rawTf, rawStop, cfg, extVolMa
     }
   }
 
-  // 6. Объём + CVD / Agg OI
-  if (cfg.minVol1h > 0 && vol1h > 0 && vol1h < cfg.minVol1h) {
-    vetoes.push('Тонкий объём 1ч (' + fmtVolMBV1818_(vol1h) + ')');
+  // 6. Объём (реальная ликвидность по 7 биржам!) + CVD / Agg OI
+  const effVol1h = Math.max(vol1h, Math.round(totalVol24 / 24));
+  if (cfg.minVol1h > 0 && effVol1h > 0 && effVol1h < cfg.minVol1h) {
+    vetoes.push('Тонкий рынок 1ч (' + fmtVolMBV1818_(effVol1h) + ')');
   }
   const cvdWith = (cvdSlope === wantEma);
   const oiWith = isLong
@@ -3647,5 +3650,39 @@ function clearManualEntriesMenuV1835() {
   sh.getRange(MANUAL_FIRST_ROW_V1835, 5, MANUAL_MAX_ROWS_V1835, 12).clearContent().setBackground('#FFFFFF');
   sh.getRange('A2').setValue('Список очищен. Вбей тикер (A) и выбери LONG / SHORT (B) — проверка запустится сама за ~2 сек.');
   ss.toast('Список ручных входов очищен.', '\uD83E\uDDF9 Готово', 4);
+}
+
+
+function enableChecklistOnlyModeMenuV1836() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  PropertiesService.getScriptProperties().setProperty('CHECKLIST_ONLY_MODE_V1836', '1');
+  disableAutoScanV142(true);
+
+  const checkSh = ensureManualCheckTabV1835_(ss, false);
+  ensureLiveMarketTabV1831_(ss, false);
+  ensureSettingsTabV150_(ss);
+
+  const toDelete = [
+    TAB7_BTC, TAB7_CL, TAB7_CS, TAB7_TL, TAB7_TS, TAB7_SL, TAB7_SS,
+    TAB_HISTORY_V166, TAB_LISTINGS_V164
+  ].concat(OBSOLETE_TABS_V7);
+
+  let removed = 0;
+  toDelete.forEach(name => {
+    const sh = ss.getSheetByName(name);
+    if (sh && ss.getSheets().length > 1) {
+      try { ss.deleteSheet(sh); removed++; } catch (e) {}
+    }
+  });
+
+  // Убеждаемся, что авто-триггер на правку ячеек чек-листа включён
+  const hasEdit = ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'onEditHistory30dV1831');
+  if (!hasEdit) {
+    ScriptApp.newTrigger('onEditHistory30dV1831').forSpreadsheet(ss).onEdit().create();
+  }
+
+  try { ensureTabOrderV175_(ss); } catch (e) {}
+  ss.setActiveSheet(checkSh);
+  ss.toast('Лишние вкладки удалены (' + removed + ' шт.). Остались только Чек-лист, Рынок Live, 30Д и Настройки!', '✅ Режим Чек-лист', 8);
 }
 

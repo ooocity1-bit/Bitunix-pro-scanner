@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
 Bitunix PRO v25.3 CLEAN PRO (7 ВОРОНОК: КРИПТО + TRADFI ETF/СЫРЬЁ + АКЦИИ × S&P 500) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS (AIMD ANTI-429 · ЛЕНИВЫЙ 1H/15M · 100% ОХВАТ)
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
@@ -398,23 +398,29 @@ def evaluate_one_signal(sig: dict, candles: list, now_ms: int, rr_target: float 
         ready_ttl_ms = 24 * 3600 * 1000
 
 
-    if is_long:
-        sl_price = entry - risk
-        tp_price = entry + rr_tgt * risk
+    # Точный расчёт SL/TP: если переданы точные stopP/tpP — используем их без потери точности от округления stopPct
+    raw_stop_p = float(sig.get("stopP") or 0.0)
+    if raw_stop_p > 0.0 and ((is_long and raw_stop_p < entry) or ((not is_long) and raw_stop_p > entry)):
+        sl_price = raw_stop_p
+        risk = abs(entry - sl_price)
     else:
-        sl_price = entry + risk
-        tp_price = entry - rr_tgt * risk
+        risk = entry * (stop_pct / 100.0)
+        sl_price = (entry - risk) if is_long else (entry + risk)
+    if risk <= 0.0:
+        return "\u26aa Нет ТВХ/SL"
+
+    raw_tp_p = float(sig.get("tpP") or 0.0)
+    if raw_tp_p > 0.0 and ((is_long and raw_tp_p > entry) or ((not is_long) and raw_tp_p < entry)):
+        tp_price = raw_tp_p
+    else:
+        tp_price = (entry + rr_tgt * risk) if is_long else (entry - rr_tgt * risk)
 
 
-    # Zero-Lookahead старт: не берем свечу, начавшуюся задолго до появления сигнала
-    # (допуск <= 2 мин на задержку записи скана в начале 15м бара)
-    iv_15m = 900000
-    rem = first_ts % iv_15m
-    start_t = (first_ts - rem) if rem <= 120000 else first_ts
+    # Строгий Zero-Lookahead старт: начинаем проверку только со следующей свечи ПОСЛЕ появления сигнала
     end_t = first_ts + ttl_ms
 
 
-    bars = [b for b in (candles or []) if b.get("t", 0) >= start_t and b.get("t", 0) <= end_t]
+    bars = [b for b in (candles or []) if b.get("t", 0) > first_ts and b.get("t", 0) <= end_t]
     bars.sort(key=lambda x: x["t"])
 
 
@@ -442,8 +448,7 @@ def evaluate_one_signal(sig: dict, candles: list, now_ms: int, rr_target: float 
                 return "\u26aa НЕ АКТИВИРОВАН"
             if l <= entry <= h:
                 activated = True
-            else:
-                continue
+            continue
 
 
         eff_sl = entry if hit_be else sl_price
@@ -552,7 +557,7 @@ def post_webhook_with_retry(payload):
         return
     for attempt in range(4):
         try:
-            r = get_session().post(WEBHOOK_URL, json=payload, timeout=75)
+            r = get_session().post(WEBHOOK_URL, json=payload, timeout=45)
             txt = (r.text or "")[:200]
             if r.status_code == 200 and '"ok":true' in txt.replace(" ", "").lower():
                 print("Webhook OK:", r.status_code, txt)
@@ -926,7 +931,8 @@ def get_context_4h1d(c1d, c4h, lo_m: float = 0.5, hi_m: float = 2.0, is_tradfi: 
     d1_dn_smc = (smc_trend_side(d1_bars, "1D", "SHORT") == "DOWN")
     a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
     day_bar = c1d[-1]
-    today_tr = max(0.0, day_bar["h"] - day_bar["l"])
+    is_cur_utc_day = (int(day_bar.get("t", 0)) // 86400000) == (int(time.time()) // 86400)
+    today_tr = max(0.0, day_bar["h"] - day_bar["l"]) if is_cur_utc_day else 0.0
     if a1d <= 0:
         return None
     atr_pct = (today_tr / a1d) * 100.0
@@ -950,7 +956,8 @@ def get_context(price: float, c1d, c4h, c1h, lo_m: float = 0.5, hi_m: float = 2.
     d1_dn_smc = (smc_trend_side(d1_bars, "1D", "SHORT") == "DOWN")
     a1d = calc_clean_daily_atr5(c1d, lo_m, hi_m, is_tradfi=is_tradfi)
     day_bar = c1d[-1]
-    today_tr = max(0.0, day_bar["h"] - day_bar["l"])
+    is_cur_utc_day = (int(day_bar.get("t", 0)) // 86400000) == (int(time.time()) // 86400)
+    today_tr = max(0.0, day_bar["h"] - day_bar["l"]) if is_cur_utc_day else 0.0
     if a1d <= 0:
         return None
     atr_pct = (today_tr / a1d) * 100.0
@@ -1174,6 +1181,12 @@ def analyze_luxalgo_smc_4h(candles, swing_len: int = 35, int_len: int = 5):
 
 
         is_last = (i == n - 1)
+        if sw_hi is not None and (not sw_hi_cr) and c[i - 1] <= sw_hi and c[i] > sw_hi:
+            sw_hi_cr = True; sw_bias = 1
+        if sw_lo is not None and (not sw_lo_cr) and c[i - 1] >= sw_lo and c[i] < sw_lo:
+            sw_lo_cr = True; sw_bias = -1
+
+
         if in_hi is not None and (not in_hi_cr) and c[i - 1] <= in_hi and c[i] > in_hi:
             tag = "CHOCH" if in_bias == -1 else "BOS"
             in_hi_cr = True
@@ -1206,12 +1219,6 @@ def analyze_luxalgo_smc_4h(candles, swing_len: int = 35, int_len: int = 5):
                 sp = (stp - c[i]) / c[i] * 100.0 if stp > c[i] else 0.0
                 if 0.8 <= sp <= 5.5:
                     res["shortIntChoch"] = {"price": c[i], "lvl": in_lo, "stopP": stp, "stopPct": sp}
-
-
-        if sw_hi is not None and (not sw_hi_cr) and c[i - 1] <= sw_hi and c[i] > sw_hi:
-            sw_hi_cr = True; sw_bias = 1
-        if sw_lo is not None and (not sw_lo_cr) and c[i - 1] >= sw_lo and c[i] < sw_lo:
-            sw_lo_cr = True; sw_bias = -1
 
 
         new_obs = []
@@ -1457,26 +1464,30 @@ def _cz_get(endpoint: str, params: dict, timeout: int = 8):
     p = dict(params)
     p["api_key"] = COINALYZE_API_KEY
     url = f"https://api.coinalyze.net/v1/{endpoint}"
-    with _CZ_LOCK:
-        now = time.monotonic()
-        wait = 1.65 - (now - _CZ_LAST_TS)
-        if wait > 0:
-            time.sleep(wait)
-        _CZ_LAST_TS = time.monotonic()
-    try:
-        r = get_session().get(url, params=p, timeout=timeout)
-        if r.status_code == 200:
-            return r.json()
-        if r.status_code == 401:
-            _CZ_DISABLED = True
-            print("Coinalyze API key rejected (401) — fallback to OKX+Gate+Bitget")
+    for attempt in range(2):
+        with _CZ_LOCK:
+            now = time.monotonic()
+            wait = 1.65 - (now - _CZ_LAST_TS)
+            if wait > 0:
+                time.sleep(wait)
+            _CZ_LAST_TS = time.monotonic()
+        try:
+            r = get_session().get(url, params=p, timeout=timeout)
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code == 401:
+                _CZ_DISABLED = True
+                print("Coinalyze API key rejected (401) — fallback to OKX+Gate+Bitget")
+                return None
+            if r.status_code == 429:
+                ra = float(r.headers.get("Retry-After") or 3.0)
+                time.sleep(min(ra, 6.0))
+                if attempt == 0:
+                    continue
+                return None
             return None
-        if r.status_code == 429:
-            ra = float(r.headers.get("Retry-After") or 3.0)
-            time.sleep(min(ra, 6.0))
+        except Exception:
             return None
-    except Exception:
-        return None
     return None
 
 
@@ -1660,12 +1671,18 @@ def fetch_agg_oi_cvd(sym: str, tf_label: str, min_oi_chg: float = 0.25, fallback
                                     _CZ_VOL24.setdefault(sym, {})[ex_nm] = v24_cz
 
 
-    # 2. OKX + Gate.io + Bitget (всегда работают без ключей с US IP GitHub Actions)
-    j_okx_oi = get_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId={okx_inst}&period={okx_per}&limit=20", 6)
-    j_gate_oi = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract={gate_con}&interval={gate_iv}&limit=20", 6)
-    j_okx_c = get_json(f"https://www.okx.com/api/v5/market/candles?instId={okx_inst}&bar={okx_per}&limit=20", 6)
-    j_gate_c = get_json(f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={gate_con}&interval={gate_iv}&limit=20", 6)
-    j_bg_c = get_json(f"https://api.bitget.com/api/v2/mix/market/candles?symbol={sym}&productType=USDT-FUTURES&granularity={bg_iv}&limit=20", 6)
+    # 2. OKX + Gate.io + Bitget (параллельно с коротким таймаутом/ретраем, без блокировки бюджета скана)
+    with ThreadPoolExecutor(max_workers=5) as _ex_oi:
+        _f_okx_oi = _ex_oi.submit(get_json, f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId={okx_inst}&period={okx_per}&limit=20", 5, 2)
+        _f_gate_oi = _ex_oi.submit(get_json, f"https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract={gate_con}&interval={gate_iv}&limit=20", 5, 2)
+        _f_okx_c = _ex_oi.submit(get_json, f"https://www.okx.com/api/v5/market/candles?instId={okx_inst}&bar={okx_per}&limit=20", 5, 2)
+        _f_gate_c = _ex_oi.submit(get_json, f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract={gate_con}&interval={gate_iv}&limit=20", 5, 2)
+        _f_bg_c = _ex_oi.submit(get_json, f"https://api.bitget.com/api/v2/mix/market/candles?symbol={sym}&productType=USDT-FUTURES&granularity={bg_iv}&limit=20", 5, 2)
+        j_okx_oi = _f_okx_oi.result()
+        j_gate_oi = _f_gate_oi.result()
+        j_okx_c = _f_okx_c.result()
+        j_gate_c = _f_gate_c.result()
+        j_bg_c = _f_bg_c.result()
 
 
     if j_okx_oi and isinstance(j_okx_oi.get("data"), list) and len(j_okx_oi["data"]) >= 4:
@@ -2045,16 +2062,13 @@ def main():
                 vr_c4s = _calc_vol_ratio(c4h)
                 no_oi_s = bool((agg is None) and (vr_c4s is not None) and (vr_c4s >= 1.5) and (cvd4s_full["haDir"] == "DOWN"))
                 is_top_ns = bool(agg and agg["regime"] == "NEW_SHORTS" and oi_wave_ok_s and oi1_ok_s and vol_ok_s)
-                is_trap = bool(agg and agg["regime"] == "NEW_SHORTS" and (oi24_s >= 1.2 or acc_p_s >= 2.0) and oi1_ok_s and agg_cvd_s == "UP" and vol_ok_s)
-                has_elite = is_top_ns or no_oi_s  # v25.3: is_trap (CVD↑ против пробоя) убран из A+ (PF 0.67 на живых)
+                has_elite = is_top_ns or no_oi_s  # v25.3: ловушка (CVD↑ против пробоя) убрана из A+ (PF 0.67 на живых)
                 if has_elite or (not strict_oi_s) or show_b:
                     tp_4s = pa4s["price"] - rr_mult * (pa4s["stopP"] - pa4s["price"])
                     be_4s = round_price(pa4s["price"] - 1.2 * (pa4s["stopP"] - pa4s["price"]))
                     v_tag_s = f" | Объём:{ext_vr_s:.2f}x ({agg.get('volCnt', 0)}б)" if ext_vr_s is not None else ""
                     if no_oi_s:
                         oi_lbl = f"\U0001f3c6 [4H SHORT VOL] Объём {vr_c4s:.2f}x + HA_CVD↓ (без OI-фида), "
-                    elif is_trap:
-                        oi_lbl = f"\U0001f3c6 [ТОП-1 ЛОВУШКА] OI Набор {acc_h_s}ч ({agg['src']} +{acc_p_s:.1f}%) + CVD↑{v_tag_s}, "
                     elif is_top_ns:
                         oi_lbl = f"\U0001f3c6 [ТОП-1 4H] OI Набор {acc_h_s}ч ({agg['src']} +{acc_p_s:.1f}% | 24ч:{oi24_s:+.1f}%){v_tag_s}, "
                     else:
@@ -2529,16 +2543,8 @@ def main():
 
 
         def _fetch_lu_one(_sym):
-            _atr_live = 0
-            try:
-                _c1d_lu = fetch_klines(_sym, "1d", 35)
-                if _c1d_lu and len(_c1d_lu) >= 7:
-                    _a5_lu = calc_clean_daily_atr5(_c1d_lu, atr_lo, atr_hi, is_tradfi=is_tradfi(_sym))
-                    if _a5_lu > 0:
-                        _tr_lu = max(0.0, _c1d_lu[-1]["h"] - _c1d_lu[-1]["l"])
-                        _atr_live = int(round((_tr_lu / _a5_lu) * 100.0))
-            except Exception:
-                _atr_live = 0
+            if (time.time() - t0) >= (MAX_SCAN_SEC + 90.0):
+                return _sym, {"atrPct": 0, "volAll24": 0, "exVols": ""}
             if (not is_tradfi(_sym)) and (_sym not in _CZ_VOL24):
                 try:
                     fetch_agg_oi_cvd(_sym, "4H", min_oi_chg)
@@ -2554,7 +2560,7 @@ def main():
                     if _ev > 0: _ex_lu[_en] = _ev
             _tot_lu = round(sum(_ex_lu.values())) if _ex_lu else 0
             _ex_txt_lu = " · ".join(f"{en} {fmt_vol_mb(ev)}" for en, ev in sorted(_ex_lu.items(), key=lambda kv: kv[1], reverse=True)) if _ex_lu else ""
-            return _sym, {"atrPct": 0, "atrLivePct": _atr_live, "volAll24": _tot_lu, "exVols": _ex_txt_lu}  # v25.3: не затираем ATR входа!
+            return _sym, {"atrPct": 0, "volAll24": _tot_lu, "exVols": _ex_txt_lu}  # v25.3: не затираем ATR входа, убраны лишние 1d запросы!
 
 
         _seen_lu = {}
@@ -2568,7 +2574,7 @@ def main():
                         pass
         for _ek, _sym in _open_pairs:
             _d = _seen_lu.get(_sym)
-            if _d and (_d["atrPct"] > 0 or _d["volAll24"] > 0):
+            if _d and _d["volAll24"] > 0:
                 live_updates[_ek] = _d
     payload = {
         "secret": WEBHOOK_SECRET,

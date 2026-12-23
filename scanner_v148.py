@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v26.1 BTC-PRO + DUAL-FUNNEL MTF PRO (7 ВОРОНОК: BTC 0A/0B/0C + КРИПТО E1/S2_4H + TRADFI + АКЦИИ) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS
+Bitunix PRO v26.2 BTC-PRO + ADAPTIVE LONG (1A/1B/1C) + SHORT-MTF (7 ВОРОНОК: BTC 0A/0B/0C + КРИПТО 1A/1B/1C + S2_4H + TRADFI + АКЦИИ) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -41,7 +41,7 @@ def get_session() -> requests.Session:
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", ad)
         s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v26.1-Scanner/1.0"})
+        s.headers.update({"User-Agent": "BitunixPRO-v26.2-Scanner/1.0"})
         _TLS.session = s
     return s
 
@@ -417,6 +417,15 @@ def evaluate_one_signal(sig: dict, candles: list, now_ms: int, rr_target: float 
         no_be = True
         rr_tgt = 3.5
         ttl_override_h = 72.0
+    elif ("1B_BEAR_SNAP_1H" in _meta_blob) or ("BEAR_SNAP" in _meta_blob) or ("SNAPBACK 1H" in _meta_blob):
+        no_be = True
+        rr_tgt = 2.5
+        ttl_override_h = 48.0
+    elif ("1C_BEAR_SWEEP_4H" in _meta_blob) or ("BEAR_SWEEP" in _meta_blob) or ("4H SWEEP" in _meta_blob):
+        no_be = False
+        be_trig_r = 1.2
+        rr_tgt = 2.5
+        ttl_override_h = 96.0
     elif ("(E1)" in _meta_blob) or ("E1_LONG" in _meta_blob) or ("БАЗА E1" in _meta_blob):
         no_be = True
         rr_tgt = 3.0
@@ -1639,6 +1648,104 @@ def analyze_btc_fvg_4h_long(c4h: list, swing_len: int = 20, stop_lo: float = 0.5
     return None
 
 
+def analyze_bear_snapback_1h(c1h: list, drop_bars: int = 24, drop_pct: float = -8.0, ema_dev_max: float = -1.5, close_pos_min: float = 0.65, lower_wick_min: float = 0.20, vol_mult: float = 1.8, stop_lo: float = 0.8, stop_hi: float = 4.5):
+    """
+    1B. КРИПТО LONG v26.2 — Oversold Snapback 1H (работает строго при BTC D1_DN):
+    - 24ч падение до prev <= -8.0%, закрытие ниже EMA20 <= -1.5%
+    - Бычья разворотная свеча (c > o): закрытие >= 65% диапазона, нижняя тень >= 20%
+    - Объём >= 1.8x avg20 и >= $10,000
+    - Стоп: min(bar_l, prev_l) - 0.1*ATR14(1H) (0.8–4.5%), TP: RR 1:2.5, БЕЗ БУ, TTL 48ч
+    """
+    if (not c1h) or len(c1h) < max(drop_bars + 5, 30):
+        return None
+    a1h_arr = calc_atr(c1h, 14)
+    if not a1h_arr or len(a1h_arr) < len(c1h):
+        return None
+    ema20 = calc_ema([x["c"] for x in c1h], 20)
+    if not ema20 or ema20[-1] <= 0:
+        return None
+    bar, prev = c1h[-1], c1h[-2]
+    o_i, h_i, l_i, c_i, v_i = bar["o"], bar["h"], bar["l"], bar["c"], float(bar.get("v") or 0.0)
+    if c_i <= o_i or h_i <= l_i or c_i <= 0:
+        return None
+    c_drop_ago = c1h[-1 - drop_bars]["c"]
+    if c_drop_ago <= 0:
+        return None
+    ret24 = (prev["c"] - c_drop_ago) / c_drop_ago * 100.0
+    if ret24 > drop_pct:
+        return None
+    dev_ema = (c_i - ema20[-1]) / ema20[-1] * 100.0
+    if dev_ema > ema_dev_max:
+        return None
+    rng = h_i - l_i
+    close_pos = (c_i - l_i) / rng
+    lower_wick = (min(o_i, c_i) - l_i) / rng
+    if close_pos < close_pos_min or lower_wick < lower_wick_min:
+        return None
+    avg20 = sum(float(x.get("v") or 0.0) for x in c1h[-21:-1]) / 20.0
+    if avg20 <= 0 or v_i < vol_mult * avg20 or v_i < 10000.0:
+        return None
+    a1h = a1h_arr[-1] if a1h_arr[-1] > 0 else rng
+    lvl = min(l_i, prev["l"])
+    stop_p = lvl - 0.1 * a1h
+    if stop_p >= c_i or stop_p <= 0:
+        return None
+    stop_pct = (c_i - stop_p) / c_i * 100.0
+    if not (stop_lo <= stop_pct <= stop_hi):
+        return None
+    tp_p = c_i + 2.5 * (c_i - stop_p)
+    return {
+        "price": c_i, "lvl": lvl, "stopP": stop_p, "tpP": tp_p, "stopPct": stop_pct,
+        "ret24": ret24, "devEma": dev_ema, "volRatio": v_i / avg20, "lowerWick": lower_wick * 100.0,
+    }
+
+
+def analyze_bear_sweep_4h(c4h: list, lb: int = 24, wick_min: float = 0.40, vol_mult: float = 1.5, drop24_max: float = -4.0, stop_lo: float = 0.6, stop_hi: float = 4.0):
+    """
+    1C. КРИПТО LONG v26.2 — 4H Liquidity Sweep (работает строго при BTC D1_DN, 0 доп. HTTP-запросов):
+    - Снятие 24-барного лоу 4H (l < lvl, c > lvl, c >= o)
+    - Нижняя тень >= 40% диапазона, 24ч падение <= -4.0%, объём >= 1.5x avg20 и >= $10,000
+    - Стоп: bar_l - 0.1*ATR14(4H) (0.6–4.0%), TP: RR 1:2.5, БУ +1.2R, TTL 96ч
+    """
+    if (not c4h) or len(c4h) < max(lb + 5, 30):
+        return None
+    a4h_arr = calc_atr(c4h, 14)
+    if not a4h_arr or len(a4h_arr) < len(c4h):
+        return None
+    bar = c4h[-1]
+    o_i, h_i, l_i, c_i, v_i = bar["o"], bar["h"], bar["l"], bar["c"], float(bar.get("v") or 0.0)
+    if c_i < o_i or h_i <= l_i or c_i <= 0:
+        return None
+    lvl = min(x["l"] for x in c4h[-lb - 1:-1])
+    if not (l_i < lvl and c_i > lvl):
+        return None
+    rng = h_i - l_i
+    lower_wick = (min(o_i, c_i) - l_i) / rng
+    if lower_wick < wick_min:
+        return None
+    c_24_ago = c4h[-7]["c"]
+    if c_24_ago <= 0:
+        return None
+    ret24 = (c_i - c_24_ago) / c_24_ago * 100.0
+    if ret24 > drop24_max:
+        return None
+    avg20 = sum(float(x.get("v") or 0.0) for x in c4h[-21:-1]) / 20.0
+    if avg20 <= 0 or v_i < vol_mult * avg20 or v_i < 10000.0:
+        return None
+    a4h = a4h_arr[-1] if a4h_arr[-1] > 0 else rng
+    stop_p = l_i - 0.1 * a4h
+    if stop_p >= c_i or stop_p <= 0:
+        return None
+    stop_pct = (c_i - stop_p) / c_i * 100.0
+    if not (stop_lo <= stop_pct <= stop_hi):
+        return None
+    tp_p = c_i + 2.5 * (c_i - stop_p)
+    return {
+        "price": c_i, "lvl": lvl, "stopP": stop_p, "tpP": tp_p, "stopPct": stop_pct,
+        "ret24": ret24, "volRatio": v_i / avg20, "lowerWick": lower_wick * 100.0,
+    }
+
+
 def fmt_vol_mb(v: float) -> str:
     """Форматирует объём в USD строго без кучи нулей: $1.25B / $45.2M / $420K."""
     try:
@@ -2376,20 +2483,35 @@ def main():
         c1h, c15 = None, None
         ctx = ctx4
 
-        # v26.0 DUAL-FUNNEL MTF PRO: ленивые ворота (1H качаем ТОЛЬКО при открытых макро-воротах!)
+        # v26.2 ADAPTIVE DUAL-REGIME: ленивые ворота (1H качаем ТОЛЬКО при открытых макро-воротах!)
+        btc_d1_dn = bool(btc_macro["dn_days"] >= 1)
         long_gate = bool(btc_macro["d1_up"] and (btc_1h_ema != "DOWN") and coin_d1_ema_up(c1d) and (ctx4["atrPct"] <= 70.0))
         short_gate = bool(btc_macro["d1_dn_2d"] and (luxalgo_4h_swing_bias(c4h_full, swing_len=25) == -1))
+        bear_long_1h_gate = False
+        if btc_d1_dn and len(c4h_full) >= 10:
+            _c4_cur = c4h_full[-1]["c"]
+            _c4_prev = c4h_full[-2]["c"]
+            _c4_ref6 = c4h_full[-7]["c"]
+            _c4_ref7 = c4h_full[-8]["c"]
+            _drop4_a = ((_c4_cur - _c4_ref6) / _c4_ref6 * 100.0) if _c4_ref6 > 0 else 0.0
+            _drop4_b = ((_c4_prev - _c4_ref7) / _c4_ref7 * 100.0) if _c4_ref7 > 0 else 0.0
+            if min(_drop4_a, _drop4_b) <= -5.5:
+                bear_long_1h_gate = True
 
-        if (not long_gate) and (not short_gate):
+        # 1C. КРИПТО LONG (BTC D1_DN) — 4H Liquidity Sweep (0 доп. HTTP-запросов, RR 1:2.5, БУ +1.2R, TTL 96ч)
+        sw4_bear = analyze_bear_sweep_4h(c4h_full) if btc_d1_dn else None
+
+        if long_gate or short_gate or bear_long_1h_gate:
+            c1h = fetch_klines(sym, "1h", 140)
+            if not c1h:
+                return "api_drop", None, None
+        else:
             _bump_stat("saved_1h")
-            return "ok", None, None
+            if sw4_bear is None:
+                return "ok", None, None
 
-        c1h = fetch_klines(sym, "1h", 140)
-        if not c1h:
-            return "api_drop", None, None
-
-        # 1. ВОРОНКА КРИПТО LONG — E1_LONG_BASE 1H (RR 1:3.0, БЕЗ БУ, TTL 96ч, Риск 0.5R)
-        if long_gate and len(c1h) >= 30:
+        # 1A. ВОРОНКА КРИПТО LONG (BTC D1_UP) — E1_LONG_BASE 1H (RR 1:3.0, БЕЗ БУ, TTL 96ч, Риск 0.5R)
+        if long_gate and c1h and len(c1h) >= 30:
             a1d_val = float(ctx4.get("atr1d") or 0.0)
             if a1d_val <= 0.0:
                 _a1d_arr = calc_atr(_closed_d1_bars_v26(c1d), 14)
@@ -2398,14 +2520,43 @@ def main():
             if e1:
                 cl_sig = {
                     "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ПРОБОЙ (E1)",
-                    "status": "ВХОД: Рынок (1H База E1)",
+                    "status": "ВХОД: Рынок (1A 1H База E1)",
                     "rank": 1, "oiBoost": True, "warnBg": False,
                     "price": round_price(e1["price"]), "lvl": round_price(e1["lvl"]),
                     "stopP": round_price(e1["stopP"]), "tpP": round_price(e1["tpP"]),
                     "stopPct": round(e1["stopPct"], 2), "distPct": 0.0,
-                    "pluses": f"⚠️ [Риск 0.5R] 🏆 [E1_LONG_BASE 1H] База {e1['baseAtr']:.2f}*ATR_D1 | Пробой 24ч | Vol {e1['volRatio']:.1f}x | RS {e1['rs24']:+.1f}% | БЕЗ БУ | TP 1:3.0 | TTL 96ч | ATR:{ctx['atrTxt']}, Стоп:{e1['stopPct']:.1f}%",
+                    "pluses": f"⚠️ [Риск 0.5R] 🏆 [1A_E1_LONG_BASE 1H] База {e1['baseAtr']:.2f}*ATR_D1 | Пробой 24ч | Vol {e1['volRatio']:.1f}x | RS {e1['rs24']:+.1f}% | БЕЗ БУ | TP 1:3.0 | TTL 96ч | ATR:{ctx['atrTxt']}, Стоп:{e1['stopPct']:.1f}%",
                     "minuses": "Чисто"
                 }
+
+        # 1B. ВОРОНКА КРИПТО LONG (BTC D1_DN) — Oversold Snapback 1H (RR 1:2.5, БЕЗ БУ, TTL 48ч, Риск 0.5R)
+        if (cl_sig is None) and bear_long_1h_gate and c1h and len(c1h) >= 30:
+            sb1 = analyze_bear_snapback_1h(c1h)
+            if sb1:
+                cl_sig = {
+                    "sym": sym, "qv": round(qv), "tf": "1H", "mode": "ЛП / ОТБОЙ (1B)",
+                    "status": "ВХОД: Рынок (1B Snapback 1H)",
+                    "rank": 1, "oiBoost": True, "warnBg": False,
+                    "price": round_price(sb1["price"]), "lvl": round_price(sb1["lvl"]),
+                    "stopP": round_price(sb1["stopP"]), "tpP": round_price(sb1["tpP"]),
+                    "stopPct": round(sb1["stopPct"], 2), "distPct": 0.0,
+                    "pluses": f"⚠️ [Риск 0.5R] 🏆 [1B_BEAR_SNAP_1H] BTC D1 DN({btc_macro['dn_days']}d) | Падение 24ч {sb1['ret24']:.1f}% | EMA20 {sb1['devEma']:.1f}% | Тень {sb1['lowerWick']:.0f}% | Vol {sb1['volRatio']:.1f}x | БЕЗ БУ | TP 1:2.5 | TTL 48ч | ATR:{ctx['atrTxt']}, Стоп:{sb1['stopPct']:.1f}%",
+                    "minuses": "Контртренд BTC D1 DN (макс 0.5R)"
+                }
+
+        # 1C. ВОРОНКА КРИПТО LONG (BTC D1_DN) — 4H Liquidity Sweep (RR 1:2.5, БУ +1.2R, TTL 96ч, Риск 0.5R)
+        if (cl_sig is None) and (sw4_bear is not None):
+            be_1c = round_price(sw4_bear["price"] + 1.2 * (sw4_bear["price"] - sw4_bear["stopP"]))
+            cl_sig = {
+                "sym": sym, "qv": round(qv), "tf": "4H", "mode": "ЛП / ОТБОЙ (1C)",
+                "status": "ВХОД: Рынок (1C 4H Sweep)",
+                "rank": 1, "oiBoost": True, "warnBg": False,
+                "price": round_price(sw4_bear["price"]), "lvl": round_price(sw4_bear["lvl"]),
+                "stopP": round_price(sw4_bear["stopP"]), "tpP": round_price(sw4_bear["tpP"]),
+                "stopPct": round(sw4_bear["stopPct"], 2), "distPct": 0.0,
+                "pluses": f"⚠️ [Риск 0.5R] 🏆 [1C_BEAR_SWEEP_4H] BTC D1 DN({btc_macro['dn_days']}d) | Снятие 24б лоу | Падение 24ч {sw4_bear['ret24']:.1f}% | Тень {sw4_bear['lowerWick']:.0f}% | Vol {sw4_bear['volRatio']:.1f}x | БУ +1.2R: {be_1c} | TP 1:2.5 | TTL 96ч | ATR:{ctx['atrTxt']}, Стоп:{sw4_bear['stopPct']:.1f}%",
+                "minuses": "Контртренд BTC D1 DN (макс 0.5R)"
+            }
 
         # 2. ВОРОНКА КРИПТО SHORT — S2_4H_SWING (D1+4H+1H FVG, RR 1:3.5, БЕЗ БУ, TTL 72ч, Риск 1.0R)
         if short_gate and len(c1h) >= 60:
@@ -2772,7 +2923,7 @@ def main():
     cz_live = bool(COINALYZE_API_KEY and (not _CZ_DISABLED) and (cz_bin_n + cz_byb_n > 0))
     ex_tags = list(_LIVE_EX_OK) + (["Bin"] if cz_bin_n > 0 else []) + (["Byb"] if cz_byb_n > 0 else []) + ["Bitunix"]
     cz_lbl = f"CZ:ON({cz_bin_n}Bin/{cz_byb_n}Byb)" if cz_live else ("CZ:ERR" if _CZ_DISABLED else "CZ:OFF")
-    diag_s = f"v26.1(BTC-PRO:0A/0B/0C+DualFunnel-MTF) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v26.2(BTC-PRO+AdaptiveLONG:1A/1B/1C+SHORT-MTF) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_d1_lbl = "UP" if btc_macro["d1_up"] else (f"DN({btc_macro['dn_days']}d)" if btc_macro["dn_days"] > 0 else "FLAT")
     btc_brief = f"BTC(SMC) 1H: {btc1h} | 4H: {btc4h} | D1_EMA: {btc_d1_lbl} | 1H_EMA: {btc_1h_ema} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"

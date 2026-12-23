@@ -1,5 +1,5 @@
 /**
- * ВОРОНКА КОНТЕКСТА PRO v18.29 (под сканер Bitunix PRO v26.1 BTC-PRO + DUAL-FUNNEL MTF) — ФИБОНАЧЧИ + ИМПУЛЬСЫ + 100 ЦИКЛОВ WALK-FORWARD (45 353 сделки Bitunix)
+ * ВОРОНКА КОНТЕКСТА PRO v18.30 (под сканер Bitunix PRO v26.2 BTC-PRO + ADAPTIVE LONG 1A/1B/1C + SHORT-MTF) — ФИБОНАЧЧИ + ИМПУЛЬСЫ + 100 ЦИКЛОВ WALK-FORWARD (45 353 сделки Bitunix)
  *
  * Главные улучшения v16.0 (проверено на 3-ступенчатом слепом тесте Train 50% / Val 25% / Blind 25%):
  * 1. Встроены зоны коррекции Фибоначчи по 4H (Fib 0.236–0.786 / 0.382–0.618 / <=0.50 / >=0.50).
@@ -44,13 +44,13 @@ const SPECS_V7 = {
   },
   CL: {
     tab: TAB7_CL,
-    title: 'ВОРОНКА №1: КРИПТО LONG — v26.0 DUAL-FUNNEL MTF [АКТИВНА · Риск 0.5R · E1_LONG_BASE 1H · БЕЗ БУ]',
-    stats: 'Аудит v26.0 (All-45 × 180d, PortCap=3, Net после 0.08%): N=26 · WR 38.5% · PF 1.93 (+14.4R) · DD 8.3R · OOS-20 PF 1.76 (+4.0R, DD 2.1R)',
+    title: 'ВОРОНКА №1: КРИПТО LONG — v26.2 ADAPTIVE DUAL-REGIME [АКТИВНА · 1A Bull + 1B/1C Bear · Риск 0.5R]',
+    stats: 'Аудит v26.2 (All-44 × 180d, PortCap=3, 15m SL-First, Net): N=68 · WR 38.2% · PF 2.12 (+38.3R @1R / +26.4R @0.5R) · OOS-20 PF 2.37 (+15.9R, DD 3.1R) · 35d крах: 23 сд / +16.8R',
     rules: [
-      ['E1_LONG_BASE (1H)', '6-барная база ≤0.45*ATR_D1 + пробой 24ч хая + Vol ≥1.5x (≥$10K) + тело ≥55% + RS_24h ≥+1.0% vs BTC [Риск 0.5R]'],
-      ['Макро-ворота (D1+1H)', 'BTC D1 UP (EMA10>EMA21, close>EMA21) + BTC 1H EMA ≠ DOWN + Монета D1 UP + ATR_used ≤ 70%'],
-      ['Сопровождение (БЕЗ БУ)', 'Стоп: low базы − 0.1*ATR(1H) (0.6–3.5%, ≥0.08*ATR_D1) · TP: фиксированный RR 1:3.0 · БЕЗ БУ · TTL 96ч'],
-      ['Режим риска', 'Половинный риск 0.5R · PortCap ТОП-3 лидера за скан · Старые 4H-правила (1D/1C-SMC) и FVG LONG отключены']
+      ['1A. E1_LONG_BASE 1H (BTC D1_UP)', 'Бычий режим: BTC D1 UP + 1H≠DN + монета D1 UP + ATR≤70% + 6б база ≤0.45*ATR_D1 + пробой 24ч + Vol≥1.5x + RS≥+1% · RR 1:3.0 · БЕЗ БУ · TTL 96ч [0.5R]'],
+      ['1B. BEAR_SNAP 1H (BTC D1_DN)', 'Медвежий отскок: BTC D1 DN + падение 24ч ≤−8% + ниже EMA20 ≤−1.5% + зелёный бар (закр. ≥65%, тень ≥20%) + Vol≥1.8x · стоп 0.8–4.5% · RR 1:2.5 · БЕЗ БУ · TTL 48ч [0.5R]'],
+      ['1C. BEAR_SWEEP 4H (BTC D1_DN)', 'Медвежий вынос стопов: BTC D1 DN + снятие 24б лоу 4H + возврат (c≥o, тень ≥40%) + падение 24ч ≤−4% + Vol≥1.5x · стоп 0.6–4.0% · RR 1:2.5 · БУ +1.2R · TTL 96ч [0.5R]'],
+      ['Режим риска', 'Половинный риск 0.5R (контртренд 1B/1C) · PortCap ТОП-3 лидера за скан · Устойчивость сетки 11/12 в плюсе на Train и OOS']
     ]
   },
   CS: {
@@ -113,7 +113,7 @@ const SPECS_V7 = {
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('⚡ Воронка Bitunix PRO v18.29')
+    .createMenu('⚡ Воронка Bitunix PRO v18.30')
     .addItem('\uD83D\uDE80 Обновить через GitHub сейчас (25 сек)', 'triggerGitHubScanV161')
     .addItem('⏱ Включить точный авто-скан GitHub (каждые 15 мин)', 'enableGitHubAuto15mV163')
     .addItem('⏹ Остановить авто-скан GitHub', 'disableAutoScanV142')
@@ -572,7 +572,7 @@ function ensureTabOrderV175_(ss) {
 
 function ensureSettingsTabV150_(ss) {
   let sh = ss.getSheetByName(TAB_SETTINGS_V150);
-  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.29') >= 0) return sh;
+  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.30') >= 0) return sh;
 
 
   // Сохраняем уже настроенные пользователем значения при обновлении с v16.0/v16.1 до v16.2
@@ -591,7 +591,7 @@ function ensureSettingsTabV150_(ss) {
   if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V150, 0);
   sh.clear();
   const rows = [
-    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.29 (24/7 GitHub · v26.1 · Почта · История)', '', ''],
+    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.30 (24/7 GitHub · v26.2 · Почта · История)', '', ''],
     ['Меняй числа или переключай выпадающие списки ДА/НЕТ в колонке B — GitHub и почта подхватят всё автоматически!', '', ''],
     ['Параметр', 'Значение', 'Что делает (подсказка трейдера)'],
     ['1. Мин. объём 24ч Крипто ($)', 0, '0 = сканировать ВСЕ 791 USDT-M пары Bitunix | либо 1000000 / 5000000'],
@@ -1619,7 +1619,7 @@ function doGet(e) {
       const pendingEval = collectPendingEvalV1817_(ss);
       return ContentService.createTextOutput(JSON.stringify({ ok: true, config: cfg, pendingEval: pendingEval })).setMimeType(ContentService.MimeType.JSON);
     }
-    return ContentService.createTextOutput('Bitunix PRO v18.29 BTC-PRO+DUAL-FUNNEL (GitHub v26.1 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
+    return ContentService.createTextOutput('Bitunix PRO v18.30 BTC-PRO+ADAPTIVE-LONG (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   }

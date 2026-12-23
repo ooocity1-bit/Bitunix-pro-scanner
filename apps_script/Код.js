@@ -1,5 +1,5 @@
 /**
- * ВОРОНКА КОНТЕКСТА PRO v18.33 (под сканер Bitunix PRO v26.2 + БЫСТРЫЙ LIVE 1М + ТОЧНЫЕ ОБЪЁМЫ + 30Д БЕЗ ТОРМОЗОВ)
+ * ВОРОНКА КОНТЕКСТА PRO v18.34 (под сканер Bitunix PRO v26.2 + LIVE-СВЕЧА + ТОЧНЫЙ OHLC/ДЕЛЬТА + 30Д БЕЗ ТОРМОЗОВ)
  *
  * Главные улучшения v16.0 (проверено на 3-ступенчатом слепом тесте Train 50% / Val 25% / Blind 25%):
  * 1. Встроены зоны коррекции Фибоначчи по 4H (Fib 0.236–0.786 / 0.382–0.618 / <=0.50 / >=0.50).
@@ -113,7 +113,7 @@ const SPECS_V7 = {
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('⚡ Воронка Bitunix PRO v18.33')
+    .createMenu('⚡ Воронка Bitunix PRO v18.34')
     .addItem('\uD83D\uDE80 Обновить через GitHub сейчас (25 сек)', 'triggerGitHubScanV161')
     .addItem('⏱ Включить точный авто-скан GitHub (каждые 15 мин)', 'enableGitHubAuto15mV163')
     .addItem('⏹ Остановить авто-скан GitHub', 'disableAutoScanV142')
@@ -581,7 +581,7 @@ function ensureTabOrderV175_(ss) {
 
 function ensureSettingsTabV150_(ss) {
   let sh = ss.getSheetByName(TAB_SETTINGS_V150);
-  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.33') >= 0) return sh;
+  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.34') >= 0) return sh;
 
 
   // Сохраняем уже настроенные пользователем значения при обновлении с v16.0/v16.1 до v16.2
@@ -600,7 +600,7 @@ function ensureSettingsTabV150_(ss) {
   if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V150, 0);
   sh.clear();
   const rows = [
-    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.33 (24/7 GitHub · v26.2 · Live 1м · 30Д ТФ)', '', ''],
+    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.34 (24/7 GitHub · v26.2 · Live 1м · 30Д ТФ)', '', ''],
     ['Меняй числа или переключай выпадающие списки ДА/НЕТ в колонке B — GitHub и почта подхватят всё автоматически!', '', ''],
     ['Параметр', 'Значение', 'Что делает (подсказка трейдера)'],
     ['1. Мин. объём 24ч Крипто ($)', 0, '0 = сканировать ВСЕ 791 USDT-M пары Bitunix | либо 1000000 / 5000000'],
@@ -1628,7 +1628,7 @@ function doGet(e) {
       const pendingEval = collectPendingEvalV1817_(ss);
       return ContentService.createTextOutput(JSON.stringify({ ok: true, config: cfg, pendingEval: pendingEval })).setMimeType(ContentService.MimeType.JSON);
     }
-    return ContentService.createTextOutput('Bitunix PRO v18.33 BTC-PRO+ADAPTIVE-LONG+LIVE-30D (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
+    return ContentService.createTextOutput('Bitunix PRO v18.34 BTC-PRO+ADAPTIVE-LONG+LIVE-30D (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -2269,9 +2269,9 @@ function fetchBitunixKlinesHistoryV1831_(sym, tf, totalBars) {
           const ts = Number(k.time || 0);
           if (!ts) return;
           const o = Number(k.open || 0);
-          const h = Number(k.high || 0);
-          const l = Number(k.low || 0);
           const c = Number(k.close || 0);
+          const h = Math.max(Number(k.high || 0), o, c);
+          const l = Math.min(Number(k.low || 0), o, c);
           const qv = isUsdCoinM
             ? (Number(k.baseVol || 0) || (Number(k.quoteVol || 0) * c))
             : (Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c));
@@ -2290,7 +2290,8 @@ function fetchBitunixKlinesHistoryV1831_(sym, tf, totalBars) {
             (Array.isArray(j.data) ? j.data : []).forEach(k => {
               const ts = Number(k.time || 0);
               if (!ts) return;
-              const o = Number(k.open || 0), h = Number(k.high || 0), l = Number(k.low || 0), c = Number(k.close || 0);
+              const o = Number(k.open || 0), c = Number(k.close || 0);
+              const h = Math.max(Number(k.high || 0), o, c), l = Math.min(Number(k.low || 0), o, c);
               const qv = isUsdCoinM
                 ? (Number(k.baseVol || 0) || (Number(k.quoteVol || 0) * c))
                 : (Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c));
@@ -2304,7 +2305,71 @@ function fetchBitunixKlinesHistoryV1831_(sym, tf, totalBars) {
   }
 
   const list = Object.keys(byTs).map(k => byTs[k]).sort((a, b) => a.ts - b.ts);
-  return list.length > totalBars ? list.slice(-totalBars) : list;
+  const trimmed = list.length > totalBars ? list.slice(-totalBars) : list;
+  return appendLiveFormingBarV1834_(sym, tf, trimmed);
+}
+
+function appendLiveFormingBarV1834_(sym, tf, bars) {
+  try {
+    if (!bars || !bars.length) return bars;
+    const cfg = TF_CONFIG_V1831[tf];
+    if (!cfg) return bars;
+    const tfMin = cfg.min;
+    const tfMs = tfMin * 60000;
+    const curBarOpen = Math.floor(Date.now() / tfMs) * tfMs;
+    const lastClosed = bars[bars.length - 1];
+    if (lastClosed.ts >= curBarOpen) return bars;
+
+    const isUsdCoinM = (!sym.endsWith('USDT') && !sym.endsWith('USDC') && sym.endsWith('USD'));
+    const reqs = [
+      { url: 'https://fapi.bitunix.com/api/v1/futures/market/tickers?symbols=' + encodeURIComponent(sym), method: 'get', muteHttpExceptions: true }
+    ];
+    let subTf = null;
+    if (tfMin >= 5 && tfMin <= 120) {
+      subTf = '1m';
+      reqs.push({ url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(sym) + '&interval=1m&limit=' + Math.min(200, tfMin + 2), method: 'get', muteHttpExceptions: true });
+    } else if (tfMin > 120) {
+      subTf = '5m';
+      reqs.push({ url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(sym) + '&interval=5m&limit=' + Math.min(200, Math.ceil(tfMin / 5) + 2), method: 'get', muteHttpExceptions: true });
+    }
+    const resps = UrlFetchApp.fetchAll(reqs);
+    let liveLast = 0;
+    if (resps[0] && resps[0].getResponseCode() === 200) {
+      const tj = JSON.parse(resps[0].getContentText());
+      const t0 = (Array.isArray(tj.data) && tj.data.length) ? tj.data[0] : null;
+      if (t0) liveLast = Number(t0.lastPrice || t0.last || t0.markPrice || 0);
+    }
+    const subBars = [];
+    if (subTf && resps[1] && resps[1].getResponseCode() === 200) {
+      const kj = JSON.parse(resps[1].getContentText());
+      (Array.isArray(kj.data) ? kj.data : []).forEach(k => {
+        const ts = Number(k.time || 0);
+        if (ts < curBarOpen) return;
+        const o = Number(k.open || 0), c = Number(k.close || 0);
+        const h = Math.max(Number(k.high || 0), o, c), l = Math.min(Number(k.low || 0), o, c);
+        const qv = isUsdCoinM
+          ? (Number(k.baseVol || 0) || (Number(k.quoteVol || 0) * c))
+          : (Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c));
+        subBars.push({ ts: ts, o: o, h: h, l: l, c: c, bv: Math.round(qv) });
+      });
+      subBars.sort((a, b) => a.ts - b.ts);
+    }
+    if (!subBars.length && !(liveLast > 0)) return bars;
+    const o = subBars.length ? subBars[0].o : lastClosed.c;
+    const c = (liveLast > 0) ? liveLast : subBars[subBars.length - 1].c;
+    let h = Math.max(o, c);
+    let l = Math.min(o, c);
+    let bv = 0;
+    subBars.forEach(sb => {
+      if (sb.h > h) h = sb.h;
+      if (sb.l < l) l = sb.l;
+      bv += sb.bv;
+    });
+    bars.push({ ts: curBarOpen, o: o, h: h, l: l, c: c, bv: bv, isLive: true });
+  } catch (e) {
+    Logger.log('appendLiveFormingBarV1834_ err: ' + e);
+  }
+  return bars;
 }
 
 function fetchOkxGateVolMapV1831_(sym, tf, startMs, endMs) {
@@ -2415,7 +2480,7 @@ function computeHistoryRowsV1831_(klines, extVolMap, tz, tfMin) {
     if (volWin.length > 20) volSum -= volWin.shift();
 
     const rng = k.h - k.l;
-    const dirFactor = rng > 0 ? ((k.c - k.o) / rng) : (k.c >= k.o ? 1 : -1);
+    const dirFactor = rng > 0 ? Math.max(-1, Math.min(1, (k.c - k.o) / rng)) : (k.c >= k.o ? 1 : -1);
     const delta = Math.round(realV * dirFactor);
     cvd += delta;
 
@@ -2428,7 +2493,7 @@ function computeHistoryRowsV1831_(klines, extVolMap, tz, tfMin) {
     const atrPct = k.c > 0 ? ((trSum / trWin.length) / k.c) * 100 : 0;
     prevClose = k.c;
 
-    const dtStr = Utilities.formatDate(new Date(k.ts), tz, 'yyyy-MM-dd HH:mm');
+    const dtStr = Utilities.formatDate(new Date(k.ts), tz, 'yyyy-MM-dd HH:mm') + (k.isLive ? ' (LIVE)' : '');
     out.push([
       dtStr,
       k.o,
@@ -2587,21 +2652,22 @@ function updateHistory30dIncrementalV1831_(ss) {
   try {
     const j = JSON.parse(resps[0].getContentText());
     bBars = (Array.isArray(j.data) ? j.data : []).map(k => {
+      const o = Number(k.open || 0);
       const c = Number(k.close || 0);
+      const h = Math.max(Number(k.high || 0), o, c);
+      const l = Math.min(Number(k.low || 0), o, c);
       const qv = isUsdCoinM
         ? (Number(k.baseVol || 0) || (Number(k.quoteVol || 0) * c))
         : (Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c));
       return {
         ts: Number(k.time || 0),
-        o: Number(k.open || 0),
-        h: Number(k.high || 0),
-        l: Number(k.low || 0),
-        c: c,
+        o: o, h: h, l: l, c: c,
         bv: Math.round(qv)
       };
     }).filter(x => x.ts > 0).sort((a, b) => a.ts - b.ts);
   } catch (e) { return; }
   if (!bBars.length) return;
+  bBars = appendLiveFormingBarV1834_(sym, tf, bBars);
 
   const extMap = {};
   if (useExt) {
@@ -2637,7 +2703,7 @@ function updateHistory30dIncrementalV1831_(ss) {
 
   const readN = Math.min(25, sh.getLastRow() - 4);
   const topRows = sh.getRange(5, 1, readN, HIST30D_COLS_V1831).getValues();
-  const topDt = String(topRows[0][0] || '').trim();
+  const topDtClean = String(topRows[0][0] || '').trim().replace(' (LIVE)', '');
 
   const baseVols = [];
   for (let i = 1; i < Math.min(21, topRows.length); i++) baseVols.push(Number(topRows[i][6]) || 0);
@@ -2645,8 +2711,7 @@ function updateHistory30dIncrementalV1831_(ss) {
   const prevCvd = topRows.length > 1 ? (Number(topRows[1][11]) || 0) : 0;
   const prevAtrPct = topRows.length > 1 ? (Number(topRows[1][12]) || 0) : 0;
 
-  const latest = bBars[bBars.length - 1];
-  const latestDt = Utilities.formatDate(new Date(latest.ts), tz, 'yyyy-MM-dd HH:mm');
+  const fmtDt = ts => Utilities.formatDate(new Date(ts), tz, 'yyyy-MM-dd HH:mm');
   const buildRow = (k, baseCvd) => {
     const alignedTs = Math.floor(k.ts / tfMs) * tfMs;
     const extV = useExt ? Number(extMap[alignedTs] || 0) : 0;
@@ -2654,12 +2719,12 @@ function updateHistory30dIncrementalV1831_(ss) {
     const chgPct = k.o > 0 ? ((k.c - k.o) / k.o) * 100 : 0;
     const volRatio = avgVol20 > 0 ? (realV / avgVol20) : 1;
     const rng = k.h - k.l;
-    const dirFactor = rng > 0 ? ((k.c - k.o) / rng) : (k.c >= k.o ? 1 : -1);
+    const dirFactor = rng > 0 ? Math.max(-1, Math.min(1, (k.c - k.o) / rng)) : (k.c >= k.o ? 1 : -1);
     const delta = Math.round(realV * dirFactor);
     const barAtr = k.c > 0 ? ((rng / k.c) * 100) : prevAtrPct;
     const smoothAtr = prevAtrPct > 0 ? ((prevAtrPct * 13 + barAtr) / 14) : barAtr;
     return [
-      Utilities.formatDate(new Date(k.ts), tz, 'yyyy-MM-dd HH:mm'),
+      fmtDt(k.ts) + (k.isLive ? ' (LIVE)' : ''),
       k.o, k.h, k.l, k.c,
       Number(chgPct.toFixed(2)),
       realV, k.bv, extV,
@@ -2670,21 +2735,33 @@ function updateHistory30dIncrementalV1831_(ss) {
     ];
   };
 
-  if (latestDt === topDt) {
-    sh.getRange(5, 1, 1, HIST30D_COLS_V1831).setValues([buildRow(latest, prevCvd)]);
-  } else if (latestDt > topDt) {
-    const newBars = bBars.filter(b => Utilities.formatDate(new Date(b.ts), tz, 'yyyy-MM-dd HH:mm') > topDt);
-    if (newBars.length) {
-      sh.insertRowsBefore(5, newBars.length);
-      let runCvd = Number(topRows[0][11]) || 0;
+  const barsToApply = bBars.filter(b => fmtDt(b.ts) >= topDtClean);
+  if (!barsToApply.length) return;
+  if (fmtDt(barsToApply[0].ts) === topDtClean) {
+    const updatedRow5 = buildRow(barsToApply[0], prevCvd);
+    sh.getRange(5, 1, 1, HIST30D_COLS_V1831).setValues([updatedRow5]);
+    const extraBars = barsToApply.slice(1);
+    if (extraBars.length) {
+      sh.insertRowsBefore(5, extraBars.length);
+      let runCvd = updatedRow5[11];
       const ins = [];
-      newBars.forEach(nb => {
+      extraBars.forEach(nb => {
         const r = buildRow(nb, runCvd);
         runCvd = r[11];
         ins.push(r);
       });
       sh.getRange(5, 1, ins.length, HIST30D_COLS_V1831).setValues(ins.reverse());
     }
+  } else {
+    sh.insertRowsBefore(5, barsToApply.length);
+    let runCvd = Number(topRows[0][11]) || 0;
+    const ins = [];
+    barsToApply.forEach(nb => {
+      const r = buildRow(nb, runCvd);
+      runCvd = r[11];
+      ins.push(r);
+    });
+    sh.getRange(5, 1, ins.length, HIST30D_COLS_V1831).setValues(ins.reverse());
   }
 
   const nowStr = Utilities.formatDate(new Date(), tz, 'HH:mm:ss');

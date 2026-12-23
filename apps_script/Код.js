@@ -1,5 +1,5 @@
 /**
- * ВОРОНКА КОНТЕКСТА PRO v18.27 (под сканер Bitunix PRO v25.3 CLEAN) — ФИБОНАЧЧИ + ИМПУЛЬСЫ + 100 ЦИКЛОВ WALK-FORWARD (45 353 сделки Bitunix)
+ * ВОРОНКА КОНТЕКСТА PRO v18.28 (под сканер Bitunix PRO v26.0 DUAL-FUNNEL MTF) — ФИБОНАЧЧИ + ИМПУЛЬСЫ + 100 ЦИКЛОВ WALK-FORWARD (45 353 сделки Bitunix)
  *
  * Главные улучшения v16.0 (проверено на 3-ступенчатом слепом тесте Train 50% / Val 25% / Blind 25%):
  * 1. Встроены зоны коррекции Фибоначчи по 4H (Fib 0.236–0.786 / 0.382–0.618 / <=0.50 / >=0.50).
@@ -44,24 +44,24 @@ const SPECS_V7 = {
   },
   CL: {
     tab: TAB7_CL,
-    title: 'ВОРОНКА №1: КРИПТО LONG — v25.2 [АКТИВНА · Риск 0.5R · 1D/4H SanchoDT+FVG · Zero-EMA]',
-    stats: 'Аудит v25.2 (Сила PD>70%, CAP=5, SL-First, БЕЗ БУ): N=10 (1.2/нед) · WR 60.0% · PF20 3.70 (+9.0R) · DD 1.1R · OOS 3.49 · P(Loss) 3.3%',
+    title: 'ВОРОНКА №1: КРИПТО LONG — v26.0 DUAL-FUNNEL MTF [АКТИВНА · Риск 0.5R · E1_LONG_BASE 1H · БЕЗ БУ]',
+    stats: 'Аудит v26.0 (All-45 × 180d, PortCap=3, Net после 0.08%): N=26 · WR 38.5% · PF 1.93 (+14.4R) · DD 8.3R · OOS-20 PF 1.76 (+4.0R, DD 2.1R)',
     rules: [
-      ['1D. 4H СВИНГ-ПРОБОЙ LONG', 'Пробой силы PD > 70% + BTC 4H ≠ ↓ + волна OI NEW_LONGS (или Vol ≥ 1.5x + HA_CVD↑ без OI) [Риск 0.5R]'],
-      ['1C-SMC. 4H BOS LONG', 'LuxAlgo Swing ↑ + BTC 4H ≠ ↓ + AGG OI NEW_LONGS + ATR ≤ 75% + extVolR ≥ 0.75x [Риск 0.5R]'],
-      ['Отключено по аудиту', 'Убыточные 1A (1H пробой), 1B (1H ЛП) и ранг ⭐ B без OI полностью отключены'],
-      ['Режим риска', 'Половинный риск 0.5R · SMC Swing=20 · ТОП-5 лидеров · стоп 0.8–5.5% · ATR ≤ 90%']
+      ['E1_LONG_BASE (1H)', '6-барная база ≤0.45*ATR_D1 + пробой 24ч хая + Vol ≥1.5x (≥$10K) + тело ≥55% + RS_24h ≥+1.0% vs BTC [Риск 0.5R]'],
+      ['Макро-ворота (D1+1H)', 'BTC D1 UP (EMA10>EMA21, close>EMA21) + BTC 1H EMA ≠ DOWN + Монета D1 UP + ATR_used ≤ 70%'],
+      ['Сопровождение (БЕЗ БУ)', 'Стоп: low базы − 0.1*ATR(1H) (0.6–3.5%, ≥0.08*ATR_D1) · TP: фиксированный RR 1:3.0 · БЕЗ БУ · TTL 96ч'],
+      ['Режим риска', 'Половинный риск 0.5R · PortCap ТОП-3 лидера за скан · Старые 4H-правила (1D/1C-SMC) и FVG LONG отключены']
     ]
   },
   CS: {
     tab: TAB7_CS,
-    title: 'ВОРОНКА №2: КРИПТО SHORT — v25.2 [ЛОКОМОТИВ · Риск 1.0R · 4H Lux(35→20→10) + OI + HA-CVD]',
-    stats: 'Аудит v25.2 (4H + IDM OB + 2.3-LP, CAP=5, БЕЗ БУ): N=117 (14.4/нед) · WR 50.4% · PF20 2.05 (+59.2R) · DD 6.1R · OOS 2.47 · P(Loss) 0.0%',
+    title: 'ВОРОНКА №2: КРИПТО SHORT — v26.0 DUAL-FUNNEL MTF [ЛОКОМОТИВ · Риск 1.0R · S2_4H_SWING (D1+4H+1H FVG)]',
+    stats: 'Аудит v26.0 (All-45 × 180d, PortCap=3, Net после 0.08%): N=89 · WR 31.5% · PF 2.14 (+59.4R) · DD 8.5R · OOS-20 PF 3.29 (+43.5R, DD 3.2R, MCL 3)',
     rules: [
-      ['2.0. 4H СВИНГ-ПРОБОЙ (ЛОКОМОТИВ)', 'BTC 4H ↓ + 1D Lux(5) ↓ + 4H Lux(35→20→10) ↓ + волна OI NEW_SHORTS + extVolR ≥ 0.85x [Риск 1.0R]'],
-      ['2.1-SMC. 4H OB RETEST', 'BTC 4H ↓ + Swing ↓ + IDM✅ снят + AGG OI NEW_SHORTS + HA_CVD ↓ + ATR ≤ 90% [Риск 1.0R]'],
-      ['2.2-SMC / 2.3-LP ПАМП', '2.2: 4H CHoCH [1.0R] | 2.3-LP: 4H ЛП после пампа ≥+6%/ATR≥80% + OI ≥+1.0% (PF 1.67, OOS 1.51) [Риск 0.5R]'],
-      ['Отключено по аудиту', '2C/2A/2B отключены · SMC Swing=20 · +Vol≥1.5x без OI · стоп 0.8–5.5% · ATR ≤ 90% · ТОП-5']
+      ['S2_4H_SWING (D1+4H+1H)', 'BTC D1 DOWN ≥2д (EMA10<EMA21, close<EMA21) + 4H LuxAlgo Swing(25) == -1 (медвежий сдвиг) [Риск 1.0R]'],
+      ['Триггер 1H LuxAlgo FVG', '1H Swing(50) == -1 + цена в Premium (≥50%) + медвежья свеча (c<o) + ретест немитигированного FVG (2–72ч)'],
+      ['Сопровождение (БЕЗ БУ)', 'Стоп: верх FVG + 0.1*ATR14(1H) (0.6–3.8%) · TP: фиксированный RR 1:3.5 · БЕЗ БУ · TTL 72ч'],
+      ['Режим риска', 'Полный риск 1.0R · PortCap ТОП-3 лидера за скан · 25/35 пар в плюсе (exTop3 +38.5R) · Старые 2.0–2.3 отключены']
     ]
   },
   TL: {
@@ -113,7 +113,7 @@ const SPECS_V7 = {
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('⚡ Воронка Bitunix PRO v18.27')
+    .createMenu('⚡ Воронка Bitunix PRO v18.28')
     .addItem('\uD83D\uDE80 Обновить через GitHub сейчас (25 сек)', 'triggerGitHubScanV161')
     .addItem('⏱ Включить точный авто-скан GitHub (каждые 15 мин)', 'enableGitHubAuto15mV163')
     .addItem('⏹ Остановить авто-скан GitHub', 'disableAutoScanV142')
@@ -572,7 +572,7 @@ function ensureTabOrderV175_(ss) {
 
 function ensureSettingsTabV150_(ss) {
   let sh = ss.getSheetByName(TAB_SETTINGS_V150);
-  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.27') >= 0) return sh;
+  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.28') >= 0) return sh;
 
 
   // Сохраняем уже настроенные пользователем значения при обновлении с v16.0/v16.1 до v16.2
@@ -591,7 +591,7 @@ function ensureSettingsTabV150_(ss) {
   if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V150, 0);
   sh.clear();
   const rows = [
-    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.27 (24/7 GitHub · v25.3 · Почта · История)', '', ''],
+    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.28 (24/7 GitHub · v26.0 · Почта · История)', '', ''],
     ['Меняй числа или переключай выпадающие списки ДА/НЕТ в колонке B — GitHub и почта подхватят всё автоматически!', '', ''],
     ['Параметр', 'Значение', 'Что делает (подсказка трейдера)'],
     ['1. Мин. объём 24ч Крипто ($)', 0, '0 = сканировать ВСЕ 791 USDT-M пары Bitunix | либо 1000000 / 5000000'],
@@ -763,7 +763,11 @@ function collectPendingEvalV1817_(ss) {
           entry: entry,
           stopPct: stopPct,
           isReady: String(s.status || '').indexOf('ГОТОВ') >= 0,
-          firstTsMs: firstTsMs
+          firstTsMs: firstTsMs,
+          pm: String(s.pm || ''),
+          funnel: String(s.funnel || ''),
+          status: String(s.status || ''),
+          mode: String(s.mode || '')
         });
       }
     }
@@ -973,7 +977,7 @@ function renderHistoryTabV166_(sh, byDate, todayStr, keepDays) {
         const pmS = String(x.pm || '');
         const w = (pmS.indexOf('Риск 0.5R') >= 0 || fn.indexOf('1. Крипто LONG') === 0 || fn.indexOf('5. Акции LONG') === 0) ? 0.5 : 1.0;
         const ae = String(x.autoEval || '');
-        if (ae.indexOf('\u2705') === 0) { fStats[keyS].tp++; fStats[keyS].netR += w * rrVal; }
+        if (ae.indexOf('\u2705') === 0) { fStats[keyS].tp++; const mR = ae.match(/\+([\d.]+)R/i); const tpR = mR ? Number(mR[1]) : rrVal; fStats[keyS].netR += w * tpR; }
         else if (ae.indexOf('\uD83D\uDFE1') === 0) { fStats[keyS].be++; }
         else if (ae.indexOf('\u274C') === 0) { fStats[keyS].sl++; fStats[keyS].netR -= w; }
       });
@@ -1615,7 +1619,7 @@ function doGet(e) {
       const pendingEval = collectPendingEvalV1817_(ss);
       return ContentService.createTextOutput(JSON.stringify({ ok: true, config: cfg, pendingEval: pendingEval })).setMimeType(ContentService.MimeType.JSON);
     }
-    return ContentService.createTextOutput('Bitunix PRO v18.27 CLEAN (GitHub v25.3 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
+    return ContentService.createTextOutput('Bitunix PRO v18.28 DUAL-FUNNEL (GitHub v26.0 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   }

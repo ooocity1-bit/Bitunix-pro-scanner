@@ -1,5 +1,5 @@
 /**
- * ВОРОНКА КОНТЕКСТА PRO v18.31 (под сканер Bitunix PRO v26.2 + LIVE-РЫНОК 1 МИН + 30Д ЛЮБОЙ ТФ С РЕАЛЬНЫМ ОБЪЁМОМ 7 БИРЖ)
+ * ВОРОНКА КОНТЕКСТА PRO v18.32 (под сканер Bitunix PRO v26.2 + LIVE-РЫНОК 1 МИН [ТОЛЬКО OPEN + LIVE ЛИСТИНГ/ДЕЛИСТИНГ] + 30Д ЛЮБОЙ ТФ)
  *
  * Главные улучшения v16.0 (проверено на 3-ступенчатом слепом тесте Train 50% / Val 25% / Blind 25%):
  * 1. Встроены зоны коррекции Фибоначчи по 4H (Fib 0.236–0.786 / 0.382–0.618 / <=0.50 / >=0.50).
@@ -113,7 +113,7 @@ const SPECS_V7 = {
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('⚡ Воронка Bitunix PRO v18.31')
+    .createMenu('⚡ Воронка Bitunix PRO v18.32')
     .addItem('\uD83D\uDE80 Обновить через GitHub сейчас (25 сек)', 'triggerGitHubScanV161')
     .addItem('⏱ Включить точный авто-скан GitHub (каждые 15 мин)', 'enableGitHubAuto15mV163')
     .addItem('⏹ Остановить авто-скан GitHub', 'disableAutoScanV142')
@@ -581,7 +581,7 @@ function ensureTabOrderV175_(ss) {
 
 function ensureSettingsTabV150_(ss) {
   let sh = ss.getSheetByName(TAB_SETTINGS_V150);
-  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.31') >= 0) return sh;
+  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.32') >= 0) return sh;
 
 
   // Сохраняем уже настроенные пользователем значения при обновлении с v16.0/v16.1 до v16.2
@@ -600,7 +600,7 @@ function ensureSettingsTabV150_(ss) {
   if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V150, 0);
   sh.clear();
   const rows = [
-    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.31 (24/7 GitHub · v26.2 · Live 1м · 30Д ТФ)', '', ''],
+    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.32 (24/7 GitHub · v26.2 · Live 1м · 30Д ТФ)', '', ''],
     ['Меняй числа или переключай выпадающие списки ДА/НЕТ в колонке B — GitHub и почта подхватят всё автоматически!', '', ''],
     ['Параметр', 'Значение', 'Что делает (подсказка трейдера)'],
     ['1. Мин. объём 24ч Крипто ($)', 0, '0 = сканировать ВСЕ 791 USDT-M пары Bitunix | либо 1000000 / 5000000'],
@@ -1628,7 +1628,7 @@ function doGet(e) {
       const pendingEval = collectPendingEvalV1817_(ss);
       return ContentService.createTextOutput(JSON.stringify({ ok: true, config: cfg, pendingEval: pendingEval })).setMimeType(ContentService.MimeType.JSON);
     }
-    return ContentService.createTextOutput('Bitunix PRO v18.31 BTC-PRO+ADAPTIVE-LONG+LIVE-30D (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
+    return ContentService.createTextOutput('Bitunix PRO v18.32 BTC-PRO+ADAPTIVE-LONG+LIVE-30D (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -1697,7 +1697,7 @@ function doPost(e) {
 }
 
 
-// ===================== LIVE-РЫНОК (ВСЕ ПАРЫ, 1 МИН) + 30Д ЛЮБОЙ ТФ С РЕАЛЬНЫМ ОБЪЁМОМ 7 БИРЖ (v18.31) =====================
+// ===================== LIVE-РЫНОК (ВСЕ OPEN ПАРЫ, 1 МИН + ЛИСТИНГ/ДЕЛИСТИНГ) + 30Д ЛЮБОЙ ТФ (v18.32) =====================
 const TAB_LIVE_MARKET_V1831 = '\uD83D\uDCE1 РЫНОК LIVE (ВСЕ ПАРЫ)';
 const TAB_HISTORY_30D_V1831 = '\uD83D\uDCCA ДАННЫЕ 30Д (ЛЮБОЙ ТФ)';
 const LIVE_COLS_V1831 = 11;
@@ -1728,10 +1728,13 @@ const TRADFI_HINTS_V1831 = {
 function normBaseV1831_(sym) {
   let s = String(sym || '').toUpperCase().trim();
   if (s.endsWith('STOCKUSDT')) s = s.slice(0, -9);
+  else if (s.endsWith('STOCKUSDC')) s = s.slice(0, -9);
   else if (s.endsWith('USDTM')) s = s.slice(0, -5);
   else if (s.endsWith('-USDT-SWAP')) s = s.slice(0, -10);
   else if (s.endsWith('_USDT')) s = s.slice(0, -5);
   else if (s.endsWith('USDT')) s = s.slice(0, -4);
+  else if (s.endsWith('USDC')) s = s.slice(0, -4);
+  else if (s.endsWith('USD') && s.length > 3) s = s.slice(0, -3);
   if (s === 'XBT') return 'BTC';
   return s;
 }
@@ -1917,24 +1920,54 @@ function fetchExternalVolsV1831_(forceRefresh) {
 }
 
 function fetchBitunixTickersV1831_() {
-  const url = 'https://fapi.bitunix.com/api/v1/futures/market/tickers';
-  const resp = UrlFetchApp.fetch(url, { method: 'get', muteHttpExceptions: true });
-  if (resp.getResponseCode() !== 200) throw new Error('Bitunix tickers HTTP ' + resp.getResponseCode());
-  const j = JSON.parse(resp.getContentText());
+  const resps = UrlFetchApp.fetchAll([
+    { url: 'https://fapi.bitunix.com/api/v1/futures/market/trading_pairs', method: 'get', muteHttpExceptions: true },
+    { url: 'https://fapi.bitunix.com/api/v1/futures/market/tickers', method: 'get', muteHttpExceptions: true }
+  ]);
+  if (!resps[1] || resps[1].getResponseCode() !== 200) {
+    throw new Error('Bitunix tickers HTTP ' + (resps[1] ? resps[1].getResponseCode() : 'ERR'));
+  }
+
+  let openSet = null;
+  if (resps[0] && resps[0].getResponseCode() === 200) {
+    try {
+      const pj = JSON.parse(resps[0].getContentText());
+      const parr = Array.isArray(pj.data) ? pj.data : [];
+      if (parr.length >= 400) {
+        openSet = {};
+        parr.forEach(p => {
+          const st = String(p.symbolStatus || p.status || '').toUpperCase();
+          const sym = String(p.symbol || '').toUpperCase();
+          if (sym && st === 'OPEN') openSet[sym] = true;
+        });
+      }
+    } catch (pe) { openSet = null; }
+  }
+
+  const j = JSON.parse(resps[1].getContentText());
   const arr = Array.isArray(j.data) ? j.data : [];
   const out = [];
   arr.forEach(t => {
     const sym = String(t.symbol || '').toUpperCase();
-    if (!sym || !sym.endsWith('USDT')) return;
+    if (!sym) return;
+    if (openSet && !openSet[sym]) return;
+    const isUsdt = sym.endsWith('USDT');
+    const isUsdc = sym.endsWith('USDC');
+    const isUsd = (!isUsdt && !isUsdc && sym.endsWith('USD'));
+    if (!isUsdt && !isUsdc && !isUsd) return;
     const last = Number(t.lastPrice || t.last || t.markPrice || 0);
     const open = Number(t.open || 0);
     const high = Number(t.high || 0);
     const low = Number(t.low || 0);
     const chgPct = open > 0 ? ((last - open) / open) * 100 : 0;
     const qv = Number(t.quoteVol || 0) || (Number(t.baseVol || 0) * last);
+    let mkt = isTradfiSymV1831_(sym) ? 'TradFi' : 'Крипто';
+    if (mkt === 'Крипто' && isUsdc) mkt = 'USDC-M';
+    else if (mkt === 'Крипто' && isUsd) mkt = 'Coin-M';
     out.push({
       sym: sym,
-      mkt: isTradfiSymV1831_(sym) ? 'TradFi' : 'Крипто',
+      mkt: mkt,
+      isUsdt: isUsdt,
       last: last,
       chgPct: chgPct,
       high: high,
@@ -1943,6 +1976,21 @@ function fetchBitunixTickersV1831_() {
     });
   });
   return out;
+}
+
+function syncLiveListingsV1832_(ss, tickers) {
+  try {
+    if (!Array.isArray(tickers) || tickers.length < 400) return;
+    const cSyms = [];
+    const tSyms = [];
+    tickers.forEach(t => {
+      if (t.mkt === 'TradFi') tSyms.push(t.sym);
+      else cSyms.push(t.sym);
+    });
+    processListingsAndDelistingsV164_(ss, { meta: { cryptoSyms: cSyms, tradfiSyms: tSyms } });
+  } catch (e) {
+    Logger.log('syncLiveListingsV1832_ err: ' + e);
+  }
 }
 
 function ensureLiveMarketTabV1831_(ss, forceStyle) {
@@ -2005,7 +2053,8 @@ function refreshLiveMarketV1831_(ss, forceStyle, forceExt) {
   let totalBitunix = 0;
   const rowsObj = tickers.map(t => {
     const base = stripMultBaseV1831_(normBaseV1831_(t.sym));
-    const em = (t.mkt === 'Крипто' && extMap[base]) ? extMap[base] : {};
+    // Внешний USDT-объём 6 бирж привязываем к USDT-парам, чтобы не задваивать BTC/ETH в USDC-M и Coin-M
+    const em = (t.isUsdt && t.mkt === 'Крипто' && extMap[base]) ? extMap[base] : {};
     const parts = [];
     let extSum = 0;
     exLabels.forEach(p => {
@@ -2045,7 +2094,7 @@ function refreshLiveMarketV1831_(ss, forceStyle, forceExt) {
 
   const initInfo = ensureLiveMarketTabV1831_(ss, Boolean(forceStyle));
   const sh = initInfo.sh;
-  const statusLine = 'Всего пар: ' + vals.length +
+  const statusLine = 'Активно (OPEN): ' + vals.length +
     ' | Реальный объём 24ч (7 бирж): ' + fmtVolMBV1818_(totalRealMarket) +
     ' | Bitunix: ' + fmtVolMBV1818_(totalBitunix) +
     ' | Внеш. биржи (кэш 5м): ' + ext.okCount + '/6 | Обновлено: ' + nowStr;
@@ -2060,6 +2109,10 @@ function refreshLiveMarketV1831_(ss, forceStyle, forceExt) {
     if (prevLast > needRows) {
       sh.getRange(needRows + 1, 1, prevLast - needRows, LIVE_COLS_V1831).clearContent();
     }
+    try {
+      const curMaxR = sh.getMaxRows();
+      if (curMaxR > needRows) sh.deleteRows(needRows + 1, curMaxR - needRows);
+    } catch (de) {}
 
     if (initInfo.didInit || forceStyle) {
       const dataRng = sh.getRange(4, 1, vals.length, LIVE_COLS_V1831);
@@ -2089,6 +2142,7 @@ function refreshLiveMarketV1831_(ss, forceStyle, forceExt) {
     }
   }
 
+  syncLiveListingsV1832_(ss, tickers);
   return { count: vals.length, extOk: ext.okCount, sec: ((Date.now() - t0) / 1000).toFixed(1) };
 }
 
@@ -2435,6 +2489,10 @@ function loadHistory30dV1831_(ss, silent) {
   if (prevLast > needRows) {
     sh.getRange(needRows + 1, 1, prevLast - needRows, HIST30D_COLS_V1831).clearContent();
   }
+  try {
+    const curMaxR = sh.getMaxRows();
+    if (curMaxR > needRows + 20) sh.deleteRows(needRows + 21, curMaxR - (needRows + 20));
+  } catch (de) {}
 
   sh.getRange(5, 1, rows.length, 1).setNumberFormat('@').setHorizontalAlignment('center');
   sh.getRange(5, 2, rows.length, 4).setNumberFormat('General').setHorizontalAlignment('right');
@@ -2444,6 +2502,10 @@ function loadHistory30dV1831_(ss, silent) {
   sh.getRange(5, 10, rows.length, 1).setNumberFormat('0.00"x"').setFontWeight('bold').setHorizontalAlignment('center');
   sh.getRange(5, 11, rows.length, 2).setNumberFormat('+$#,##0;-$#,##0;$0').setHorizontalAlignment('right');
   sh.getRange(5, 13, rows.length, 1).setNumberFormat('0.00"%"').setHorizontalAlignment('center');
+
+  try {
+    PropertiesService.getScriptProperties().setProperty('HIST30D_LOADED_SIG_V1832', sym + '|' + tf + '|' + days);
+  } catch (pe) {}
 
   const nowStr = Utilities.formatDate(new Date(), tz, 'HH:mm:ss');
   const sec = ((Date.now() - t0) / 1000).toFixed(1);
@@ -2464,7 +2526,17 @@ function updateHistory30dIncrementalV1831_(ss) {
 
   const sym = String(sh.getRange('B2').getValue() || '').trim().toUpperCase();
   const tf = String(sh.getRange('D2').getValue() || '').trim().toLowerCase();
+  const days = Math.max(1, Math.min(90, Math.round(Number(sh.getRange('F2').getValue()) || 30)));
   if (!sym || !TF_CONFIG_V1831[tf]) return;
+
+  // Защита от смешивания разных монет/ТФ (если B2/D2/F2 сменили, а полная загрузка не успела завершиться)
+  const curSig = sym + '|' + tf + '|' + days;
+  const loadedSig = PropertiesService.getScriptProperties().getProperty('HIST30D_LOADED_SIG_V1832') || '';
+  const curI2Check = String(sh.getRange('I2').getValue() || '');
+  if (curSig !== loadedSig || curI2Check.indexOf('✅ ' + sym + ' · ' + tf + ' ·') < 0) {
+    loadHistory30dV1831_(ss, true);
+    return;
+  }
   const tfMin = TF_CONFIG_V1831[tf].min;
   const tfMs = tfMin * 60000;
   const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
@@ -2601,6 +2673,8 @@ function tickLiveMarket1mV1831() {
 }
 
 function onEditHistory30dV1831(e) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return;
   try {
     if (!e || !e.range) return;
     const sh = e.range.getSheet();
@@ -2612,6 +2686,8 @@ function onEditHistory30dV1831(e) {
     }
   } catch (err) {
     Logger.log('onEditHistory30dV1831 err: ' + err);
+  } finally {
+    try { lock.releaseLock(); } catch (le) {}
   }
 }
 

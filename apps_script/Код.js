@@ -1,5 +1,5 @@
 /**
- * ВОРОНКА КОНТЕКСТА PRO v18.32 (под сканер Bitunix PRO v26.2 + LIVE-РЫНОК 1 МИН [ТОЛЬКО OPEN + LIVE ЛИСТИНГ/ДЕЛИСТИНГ] + 30Д ЛЮБОЙ ТФ)
+ * ВОРОНКА КОНТЕКСТА PRO v18.33 (под сканер Bitunix PRO v26.2 + БЫСТРЫЙ LIVE 1М + ТОЧНЫЕ ОБЪЁМЫ + 30Д БЕЗ ТОРМОЗОВ)
  *
  * Главные улучшения v16.0 (проверено на 3-ступенчатом слепом тесте Train 50% / Val 25% / Blind 25%):
  * 1. Встроены зоны коррекции Фибоначчи по 4H (Fib 0.236–0.786 / 0.382–0.618 / <=0.50 / >=0.50).
@@ -113,7 +113,7 @@ const SPECS_V7 = {
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('⚡ Воронка Bitunix PRO v18.32')
+    .createMenu('⚡ Воронка Bitunix PRO v18.33')
     .addItem('\uD83D\uDE80 Обновить через GitHub сейчас (25 сек)', 'triggerGitHubScanV161')
     .addItem('⏱ Включить точный авто-скан GitHub (каждые 15 мин)', 'enableGitHubAuto15mV163')
     .addItem('⏹ Остановить авто-скан GitHub', 'disableAutoScanV142')
@@ -581,7 +581,7 @@ function ensureTabOrderV175_(ss) {
 
 function ensureSettingsTabV150_(ss) {
   let sh = ss.getSheetByName(TAB_SETTINGS_V150);
-  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.32') >= 0) return sh;
+  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.33') >= 0) return sh;
 
 
   // Сохраняем уже настроенные пользователем значения при обновлении с v16.0/v16.1 до v16.2
@@ -600,7 +600,7 @@ function ensureSettingsTabV150_(ss) {
   if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V150, 0);
   sh.clear();
   const rows = [
-    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.32 (24/7 GitHub · v26.2 · Live 1м · 30Д ТФ)', '', ''],
+    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.33 (24/7 GitHub · v26.2 · Live 1м · 30Д ТФ)', '', ''],
     ['Меняй числа или переключай выпадающие списки ДА/НЕТ в колонке B — GitHub и почта подхватят всё автоматически!', '', ''],
     ['Параметр', 'Значение', 'Что делает (подсказка трейдера)'],
     ['1. Мин. объём 24ч Крипто ($)', 0, '0 = сканировать ВСЕ 791 USDT-M пары Bitunix | либо 1000000 / 5000000'],
@@ -1628,7 +1628,7 @@ function doGet(e) {
       const pendingEval = collectPendingEvalV1817_(ss);
       return ContentService.createTextOutput(JSON.stringify({ ok: true, config: cfg, pendingEval: pendingEval })).setMimeType(ContentService.MimeType.JSON);
     }
-    return ContentService.createTextOutput('Bitunix PRO v18.32 BTC-PRO+ADAPTIVE-LONG+LIVE-30D (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
+    return ContentService.createTextOutput('Bitunix PRO v18.33 BTC-PRO+ADAPTIVE-LONG+LIVE-30D (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -1697,7 +1697,7 @@ function doPost(e) {
 }
 
 
-// ===================== LIVE-РЫНОК (ВСЕ OPEN ПАРЫ, 1 МИН + ЛИСТИНГ/ДЕЛИСТИНГ) + 30Д ЛЮБОЙ ТФ (v18.32) =====================
+// ===================== LIVE-РЫНОК (ВСЕ OPEN ПАРЫ, 1 МИН + ЛИСТИНГ/ДЕЛИСТИНГ) + 30Д ЛЮБОЙ ТФ (v18.33) =====================
 const TAB_LIVE_MARKET_V1831 = '\uD83D\uDCE1 РЫНОК LIVE (ВСЕ ПАРЫ)';
 const TAB_HISTORY_30D_V1831 = '\uD83D\uDCCA ДАННЫЕ 30Д (ЛЮБОЙ ТФ)';
 const LIVE_COLS_V1831 = 11;
@@ -1721,7 +1721,8 @@ const TRADFI_HINTS_V1831 = {
   USOIL: 1, UKOIL: 1, NATGAS: 1, COPPER: 1, NVDA: 1, TSLA: 1, AAPL: 1, AMZN: 1,
   MSFT: 1, META: 1, GOOGL: 1, GOOG: 1, NFLX: 1, AMD: 1, COIN: 1, MSTR: 1,
   PLTR: 1, HOOD: 1, CRCL: 1, INTC: 1, QCOM: 1, ASML: 1, SNOW: 1, CIEN: 1,
-  UVXY: 1, OPENAI: 1, TTWO: 1, BABA: 1, TSM: 1, AVGO: 1, ORCL: 1, JPM: 1,
+  UVXY: 1, OPENAI: 1, ANTHROPIC: 1, SPACEX: 1, SOXL: 1, SNDK: 1, CRWV: 1,
+  TTWO: 1, BABA: 1, TSM: 1, AVGO: 1, ORCL: 1, JPM: 1,
   V: 1, MA: 1, DIS: 1, PYPL: 1, UBER: 1, ABNB: 1, SQ: 1, SHOP: 1, ARM: 1
 };
 
@@ -1956,11 +1957,15 @@ function fetchBitunixTickersV1831_() {
     const isUsd = (!isUsdt && !isUsdc && sym.endsWith('USD'));
     if (!isUsdt && !isUsdc && !isUsd) return;
     const last = Number(t.lastPrice || t.last || t.markPrice || 0);
+    if (!(last > 0)) return;
     const open = Number(t.open || 0);
     const high = Number(t.high || 0);
     const low = Number(t.low || 0);
     const chgPct = open > 0 ? ((last - open) / open) * 100 : 0;
-    const qv = Number(t.quoteVol || 0) || (Number(t.baseVol || 0) * last);
+    // v18.33: на Coin-M (*USD) Bitunix baseVol = оборот в USD, а quoteVol = монеты!
+    const qv = isUsd
+      ? (Number(t.baseVol || 0) || (Number(t.quoteVol || 0) * last))
+      : (Number(t.quoteVol || 0) || (Number(t.baseVol || 0) * last));
     let mkt = isTradfiSymV1831_(sym) ? 'TradFi' : 'Крипто';
     if (mkt === 'Крипто' && isUsdc) mkt = 'USDC-M';
     else if (mkt === 'Крипто' && isUsd) mkt = 'Coin-M';
@@ -1981,6 +1986,14 @@ function fetchBitunixTickersV1831_() {
 function syncLiveListingsV1832_(ss, tickers) {
   try {
     if (!Array.isArray(tickers) || tickers.length < 400) return;
+    // v18.33: быстрая проверка кэша, чтобы не дёргать PropertiesService каждую минуту если состав OPEN-пар не менялся
+    const fp = tickers.map(t => t.sym).sort().join(',');
+    const cache = CacheService.getScriptCache();
+    const prevFpLen = cache.get('LIVE_OPEN_FPLEN_V1833');
+    const prevFpHash = cache.get('LIVE_OPEN_FPHASH_V1833');
+    const curHash = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, fp));
+    if (prevFpLen === String(tickers.length) && prevFpHash === curHash) return;
+    cache.putAll({ LIVE_OPEN_FPLEN_V1833: String(tickers.length), LIVE_OPEN_FPHASH_V1833: curHash }, 600);
     const cSyms = [];
     const tSyms = [];
     tickers.forEach(t => {
@@ -2161,7 +2174,7 @@ function ensureHistory30dTabV1831_(ss, forceStyle) {
     const hdr = [
       ['\uD83D\uDCCA ИСТОРИЯ 30+ ДНЕЙ НА ЛЮБОМ ТАЙМФРЕЙМЕ + РЕАЛЬНЫЙ ОБЪЁМ (Bitunix + OKX + Gate) + LIVE-ОБНОВЛЕНИЕ', '', '', '', '', '', '', '', '', '', '', '', ''],
       ['Тикер:', prevSym, 'ТФ:', prevTf, 'Дней:', prevDays, 'Live 1м:', prevLive, 'Меняй жёлтые ячейки (B2 / D2 / F2) — данные подгрузятся автоматически!', '', '', '', ''],
-      ['Свежие свечи сверху (строка 5 = текущая/последняя). Объём в USDT. Δ Дельта и CVD рассчитаны по реальному объёму.', '', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Свежие свечи сверху (строка 5 = текущая/последняя). Объём в USDT (для ТФ ≥15m — точная сумма Bitunix+OKX+Gate; для 1m/5m — чистый Bitunix без домыслов).', '', '', '', '', '', '', '', '', '', '', '', ''],
       ['Дата и время', 'Open', 'High', 'Low', 'Close', 'Изм. свечи (%)', 'Реал. объём ($)', 'Объём Bitunix ($)', 'Объём OKX+Gate ($)', 'Vol Ratio (×ср.20)', 'Δ Дельта свечи ($)', 'CVD (Накоп. дельта, $)', 'ATR(14) (%)']
     ];
     sh.getRange(1, 1, 4, HIST30D_COLS_V1831).setValues(hdr)
@@ -2204,18 +2217,8 @@ function ensureHistory30dTabV1831_(ss, forceStyle) {
     sh.setRowHeight(4, 28);
     sh.setFrozenRows(4);
 
-    const rules = [
-      SpreadsheetApp.newConditionalFormatRule()
-        .whenNumberGreaterThan(0).setBackground('#DCFCE7').setFontColor('#166534')
-        .setRanges([sh.getRange('F5:F45000')]).build(),
-      SpreadsheetApp.newConditionalFormatRule()
-        .whenNumberLessThan(0).setBackground('#FEE2E2').setFontColor('#991B1B')
-        .setRanges([sh.getRange('F5:F45000')]).build(),
-      SpreadsheetApp.newConditionalFormatRule()
-        .whenNumberGreaterThanOrEqualTo(2.0).setBackground('#FEF08A').setFontColor('#92400E')
-        .setRanges([sh.getRange('J5:J45000')]).build()
-    ];
-    sh.setConditionalFormatRules(rules);
+    // v18.33: убираем тяжёлые условные форматы на 45 000 строк — именно они тормозили браузер!
+    sh.setConditionalFormatRules([]);
     try {
       const curMaxC = sh.getMaxColumns();
       if (curMaxC > HIST30D_COLS_V1831) sh.deleteColumns(HIST30D_COLS_V1831 + 1, curMaxC - HIST30D_COLS_V1831);
@@ -2228,9 +2231,10 @@ function fetchBitunixKlinesHistoryV1831_(sym, tf, totalBars) {
   const cfg = TF_CONFIG_V1831[tf] || TF_CONFIG_V1831['1h'];
   const tfMs = cfg.min * 60000;
   const limit = 200;
-  const pages = Math.min(225, Math.ceil(totalBars / limit));
+  const pages = Math.min(60, Math.ceil(totalBars / limit));
   const nowMs = Date.now();
   const baseUrl = 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(sym) + '&interval=' + encodeURIComponent(tf) + '&limit=' + limit;
+  const isUsdCoinM = (!sym.endsWith('USDT') && !sym.endsWith('USDC') && sym.endsWith('USD'));
 
   const reqUrls = [baseUrl];
   const curBarOpen = Math.floor(nowMs / tfMs) * tfMs;
@@ -2241,9 +2245,10 @@ function fetchBitunixKlinesHistoryV1831_(sym, tf, totalBars) {
   }
 
   const byTs = {};
-  const batchSize = 5;
+  const batchSize = 15;
   for (let i = 0; i < reqUrls.length; i += batchSize) {
-    const slice = reqUrls.slice(i, i + batchSize).map(u => ({ url: u, method: 'get', muteHttpExceptions: true }));
+    const sliceUrls = reqUrls.slice(i, i + batchSize);
+    const slice = sliceUrls.map(u => ({ url: u, method: 'get', muteHttpExceptions: true }));
     let resps = [];
     try {
       resps = UrlFetchApp.fetchAll(slice);
@@ -2251,8 +2256,12 @@ function fetchBitunixKlinesHistoryV1831_(sym, tf, totalBars) {
       Logger.log('Bitunix kline batch err: ' + e);
       continue;
     }
-    resps.forEach(r => {
-      if (!r || r.getResponseCode() !== 200) return;
+    const retryUrls = [];
+    resps.forEach((r, idx) => {
+      if (!r || r.getResponseCode() !== 200) {
+        if (r && (r.getResponseCode() === 429 || r.getResponseCode() >= 500)) retryUrls.push(sliceUrls[idx]);
+        return;
+      }
       try {
         const j = JSON.parse(r.getContentText());
         const arr = Array.isArray(j.data) ? j.data : [];
@@ -2263,12 +2272,35 @@ function fetchBitunixKlinesHistoryV1831_(sym, tf, totalBars) {
           const h = Number(k.high || 0);
           const l = Number(k.low || 0);
           const c = Number(k.close || 0);
-          const qv = Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c);
+          const qv = isUsdCoinM
+            ? (Number(k.baseVol || 0) || (Number(k.quoteVol || 0) * c))
+            : (Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c));
           byTs[ts] = { ts: ts, o: o, h: h, l: l, c: c, bv: Math.round(qv) };
         });
       } catch (pe) {}
     });
-    if (i + batchSize < reqUrls.length) Utilities.sleep(550);
+    if (retryUrls.length) {
+      Utilities.sleep(300);
+      try {
+        const r2 = UrlFetchApp.fetchAll(retryUrls.map(u => ({ url: u, method: 'get', muteHttpExceptions: true })));
+        r2.forEach(r => {
+          if (!r || r.getResponseCode() !== 200) return;
+          try {
+            const j = JSON.parse(r.getContentText());
+            (Array.isArray(j.data) ? j.data : []).forEach(k => {
+              const ts = Number(k.time || 0);
+              if (!ts) return;
+              const o = Number(k.open || 0), h = Number(k.high || 0), l = Number(k.low || 0), c = Number(k.close || 0);
+              const qv = isUsdCoinM
+                ? (Number(k.baseVol || 0) || (Number(k.quoteVol || 0) * c))
+                : (Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c));
+              byTs[ts] = { ts: ts, o: o, h: h, l: l, c: c, bv: Math.round(qv) };
+            });
+          } catch (pe) {}
+        });
+      } catch (re) {}
+    }
+    if (i + batchSize < reqUrls.length) Utilities.sleep(120);
   }
 
   const list = Object.keys(byTs).map(k => byTs[k]).sort((a, b) => a.ts - b.ts);
@@ -2310,8 +2342,8 @@ function fetchOkxGateVolMapV1831_(sym, tf, startMs, endMs) {
   gateUrls.forEach(u => tagged.push({ ex: 'gate', req: { url: u, method: 'get', muteHttpExceptions: true } }));
 
   const seenOkx = {}, seenGate = {};
-  for (let i = 0; i < tagged.length; i += 6) {
-    const chunk = tagged.slice(i, i + 6);
+  for (let i = 0; i < tagged.length; i += 12) {
+    const chunk = tagged.slice(i, i + 12);
     let resps = [];
     try {
       resps = UrlFetchApp.fetchAll(chunk.map(x => x.req));
@@ -2348,7 +2380,7 @@ function fetchOkxGateVolMapV1831_(sym, tf, startMs, endMs) {
         }
       } catch (pe) {}
     }
-    if (i + 6 < tagged.length) Utilities.sleep(250);
+    if (i + 12 < tagged.length) Utilities.sleep(100);
   }
 
   const sources = [];
@@ -2357,30 +2389,7 @@ function fetchOkxGateVolMapV1831_(sym, tf, startMs, endMs) {
   return { map: volMap, sources: sources };
 }
 
-function getLiveScaleRatioV1831_(sym) {
-  try {
-    const ext = fetchExternalVolsV1831_(false);
-    const base = stripMultBaseV1831_(normBaseV1831_(sym));
-    const em = (ext && ext.map && ext.map[base]) ? ext.map[base] : null;
-    if (!em) return 1;
-    let extSum = 0;
-    Object.keys(em).forEach(k => { extSum += Number(em[k] || 0); });
-    if (extSum <= 0) return 1;
-    const resp = UrlFetchApp.fetch('https://fapi.bitunix.com/api/v1/futures/market/tickers?symbols=' + encodeURIComponent(sym), { method: 'get', muteHttpExceptions: true });
-    if (resp.getResponseCode() !== 200) return 1;
-    const j = JSON.parse(resp.getContentText());
-    const item = (Array.isArray(j.data) && j.data.length) ? j.data[0] : null;
-    if (!item) return 1;
-    const bqv = Number(item.quoteVol || 0) || (Number(item.baseVol || 0) * Number(item.lastPrice || 0));
-    if (bqv <= 0) return 1;
-    const ratio = (bqv + extSum) / bqv;
-    return Math.max(1, Math.min(50, ratio));
-  } catch (e) {
-    return 1;
-  }
-}
-
-function computeHistoryRowsV1831_(klines, extVolMap, scaleRatio, tz, tfMin) {
+function computeHistoryRowsV1831_(klines, extVolMap, tz, tfMin) {
   const tfMs = tfMin * 60000;
   const out = [];
   const volWin = [];
@@ -2394,8 +2403,8 @@ function computeHistoryRowsV1831_(klines, extVolMap, scaleRatio, tz, tfMin) {
     const k = klines[i];
     const alignedTs = Math.floor(k.ts / tfMs) * tfMs;
     const extV = extVolMap ? Number(extVolMap[alignedTs] || 0) : 0;
-    const realV = extVolMap ? (k.bv + extV) : Math.round(k.bv * scaleRatio);
-    const extDisplay = extVolMap ? extV : Math.max(0, realV - k.bv);
+    // v18.33: строго реальный объём без фиктивных множителей!
+    const realV = k.bv + extV;
 
     const chgPct = k.o > 0 ? ((k.c - k.o) / k.o) * 100 : 0;
     const avgVol20 = volWin.length ? (volSum / volWin.length) : realV;
@@ -2429,7 +2438,7 @@ function computeHistoryRowsV1831_(klines, extVolMap, scaleRatio, tz, tfMin) {
       Number(chgPct.toFixed(2)),
       realV,
       k.bv,
-      extDisplay,
+      extV,
       Number(volRatio.toFixed(2)),
       delta,
       Math.round(cvd),
@@ -2452,10 +2461,16 @@ function loadHistory30dV1831_(ss, silent) {
   const tf = TF_CONFIG_V1831[rawTf] ? rawTf : '1h';
   const days = Math.max(1, Math.min(90, Math.round(Number(sh.getRange('F2').getValue()) || 30)));
   const tfMin = TF_CONFIG_V1831[tf].min;
-  const totalBars = Math.min(45000, Math.ceil((days * 1440) / tfMin) + 2);
+  // v18.33: лимит 10 000 свечей (на 5m = полные 30д = 8640, на 1m = ~7д) — таблица летает без тормозов Chrome
+  const maxBarsCap = (tfMin === 1) ? 10000 : 9500;
+  const totalBars = Math.min(maxBarsCap, Math.ceil((days * 1440) / tfMin) + 2);
+  const reqSig = sym + '|' + tf + '|' + days;
+
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('HIST30D_LOADED_SIG_V1832', 'LOADING|' + reqSig);
 
   if (!silent) {
-    ss.toast('Загружаю ' + sym + ' (' + tf + ', ' + days + 'д ≈ ' + totalBars + ' свечей) + реальный объём...', '\uD83D\uDCCA Загрузка 30Д', 8);
+    ss.toast('Загружаю ' + sym + ' (' + tf + ', ' + days + 'д ≈ ' + totalBars + ' свечей)...', '\uD83D\uDCCA Загрузка', 6);
   }
   sh.getRange('I2').setValue('⏳ Загружаю ' + sym + ' (' + tf + ', ' + days + 'д)...');
 
@@ -2466,21 +2481,29 @@ function loadHistory30dV1831_(ss, silent) {
   }
 
   let extVolMap = null;
-  let scaleRatio = 1;
-  let volSrcLabel = 'Bitunix';
+  let volSrcLabel = 'Bitunix (точный, без домыслов; для 3 бирж — ТФ ≥15m)';
   if (tfMin >= 15) {
     const extRes = fetchOkxGateVolMapV1831_(sym, tf, klines[0].ts, klines[klines.length - 1].ts);
     extVolMap = extRes.map;
-    volSrcLabel = 'Bitunix' + (extRes.sources.length ? (' + ' + extRes.sources.join(' + ')) : ' (внеш. биржи не найдены)');
-  } else {
-    scaleRatio = getLiveScaleRatioV1831_(sym);
-    volSrcLabel = scaleRatio > 1.05
-      ? ('Bitunix × ' + scaleRatio.toFixed(1) + ' (оценка 7 бирж по 24ч кэшу)')
-      : 'Bitunix (прямой оборот)';
+    volSrcLabel = 'Bitunix' + (extRes.sources.length ? (' + ' + extRes.sources.join(' + ')) : ' (только Bitunix)');
+  }
+
+  // v18.33: защита от перемешивания — перепроверяем B2/D2/F2 прямо перед записью!
+  const chkSym = (String(sh.getRange('B2').getValue() || '').trim().toUpperCase()) || 'BTCUSDT';
+  const chkTfRaw = String(sh.getRange('D2').getValue() || '').trim().toLowerCase();
+  const chkTf = TF_CONFIG_V1831[chkTfRaw] ? chkTfRaw : '1h';
+  const chkDays = Math.max(1, Math.min(90, Math.round(Number(sh.getRange('F2').getValue()) || 30)));
+  if ((chkSym + '|' + chkTf + '|' + chkDays) !== reqSig) {
+    return 0;
   }
 
   const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
-  const rows = computeHistoryRowsV1831_(klines, extVolMap, scaleRatio, tz, tfMin);
+  const rows = computeHistoryRowsV1831_(klines, extVolMap, tz, tfMin);
+
+  // Убираем старые тяжёлые условные форматы на 45К строк (если остались от v18.31/v18.32)
+  try {
+    if (sh.getConditionalFormatRules().length) sh.setConditionalFormatRules([]);
+  } catch (cfe) {}
 
   const needRows = rows.length + 4;
   if (sh.getMaxRows() < needRows) sh.insertRowsAfter(sh.getMaxRows(), needRows - sh.getMaxRows());
@@ -2491,21 +2514,24 @@ function loadHistory30dV1831_(ss, silent) {
   }
   try {
     const curMaxR = sh.getMaxRows();
-    if (curMaxR > needRows + 20) sh.deleteRows(needRows + 21, curMaxR - (needRows + 20));
+    if (curMaxR > needRows + 10) sh.deleteRows(needRows + 11, curMaxR - (needRows + 10));
   } catch (de) {}
 
-  sh.getRange(5, 1, rows.length, 1).setNumberFormat('@').setHorizontalAlignment('center');
-  sh.getRange(5, 2, rows.length, 4).setNumberFormat('General').setHorizontalAlignment('right');
-  sh.getRange(5, 6, rows.length, 1).setNumberFormat('+0.00"%";-0.00"%";0.00"%"').setFontWeight('bold').setHorizontalAlignment('right');
-  sh.getRange(5, 7, rows.length, 3).setNumberFormat('$#,##0').setHorizontalAlignment('right');
-  sh.getRange(5, 7, rows.length, 1).setFontWeight('bold');
-  sh.getRange(5, 10, rows.length, 1).setNumberFormat('0.00"x"').setFontWeight('bold').setHorizontalAlignment('center');
-  sh.getRange(5, 11, rows.length, 2).setNumberFormat('+$#,##0;-$#,##0;$0').setHorizontalAlignment('right');
-  sh.getRange(5, 13, rows.length, 1).setNumberFormat('0.00"%"').setHorizontalAlignment('center');
+  // Форматируем только если нужно (ускоряет смену тикера в 3–4 раза)
+  const fmtRowsDone = Number(props.getProperty('HIST30D_FMT_ROWS_V1833') || 0);
+  if (fmtRowsDone < rows.length) {
+    sh.getRange(5, 1, rows.length, 1).setNumberFormat('@').setHorizontalAlignment('center');
+    sh.getRange(5, 2, rows.length, 4).setNumberFormat('General').setHorizontalAlignment('right');
+    sh.getRange(5, 6, rows.length, 1).setNumberFormat('+0.00"%";-0.00"%";0.00"%"').setFontWeight('bold').setHorizontalAlignment('right');
+    sh.getRange(5, 7, rows.length, 3).setNumberFormat('$#,##0').setHorizontalAlignment('right');
+    sh.getRange(5, 7, rows.length, 1).setFontWeight('bold');
+    sh.getRange(5, 10, rows.length, 1).setNumberFormat('0.00"x"').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(5, 11, rows.length, 2).setNumberFormat('+$#,##0;-$#,##0;$0').setHorizontalAlignment('right');
+    sh.getRange(5, 13, rows.length, 1).setNumberFormat('0.00"%"').setHorizontalAlignment('center');
+    props.setProperty('HIST30D_FMT_ROWS_V1833', String(rows.length));
+  }
 
-  try {
-    PropertiesService.getScriptProperties().setProperty('HIST30D_LOADED_SIG_V1832', sym + '|' + tf + '|' + days);
-  } catch (pe) {}
+  props.setProperty('HIST30D_LOADED_SIG_V1832', reqSig);
 
   const nowStr = Utilities.formatDate(new Date(), tz, 'HH:mm:ss');
   const sec = ((Date.now() - t0) / 1000).toFixed(1);
@@ -2513,7 +2539,7 @@ function loadHistory30dV1831_(ss, silent) {
     '✅ ' + sym + ' · ' + tf + ' · ' + rows.length + ' свечей (' + days + 'д) | Объём: ' + volSrcLabel + ' | Загр. ' + sec + 'с · ' + nowStr
   );
   if (!silent) {
-    ss.toast('Загружено ' + rows.length + ' свечей ' + sym + ' (' + tf + ') за ' + sec + ' сек.', '✅ ДАННЫЕ 30Д готовы', 6);
+    ss.toast('Загружено ' + rows.length + ' свечей ' + sym + ' (' + tf + ') за ' + sec + ' сек.', '✅ ДАННЫЕ 30Д готовы', 5);
   }
   return rows.length;
 }
@@ -2529,7 +2555,7 @@ function updateHistory30dIncrementalV1831_(ss) {
   const days = Math.max(1, Math.min(90, Math.round(Number(sh.getRange('F2').getValue()) || 30)));
   if (!sym || !TF_CONFIG_V1831[tf]) return;
 
-  // Защита от смешивания разных монет/ТФ (если B2/D2/F2 сменили, а полная загрузка не успела завершиться)
+  // Защита от смешивания разных монет/ТФ
   const curSig = sym + '|' + tf + '|' + days;
   const loadedSig = PropertiesService.getScriptProperties().getProperty('HIST30D_LOADED_SIG_V1832') || '';
   const curI2Check = String(sh.getRange('I2').getValue() || '');
@@ -2537,9 +2563,11 @@ function updateHistory30dIncrementalV1831_(ss) {
     loadHistory30dV1831_(ss, true);
     return;
   }
+
   const tfMin = TF_CONFIG_V1831[tf].min;
   const tfMs = tfMin * 60000;
   const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
+  const isUsdCoinM = (!sym.endsWith('USDT') && !sym.endsWith('USDC') && sym.endsWith('USD'));
 
   const reqs = [
     { url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(sym) + '&interval=' + encodeURIComponent(tf) + '&limit=5', method: 'get', muteHttpExceptions: true }
@@ -2560,13 +2588,16 @@ function updateHistory30dIncrementalV1831_(ss) {
     const j = JSON.parse(resps[0].getContentText());
     bBars = (Array.isArray(j.data) ? j.data : []).map(k => {
       const c = Number(k.close || 0);
+      const qv = isUsdCoinM
+        ? (Number(k.baseVol || 0) || (Number(k.quoteVol || 0) * c))
+        : (Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c));
       return {
         ts: Number(k.time || 0),
         o: Number(k.open || 0),
         h: Number(k.high || 0),
         l: Number(k.low || 0),
         c: c,
-        bv: Math.round(Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c))
+        bv: Math.round(qv)
       };
     }).filter(x => x.ts > 0).sort((a, b) => a.ts - b.ts);
   } catch (e) { return; }
@@ -2598,10 +2629,15 @@ function updateHistory30dIncrementalV1831_(ss) {
     } catch (e) {}
   }
 
+  // Повторная проверка прямо перед записью — исключаем перемешивание при одновременной смене тикера
+  const chkSym2 = String(sh.getRange('B2').getValue() || '').trim().toUpperCase();
+  const chkTf2 = String(sh.getRange('D2').getValue() || '').trim().toLowerCase();
+  const chkDays2 = Math.max(1, Math.min(90, Math.round(Number(sh.getRange('F2').getValue()) || 30)));
+  if ((chkSym2 + '|' + chkTf2 + '|' + chkDays2) !== curSig) return;
+
   const readN = Math.min(25, sh.getLastRow() - 4);
   const topRows = sh.getRange(5, 1, readN, HIST30D_COLS_V1831).getValues();
   const topDt = String(topRows[0][0] || '').trim();
-  const scaleRatio = useExt ? 1 : (Number(topRows[0][7]) > 0 ? Math.max(1, Math.min(50, Number(topRows[0][6]) / Number(topRows[0][7]))) : 1);
 
   const baseVols = [];
   for (let i = 1; i < Math.min(21, topRows.length); i++) baseVols.push(Number(topRows[i][6]) || 0);
@@ -2614,8 +2650,7 @@ function updateHistory30dIncrementalV1831_(ss) {
   const buildRow = (k, baseCvd) => {
     const alignedTs = Math.floor(k.ts / tfMs) * tfMs;
     const extV = useExt ? Number(extMap[alignedTs] || 0) : 0;
-    const realV = useExt ? (k.bv + extV) : Math.round(k.bv * scaleRatio);
-    const extDisp = useExt ? extV : Math.max(0, realV - k.bv);
+    const realV = k.bv + extV;
     const chgPct = k.o > 0 ? ((k.c - k.o) / k.o) * 100 : 0;
     const volRatio = avgVol20 > 0 ? (realV / avgVol20) : 1;
     const rng = k.h - k.l;
@@ -2627,7 +2662,7 @@ function updateHistory30dIncrementalV1831_(ss) {
       Utilities.formatDate(new Date(k.ts), tz, 'yyyy-MM-dd HH:mm'),
       k.o, k.h, k.l, k.c,
       Number(chgPct.toFixed(2)),
-      realV, k.bv, extDisp,
+      realV, k.bv, extV,
       Number(volRatio.toFixed(2)),
       delta,
       Math.round(baseCvd + delta),

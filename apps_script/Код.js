@@ -1,5 +1,5 @@
 /**
- * ВОРОНКА КОНТЕКСТА PRO v18.34 (под сканер Bitunix PRO v26.2 + LIVE-СВЕЧА + ТОЧНЫЙ OHLC/ДЕЛЬТА + 30Д БЕЗ ТОРМОЗОВ)
+ * ВОРОНКА КОНТЕКСТА PRO v18.35 (под сканер Bitunix PRO v26.2 + ПРОВЕРКА ВХОДА + LIVE-СВЕЧА + 30Д БЕЗ ТОРМОЗОВ)
  *
  * Главные улучшения v16.0 (проверено на 3-ступенчатом слепом тесте Train 50% / Val 25% / Blind 25%):
  * 1. Встроены зоны коррекции Фибоначчи по 4H (Fib 0.236–0.786 / 0.382–0.618 / <=0.50 / >=0.50).
@@ -113,7 +113,7 @@ const SPECS_V7 = {
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('⚡ Воронка Bitunix PRO v18.34')
+    .createMenu('⚡ Воронка Bitunix PRO v18.35')
     .addItem('\uD83D\uDE80 Обновить через GitHub сейчас (25 сек)', 'triggerGitHubScanV161')
     .addItem('⏱ Включить точный авто-скан GitHub (каждые 15 мин)', 'enableGitHubAuto15mV163')
     .addItem('⏹ Остановить авто-скан GitHub', 'disableAutoScanV142')
@@ -122,6 +122,9 @@ function onOpen() {
     .addItem('\uD83D\uDCCA Загрузить ДАННЫЕ 30Д (выбранный тикер / ТФ)', 'loadHistory30dMenuV1831')
     .addItem('⚡ Включить Live-рынок (1 мин) + авто-загрузку 30Д', 'enableLiveMarket1mV1831')
     .addItem('⏹ Остановить Live-рынок (1 мин)', 'disableLiveMarket1mV1831')
+    .addSeparator()
+    .addItem('\uD83C\uDFAF Проверить МОИ ВХОДЫ сейчас (все строки)', 'checkManualEntriesMenuV1835')
+    .addItem('\uD83E\uDDF9 Очистить список МОИХ ВХОДОВ', 'clearManualEntriesMenuV1835')
     .addSeparator()
     .addItem('\uD83D\uDCE7 Тест письма на почту (и выдать права)', 'testEmailAlertV162')
     .addItem('\uD83D\uDD11 Настроить токен GitHub (1 раз)', 'setGitHubTokenV161')
@@ -560,7 +563,7 @@ const DAILY_TAB_PREFIX_V162 = '\uD83D\uDCC5 ';
 function ensureTabOrderV175_(ss) {
   const desired = [
     TAB7_BTC, TAB7_CL, TAB7_CS, TAB7_TL, TAB7_TS, TAB7_SL, TAB7_SS,
-    TAB_LIVE_MARKET_V1831, TAB_HISTORY_30D_V1831,
+    TAB_MANUAL_CHECK_V1835, TAB_LIVE_MARKET_V1831, TAB_HISTORY_30D_V1831,
     TAB_SETTINGS_V150, TAB_HISTORY_V166, TAB_LISTINGS_V164
   ];
   let pos = 1;
@@ -581,7 +584,7 @@ function ensureTabOrderV175_(ss) {
 
 function ensureSettingsTabV150_(ss) {
   let sh = ss.getSheetByName(TAB_SETTINGS_V150);
-  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.34') >= 0) return sh;
+  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.35') >= 0) return sh;
 
 
   // Сохраняем уже настроенные пользователем значения при обновлении с v16.0/v16.1 до v16.2
@@ -600,7 +603,7 @@ function ensureSettingsTabV150_(ss) {
   if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V150, 0);
   sh.clear();
   const rows = [
-    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.34 (24/7 GitHub · v26.2 · Live 1м · 30Д ТФ)', '', ''],
+    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.35 (24/7 GitHub · v26.2 · Проверка входа · Live 1м · 30Д ТФ)', '', ''],
     ['Меняй числа или переключай выпадающие списки ДА/НЕТ в колонке B — GitHub и почта подхватят всё автоматически!', '', ''],
     ['Параметр', 'Значение', 'Что делает (подсказка трейдера)'],
     ['1. Мин. объём 24ч Крипто ($)', 0, '0 = сканировать ВСЕ 791 USDT-M пары Bitunix | либо 1000000 / 5000000'],
@@ -1628,7 +1631,7 @@ function doGet(e) {
       const pendingEval = collectPendingEvalV1817_(ss);
       return ContentService.createTextOutput(JSON.stringify({ ok: true, config: cfg, pendingEval: pendingEval })).setMimeType(ContentService.MimeType.JSON);
     }
-    return ContentService.createTextOutput('Bitunix PRO v18.34 BTC-PRO+ADAPTIVE-LONG+LIVE-30D (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
+    return ContentService.createTextOutput('Bitunix PRO v18.35 BTC-PRO+ADAPTIVE-LONG+MANUAL-CHECK+LIVE-30D (GitHub v26.2 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -2790,11 +2793,20 @@ function onEditHistory30dV1831(e) {
   try {
     if (!e || !e.range) return;
     const sh = e.range.getSheet();
-    if (sh.getName() !== TAB_HISTORY_30D_V1831) return;
+    const name = sh.getName();
     const row = e.range.getRow();
     const col = e.range.getColumn();
-    if (row === 2 && (col === 2 || col === 4 || col === 6)) {
-      loadHistory30dV1831_(sh.getParent(), true);
+    if (name === TAB_HISTORY_30D_V1831) {
+      if (row === 2 && (col === 2 || col === 4 || col === 6)) {
+        loadHistory30dV1831_(sh.getParent(), true);
+      }
+      return;
+    }
+    if (name === TAB_MANUAL_CHECK_V1835) {
+      if (row >= MANUAL_FIRST_ROW_V1835 && row <= MANUAL_LAST_ROW_V1835 && col >= 1 && col <= 4) {
+        handleManualCheckEditV1835_(sh, row);
+      }
+      return;
     }
   } catch (err) {
     Logger.log('onEditHistory30dV1831 err: ' + err);
@@ -2813,6 +2825,7 @@ function enableLiveMarket1mV1831() {
   const res = refreshLiveMarketV1831_(ss, true, true);
   ensureHistory30dTabV1831_(ss, true);
   loadHistory30dV1831_(ss, true);
+  ensureManualCheckTabV1835_(ss, false);
   try { ensureTabOrderV175_(ss); } catch (e) {}
   ss.toast(
     'Live-рынок (1 мин, ' + res.count + ' пар + 7 бирж) и авто-загрузка 30Д ВКЛЮЧЕНЫ! Расход квоты ~23%/день (бесплатно).',
@@ -2832,3 +2845,807 @@ function disableLiveMarket1mV1831(silent) {
     SpreadsheetApp.getUi().alert('Live-рынок (1 мин) и авто-загрузка 30Д остановлены. Авто-скан GitHub (15 мин) не затронут.');
   }
 }
+
+
+// ===================== ВКЛАДКА «🎯 ПРОВЕРКА ВХОДА» (v18.35 · СТРУКТУРА D1/4H/1H + BTC/SPY + ATR + FIB + 7 БИРЖ + AGG OI) =====================
+const TAB_MANUAL_CHECK_V1835 = '\uD83C\uDFAF ПРОВЕРКА ВХОДА';
+const MANUAL_COLS_V1835 = 16;
+const MANUAL_FIRST_ROW_V1835 = 5;
+const MANUAL_MAX_ROWS_V1835 = 30;
+const MANUAL_LAST_ROW_V1835 = MANUAL_FIRST_ROW_V1835 + MANUAL_MAX_ROWS_V1835 - 1; // 34
+
+function normalizeManualSymV1835_(raw) {
+  let s = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!s) return '';
+  s = s.replace(/[-/_]/g, '');
+  if (s === 'XBT' || s === 'XBTUSDT') return 'BTCUSDT';
+  if (s.endsWith('USDT') || s.endsWith('USDC') || (s.endsWith('USD') && s.length > 3)) return s;
+  return s + 'USDT';
+}
+
+function fmtPriceSmartV1835_(p) {
+  const n = Number(p);
+  if (!isFinite(n) || n <= 0) return '—';
+  if (n >= 1000) return n.toFixed(1);
+  if (n >= 100) return n.toFixed(2);
+  if (n >= 1) return n.toFixed(3);
+  if (n >= 0.01) return n.toFixed(5);
+  return n.toFixed(7);
+}
+
+function ensureManualCheckTabV1835_(ss, forceStyle) {
+  let sh = ss.getSheetByName(TAB_MANUAL_CHECK_V1835);
+  const isNew = !sh;
+  const needInit = isNew || forceStyle || (String(sh.getRange('E4').getValue() || '').indexOf('ВЕРДИКТ') < 0);
+  if (!sh) sh = ss.insertSheet(TAB_MANUAL_CHECK_V1835);
+
+  if (needInit) {
+    const maxC = Math.max(sh.getMaxColumns(), MANUAL_COLS_V1835);
+    sh.getRange(1, 1, 4, Math.min(maxC, MANUAL_COLS_V1835)).breakApart();
+    const hdr = [
+      ['\uD83C\uDFAF ПРОВЕРКА МОИХ ВХОДОВ v18.35 — СТРУКТУРА (D1 / 4H / 1H) + ПОВОДЫРЬ (BTC / SPY) + 4H FIB + 5D ATR + 7 БИРЖ + AGG OI', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Вбей тикер (A) и выбери LONG / SHORT (B) — проверка запустится автоматически за ~2 сек. ТФ входа (C) и Свой стоп % (D) опционально.', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Жёлтые ячейки (A–D) = ввод вручную | ✅ МОЖНО (1.0R / 0.5R) · ⚠️ ОСТОРОЖНО (0.5R) · ❌ НЕ ВХОДИТЬ (ВЕТО) | Лимиты риска берутся из ⚙️ НАСТРОЙКИ', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Тикер', 'Направление', 'ТФ входа', 'Свой стоп %', 'ВЕРДИКТ', 'Скор', 'Цена LIVE ($)', 'Лидер (BTC / SPY)', 'Структура (D1 / 4H / 1H)', 'Зона 4H Fib', 'ATR 5D (%)', 'RS 24h vs Лидер', 'Объём 24ч (7б) / 1ч', 'Agg OI + CVD (1H)', 'Плюсы / Вето + SL / TP', 'График Bitunix']
+    ];
+    sh.getRange(1, 1, 4, MANUAL_COLS_V1835).setValues(hdr)
+      .setFontFamily('Arial').setFontSize(10).setVerticalAlignment('middle')
+      .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+      .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+
+    sh.getRange(1, 1, 1, MANUAL_COLS_V1835).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11);
+    sh.getRange(2, 1, 1, MANUAL_COLS_V1835).merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold').setFontSize(9.5);
+    sh.getRange(3, 1, 1, MANUAL_COLS_V1835).merge().setBackground('#F8FAFC').setFontColor('#475569').setFontStyle('italic').setFontSize(9);
+    sh.getRange(4, 1, 1, 4).setBackground('#B45309').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(4, 5, 1, MANUAL_COLS_V1835 - 4).setBackground('#1D4ED8').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+
+    if (sh.getMaxRows() < MANUAL_LAST_ROW_V1835) {
+      sh.insertRowsAfter(sh.getMaxRows(), MANUAL_LAST_ROW_V1835 - sh.getMaxRows());
+    }
+    const gridRng = sh.getRange(MANUAL_FIRST_ROW_V1835, 1, MANUAL_MAX_ROWS_V1835, MANUAL_COLS_V1835);
+    gridRng.setFontFamily('Arial').setFontSize(9.5).setVerticalAlignment('middle')
+      .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+      .setBorder(true, true, true, true, true, true, '#E2E8F0', SpreadsheetApp.BorderStyle.SOLID);
+
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 1, MANUAL_MAX_ROWS_V1835, 4).setBackground('#FEF9C3').setFontWeight('bold');
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 1, MANUAL_MAX_ROWS_V1835, 1).setHorizontalAlignment('left');
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 2, MANUAL_MAX_ROWS_V1835, 3).setHorizontalAlignment('center');
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 4, MANUAL_MAX_ROWS_V1835, 1).setNumberFormat('0.00');
+
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 5, MANUAL_MAX_ROWS_V1835, 2).setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 7, MANUAL_MAX_ROWS_V1835, 1).setNumberFormat('General').setFontWeight('bold').setHorizontalAlignment('right');
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 8, MANUAL_MAX_ROWS_V1835, 2).setFontSize(9).setHorizontalAlignment('left');
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 10, MANUAL_MAX_ROWS_V1835, 3).setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 13, MANUAL_MAX_ROWS_V1835, 2).setFontSize(9).setHorizontalAlignment('center');
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 15, MANUAL_MAX_ROWS_V1835, 1).setFontSize(8.8).setHorizontalAlignment('left');
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 16, MANUAL_MAX_ROWS_V1835, 1).setHorizontalAlignment('center');
+
+    const dirRule = SpreadsheetApp.newDataValidation().requireValueInList(['LONG', 'SHORT'], true).setAllowInvalid(false).build();
+    const tfRule = SpreadsheetApp.newDataValidation().requireValueInList(['15m', '1h', '4h'], true).setAllowInvalid(false).build();
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 2, MANUAL_MAX_ROWS_V1835, 1).setDataValidation(dirRule);
+    sh.getRange(MANUAL_FIRST_ROW_V1835, 3, MANUAL_MAX_ROWS_V1835, 1).setDataValidation(tfRule);
+
+    const liveSh = ss.getSheetByName(TAB_LIVE_MARKET_V1831);
+    if (liveSh) {
+      const symRule = SpreadsheetApp.newDataValidation().requireValueInRange(liveSh.getRange('A4:A1000'), true).setAllowInvalid(true).build();
+      sh.getRange(MANUAL_FIRST_ROW_V1835, 1, MANUAL_MAX_ROWS_V1835, 1).setDataValidation(symRule);
+    }
+
+    const widths = [122, 92, 68, 86, 178, 82, 96, 172, 218, 114, 86, 102, 132, 168, 390, 118];
+    for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
+    sh.setRowHeight(1, 30);
+    sh.setRowHeight(2, 28);
+    sh.setRowHeight(3, 22);
+    sh.setRowHeight(4, 30);
+    sh.setRowHeights(MANUAL_FIRST_ROW_V1835, MANUAL_MAX_ROWS_V1835, 42);
+    sh.setFrozenRows(4);
+
+    try {
+      const curMaxC = sh.getMaxColumns();
+      if (curMaxC > MANUAL_COLS_V1835) sh.deleteColumns(MANUAL_COLS_V1835 + 1, curMaxC - MANUAL_COLS_V1835);
+      const curMaxR = sh.getMaxRows();
+      if (curMaxR > MANUAL_LAST_ROW_V1835) sh.deleteRows(MANUAL_LAST_ROW_V1835 + 1, curMaxR - MANUAL_LAST_ROW_V1835);
+    } catch (ce) {}
+
+    if (isNew) {
+      sh.getRange(MANUAL_FIRST_ROW_V1835, 1, 2, 3).setValues([
+        ['ETHUSDT', 'SHORT', '1h'],
+        ['SOLUSDT', 'LONG', '1h']
+      ]);
+    }
+  }
+  return sh;
+}
+
+// ---------- Математические индикаторы v26.2 (без lookahead, только закрытые свечи) ----------
+function parseBitunixKlineJsonV1835_(txt, sym) {
+  const j = JSON.parse(txt);
+  const arr = Array.isArray(j.data) ? j.data : [];
+  const isUsdCoinM = (!sym.endsWith('USDT') && !sym.endsWith('USDC') && sym.endsWith('USD'));
+  return arr.map(k => {
+    const o = Number(k.open || 0);
+    const c = Number(k.close || 0);
+    const h = Math.max(Number(k.high || 0), o, c);
+    const l = Math.min(Number(k.low || 0), o, c);
+    const bv = isUsdCoinM
+      ? (Number(k.baseVol || 0) || (Number(k.quoteVol || 0) * c))
+      : (Number(k.quoteVol || 0) || (Number(k.baseVol || 0) * c));
+    return { ts: Number(k.time || 0), o: o, h: h, l: l, c: c, bv: Math.round(bv) };
+  }).filter(x => x.ts > 0 && x.c > 0).sort((a, b) => a.ts - b.ts);
+}
+
+function dropFormingBarV1835_(bars, tfMin) {
+  if (!bars || !bars.length) return [];
+  const nowMs = Date.now();
+  let curOpenMs;
+  if (tfMin >= 1440) {
+    const d = new Date(nowMs);
+    curOpenMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  } else {
+    const tfMs = tfMin * 60000;
+    curOpenMs = Math.floor(nowMs / tfMs) * tfMs;
+  }
+  const out = bars.slice();
+  while (out.length && out[out.length - 1].ts >= curOpenMs) out.pop();
+  return out;
+}
+
+function calcEmaSeriesV1835_(vals, period) {
+  const out = [];
+  if (!vals || !vals.length) return out;
+  const k = 2 / (period + 1);
+  let ema = vals[0];
+  out.push(ema);
+  for (let i = 1; i < vals.length; i++) {
+    ema = vals[i] * k + ema * (1 - k);
+    out.push(ema);
+  }
+  return out;
+}
+
+function calcAtr14V1835_(bars) {
+  if (!bars || bars.length < 2) return 0;
+  const n = Math.min(14, bars.length - 1);
+  let sum = 0;
+  for (let i = bars.length - n; i < bars.length; i++) {
+    const b = bars[i];
+    const pc = bars[i - 1].c;
+    const tr = Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc));
+    sum += tr;
+  }
+  return sum / n;
+}
+
+function calcD1EmaStateV1835_(d1Closed) {
+  if (!d1Closed || d1Closed.length < 22) {
+    return { state: 'FLAT', dnDays: 0, upDays: 0 };
+  }
+  const closes = d1Closed.map(b => b.c);
+  const e10 = calcEmaSeriesV1835_(closes, 10);
+  const e21 = calcEmaSeriesV1835_(closes, 21);
+  const last = closes.length - 1;
+  const isUp = (e10[last] > e21[last]) && (closes[last] > e21[last]);
+  const isDn = (e10[last] < e21[last]) && (closes[last] < e21[last]);
+  let dnDays = 0;
+  for (let i = last; i >= 0; i--) {
+    if (e10[i] < e21[i] && closes[i] < e21[i]) dnDays++;
+    else break;
+  }
+  let upDays = 0;
+  for (let i = last; i >= 0; i--) {
+    if (e10[i] > e21[i] && closes[i] > e21[i]) upDays++;
+    else break;
+  }
+  return { state: isUp ? 'UP' : (isDn ? 'DN' : 'FLAT'), dnDays: dnDays, upDays: upDays };
+}
+
+function calc1hEmaTrendV1835_(h1Closed) {
+  if (!h1Closed || h1Closed.length < 52) return 'FLAT';
+  const closes = h1Closed.map(b => b.c);
+  const e20 = calcEmaSeriesV1835_(closes, 20);
+  const e50 = calcEmaSeriesV1835_(closes, 50);
+  const last = closes.length - 1;
+  if (e20[last] > e50[last] && closes[last] > e50[last]) return 'UP';
+  if (e20[last] < e50[last] && closes[last] < e50[last]) return 'DN';
+  return 'FLAT';
+}
+
+function calcLuxSwingBiasV1835_(bars, size) {
+  if (!bars || bars.length < size + 3) return 0;
+  let leg = 0;
+  let swHi = null;
+  let swLo = null;
+  let bias = 0;
+  for (let i = size; i < bars.length; i++) {
+    let maxH = -Infinity;
+    let minL = Infinity;
+    for (let j = i - size; j < i; j++) {
+      if (bars[j].h > maxH) maxH = bars[j].h;
+      if (bars[j].l < minL) minL = bars[j].l;
+    }
+    const prevLeg = leg;
+    if (bars[i - size].h > maxH) leg = 0;
+    else if (bars[i - size].l < minL) leg = 1;
+    if (leg !== prevLeg) {
+      if (leg === 1) swLo = bars[i - size].l;
+      else swHi = bars[i - size].h;
+    }
+    if (swHi !== null && bars[i].c > swHi) { bias = 1; swHi = null; }
+    else if (swLo !== null && bars[i].c < swLo) { bias = -1; swLo = null; }
+  }
+  return bias;
+}
+
+function calcSanchoSmcBiasV1835_(bars, lr) {
+  if (!bars || bars.length < lr * 2 + 5) return { bias: 0, fvg: 0 };
+  let lastPh = null;
+  let lastPl = null;
+  let bias = 0;
+  let fvg = 0;
+  for (let i = lr; i < bars.length - lr; i++) {
+    let isPh = true;
+    let isPl = true;
+    for (let j = i - lr; j <= i + lr; j++) {
+      if (j === i) continue;
+      if (bars[j].h >= bars[i].h) isPh = false;
+      if (bars[j].l <= bars[i].l) isPl = false;
+    }
+    if (isPh) lastPh = bars[i].h;
+    if (isPl) lastPl = bars[i].l;
+  }
+  const tail = bars.slice(-Math.min(12, bars.length));
+  for (let i = 2; i < tail.length; i++) {
+    const b = tail[i];
+    const bullFvg = b.l > tail[i - 2].h;
+    const bearFvg = b.h < tail[i - 2].l;
+    if (bullFvg) fvg = 1;
+    else if (bearFvg) fvg = -1;
+    if (lastPh !== null && b.c > lastPh) bias = 1;
+    else if (lastPl !== null && b.c < lastPl) bias = -1;
+  }
+  return { bias: bias, fvg: fvg };
+}
+
+function calcClean5dAtrPctV1835_(d1Closed, liveHigh, liveLow, isTradfi, cfg) {
+  if (!d1Closed || d1Closed.length < 6) return { atrPct: 0, a1d: 0 };
+  let pool = d1Closed.slice(-30);
+  if (isTradfi) {
+    const wk = pool.filter(b => {
+      const dow = new Date(b.ts).getUTCDay();
+      return dow !== 0 && dow !== 6;
+    });
+    if (wk.length >= 6) pool = wk;
+  }
+  const rngs = pool.map(b => Math.max(0, b.h - b.l)).filter(x => x > 0);
+  if (rngs.length < 5) return { atrPct: 0, a1d: 0 };
+  const sorted = rngs.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const med = (sorted.length % 2 === 1) ? sorted[mid] : ((sorted[mid - 1] + sorted[mid]) / 2);
+  const devs = rngs.map(x => Math.abs(x - med)).sort((a, b) => a - b);
+  const madRaw = (devs.length % 2 === 1) ? devs[mid] : ((devs[mid - 1] + devs[mid]) / 2);
+  const mad = madRaw * 1.4826;
+  const loBound = Math.max((cfg.atrLowMult || 0.5) * med, med - 1.25 * mad);
+  const hiBound = Math.min((cfg.atrHighMult || 2.0) * med, med + 1.25 * mad);
+  let clean = rngs.filter(x => x >= loBound && x <= hiBound);
+  if (clean.length < 5) clean = rngs;
+  const last5 = clean.slice(-5);
+  const a1d = last5.reduce((a, b) => a + b, 0) / last5.length;
+  const prevClose = d1Closed[d1Closed.length - 1].c;
+  const hi = Math.max(liveHigh || prevClose, prevClose);
+  const lo = Math.min(liveLow || prevClose, prevClose);
+  const todayTr = Math.max(hi - lo, Math.abs(hi - prevClose), Math.abs(lo - prevClose));
+  const atrPct = a1d > 0 ? Math.round((todayTr / a1d) * 100) : 0;
+  return { atrPct: atrPct, a1d: a1d };
+}
+
+function calc4hFibZoneV1835_(h4Closed, price) {
+  if (!h4Closed || h4Closed.length < 10 || !(price > 0)) return { pos: 50, label: '—' };
+  const win = h4Closed.slice(-30);
+  let hi = -Infinity, lo = Infinity;
+  win.forEach(b => {
+    if (b.h > hi) hi = b.h;
+    if (b.l < lo) lo = b.l;
+  });
+  if (!(hi > lo)) return { pos: 50, label: '50% (Равнов.)' };
+  const pos = Math.round(((price - lo) / (hi - lo)) * 100);
+  let zone = 'Равнов.';
+  if (pos <= 35) zone = 'Дисконт';
+  else if (pos <= 45) zone = 'Нижн. зона';
+  else if (pos >= 65) zone = 'Премиум';
+  else if (pos >= 55) zone = 'Верхн. зона';
+  return { pos: pos, label: pos + '% (' + zone + ')' };
+}
+
+function calcCvdSlope1hV1835_(h1Closed) {
+  if (!h1Closed || h1Closed.length < 10) return 'FLAT';
+  const win = h1Closed.slice(-14);
+  const cvd = [];
+  let acc = 0;
+  win.forEach(b => {
+    const rng = b.h - b.l;
+    const f = rng > 0 ? Math.max(-1, Math.min(1, (b.c - b.o) / rng)) : (b.c >= b.o ? 1 : -1);
+    acc += (b.bv || 1) * f;
+    cvd.push(acc);
+  });
+  const recent = cvd.slice(-7);
+  const diff = recent[recent.length - 1] - recent[0];
+  const avgVol = win.slice(-7).reduce((a, b) => a + (b.bv || 1), 0) / 7;
+  if (diff > avgVol * 0.35) return 'UP';
+  if (diff < -avgVol * 0.35) return 'DN';
+  return 'FLAT';
+}
+
+function fetchLeaderContextV1835_(leaderSym) {
+  const cacheKey = 'LEADER_CTX_V1835_' + leaderSym;
+  const cache = CacheService.getScriptCache();
+  try {
+    const raw = cache.get(cacheKey);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+
+  const base = 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(leaderSym);
+  const resps = UrlFetchApp.fetchAll([
+    { url: base + '&interval=1d&limit=45', method: 'get', muteHttpExceptions: true },
+    { url: base + '&interval=4h&limit=70', method: 'get', muteHttpExceptions: true },
+    { url: base + '&interval=1h&limit=80', method: 'get', muteHttpExceptions: true }
+  ]);
+
+  let d1 = [], h4 = [], h1 = [];
+  try { if (resps[0] && resps[0].getResponseCode() === 200) d1 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[0].getContentText(), leaderSym), 1440); } catch (e) {}
+  try { if (resps[1] && resps[1].getResponseCode() === 200) h4 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[1].getContentText(), leaderSym), 240); } catch (e) {}
+  try { if (resps[2] && resps[2].getResponseCode() === 200) h1 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[2].getContentText(), leaderSym), 60); } catch (e) {}
+
+  const d1State = calcD1EmaStateV1835_(d1);
+  const h4Swing = calcLuxSwingBiasV1835_(h4, 25);
+  const h1Trend = calc1hEmaTrendV1835_(h1);
+  const ret24 = (h1.length >= 25 && h1[h1.length - 25].c > 0)
+    ? ((h1[h1.length - 1].c - h1[h1.length - 25].c) / h1[h1.length - 25].c) * 100
+    : 0;
+
+  const ctx = {
+    sym: leaderSym,
+    d1: d1State.state,
+    dnDays: d1State.dnDays,
+    upDays: d1State.upDays,
+    h4Swing: h4Swing,
+    h1Trend: h1Trend,
+    ret24: Number(ret24.toFixed(2)),
+    price: h1.length ? h1[h1.length - 1].c : 0
+  };
+  try { cache.put(cacheKey, JSON.stringify(ctx), 90); } catch (ce) {}
+  return ctx;
+}
+
+function evaluateManualEntryV1835_(rawSym, rawDir, rawTf, rawStop, cfg, extVolMap, leaderCache) {
+  const sym = normalizeManualSymV1835_(rawSym);
+  const dir = String(rawDir || '').trim().toUpperCase();
+  const tfRaw = String(rawTf || '1h').trim().toLowerCase();
+  const tf = (tfRaw === '15m' || tfRaw === '4h') ? tfRaw : '1h';
+  const customStop = (rawStop !== '' && rawStop !== null && !isNaN(Number(rawStop)) && Number(rawStop) > 0) ? Number(rawStop) : 0;
+
+  if (!sym || (dir !== 'LONG' && dir !== 'SHORT')) {
+    return null;
+  }
+
+  const isTradfi = isTradfiSymV1831_(sym);
+  const leaderSym = isTradfi ? 'SPYUSDT' : 'BTCUSDT';
+  if (!leaderCache[leaderSym]) leaderCache[leaderSym] = fetchLeaderContextV1835_(leaderSym);
+  const ldr = leaderCache[leaderSym];
+
+  const base = stripMultBaseV1831_(normBaseV1831_(sym));
+  const kBase = 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(sym);
+  const reqs = [
+    { url: 'https://fapi.bitunix.com/api/v1/futures/market/tickers?symbols=' + encodeURIComponent(sym), method: 'get', muteHttpExceptions: true },
+    { url: kBase + '&interval=1d&limit=45', method: 'get', muteHttpExceptions: true },
+    { url: kBase + '&interval=4h&limit=70', method: 'get', muteHttpExceptions: true },
+    { url: kBase + '&interval=1h&limit=80', method: 'get', muteHttpExceptions: true }
+  ];
+  let idx15 = -1, idxOkxOi = -1, idxGateOi = -1;
+  if (tf === '15m') {
+    idx15 = reqs.length;
+    reqs.push({ url: kBase + '&interval=15m&limit=80', method: 'get', muteHttpExceptions: true });
+  }
+  if (!isTradfi && base) {
+    idxOkxOi = reqs.length;
+    reqs.push({ url: 'https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=' + encodeURIComponent(base + '-USDT-SWAP') + '&period=1H&limit=3', method: 'get', muteHttpExceptions: true });
+    idxGateOi = reqs.length;
+    reqs.push({ url: 'https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract=' + encodeURIComponent(base + '_USDT') + '&interval=1h&limit=3', method: 'get', muteHttpExceptions: true });
+  }
+
+  const resps = UrlFetchApp.fetchAll(reqs);
+
+  let ticker = null;
+  try {
+    if (resps[0] && resps[0].getResponseCode() === 200) {
+      const tj = JSON.parse(resps[0].getContentText());
+      const arr = Array.isArray(tj.data) ? tj.data : [];
+      ticker = arr.find(x => String(x.symbol || '').toUpperCase() === sym) || arr[0] || null;
+    }
+  } catch (e) {}
+
+  let d1 = [], h4 = [], h1 = [], m15 = [];
+  try { if (resps[1] && resps[1].getResponseCode() === 200) d1 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[1].getContentText(), sym), 1440); } catch (e) {}
+  try { if (resps[2] && resps[2].getResponseCode() === 200) h4 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[2].getContentText(), sym), 240); } catch (e) {}
+  try { if (resps[3] && resps[3].getResponseCode() === 200) h1 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[3].getContentText(), sym), 60); } catch (e) {}
+  if (idx15 >= 0) {
+    try { if (resps[idx15] && resps[idx15].getResponseCode() === 200) m15 = dropFormingBarV1835_(parseBitunixKlineJsonV1835_(resps[idx15].getContentText(), sym), 15); } catch (e) {}
+  }
+
+  const livePrice = ticker ? Number(ticker.lastPrice || ticker.last || ticker.markPrice || 0) : (h1.length ? h1[h1.length - 1].c : 0);
+  if (!(livePrice > 0) || h1.length < 25 || h4.length < 20 || d1.length < 10) {
+    return {
+      sym: sym, dir: dir, tf: tf,
+      verdict: '❌ НЕТ ДАННЫХ', verdictBg: '#F1F5F9', verdictFc: '#475569',
+      scoreText: '—', price: livePrice || 0, leaderText: '—', structText: 'Тикер не найден на Bitunix',
+      fibText: '—', atrText: '—', rsText: '—', volText: '—', oiCvdText: '—',
+      detailText: 'Проверь правильность тикера (например, ETHUSDT, SOLUSDT, XAUUSDT).',
+      atrHot: false
+    };
+  }
+
+  const isUsdCoinM = (!sym.endsWith('USDT') && !sym.endsWith('USDC') && sym.endsWith('USD'));
+  const bitunixVol24 = ticker
+    ? (isUsdCoinM ? (Number(ticker.baseVol || 0) || Number(ticker.quoteVol || 0) * livePrice) : (Number(ticker.quoteVol || 0) || Number(ticker.baseVol || 0) * livePrice))
+    : 0;
+  let extSum24 = 0;
+  if (!isTradfi && sym.endsWith('USDT') && extVolMap && extVolMap[base]) {
+    Object.keys(extVolMap[base]).forEach(k => { extSum24 += Number(extVolMap[base][k] || 0); });
+  }
+  const totalVol24 = Math.round(bitunixVol24 + extSum24);
+  const vol1h = h1.length ? Math.round(h1[h1.length - 1].bv || 0) : 0;
+
+  // Индикаторы монеты
+  const d1St = calcD1EmaStateV1835_(d1);
+  const h4Swing = calcLuxSwingBiasV1835_(h4, 25);
+  const h4Smc = calcSanchoSmcBiasV1835_(h4, 2);
+  const h1Trend = calc1hEmaTrendV1835_(h1);
+  const h1Swing = calcLuxSwingBiasV1835_(h1, 50);
+  const h1Smc = calcSanchoSmcBiasV1835_(h1, 3);
+  const m15Smc = (tf === '15m' && m15.length >= 20) ? calcSanchoSmcBiasV1835_(m15, 2) : null;
+
+  const liveH = ticker ? Number(ticker.high || livePrice) : livePrice;
+  const liveL = ticker ? Number(ticker.low || livePrice) : livePrice;
+  const atrObj = calcClean5dAtrPctV1835_(d1, liveH, liveL, isTradfi, cfg);
+  const fibObj = calc4hFibZoneV1835_(h4, livePrice);
+  const cvdSlope = calcCvdSlope1hV1835_(h1);
+
+  const coinRet24 = (h1.length >= 25 && h1[h1.length - 25].c > 0)
+    ? ((h1[h1.length - 1].c - h1[h1.length - 25].c) / h1[h1.length - 25].c) * 100
+    : 0;
+  const rs24 = Number((coinRet24 - ldr.ret24).toFixed(2));
+
+  // Agg OI (OKX + Gate 1H)
+  let oiChgList = [];
+  if (idxOkxOi >= 0 && resps[idxOkxOi] && resps[idxOkxOi].getResponseCode() === 200) {
+    try {
+      const oj = JSON.parse(resps[idxOkxOi].getContentText());
+      const arr = Array.isArray(oj.data) ? oj.data : [];
+      if (arr.length >= 2) {
+        const cur = Number(arr[0][1] || 0);
+        const prev = Number(arr[1][1] || 0);
+        if (cur > 0 && prev > 0) oiChgList.push(((cur - prev) / prev) * 100);
+      }
+    } catch (e) {}
+  }
+  if (idxGateOi >= 0 && resps[idxGateOi] && resps[idxGateOi].getResponseCode() === 200) {
+    try {
+      const gj = JSON.parse(resps[idxGateOi].getContentText());
+      if (Array.isArray(gj) && gj.length >= 2) {
+        const cur = Number(gj[gj.length - 1].open_interest_usd || gj[gj.length - 1].open_interest || 0);
+        const prev = Number(gj[gj.length - 2].open_interest_usd || gj[gj.length - 2].open_interest || 0);
+        if (cur > 0 && prev > 0) oiChgList.push(((cur - prev) / prev) * 100);
+      }
+    } catch (e) {}
+  }
+  const oiChg = oiChgList.length ? (oiChgList.reduce((a, b) => a + b, 0) / oiChgList.length) : null;
+  const pChg1h = h1.length >= 2 ? ((h1[h1.length - 1].c - h1[h1.length - 2].c) / h1[h1.length - 2].c) * 100 : 0;
+  let oiRegime = 'N/A';
+  if (oiChg !== null) {
+    const thr = cfg.minOiChgPct || 0.25;
+    if (oiChg >= thr && pChg1h >= 0) oiRegime = 'NEW_LONGS';
+    else if (oiChg <= -thr && pChg1h >= 0) oiRegime = 'SHORT_SQUEEZE';
+    else if (oiChg >= thr && pChg1h < 0) oiRegime = 'NEW_SHORTS';
+    else if (oiChg <= -thr && pChg1h < 0) oiRegime = 'LONG_LIQ';
+    else oiRegime = 'NEUTRAL';
+  }
+
+  // Стоп и тейк
+  const entryBars = (tf === '15m' && m15.length >= 16) ? m15 : ((tf === '4h') ? h4 : h1);
+  const atrEntry = calcAtr14V1835_(entryBars);
+  const autoStopPct = livePrice > 0 ? Number(((1.5 * atrEntry / livePrice) * 100).toFixed(2)) : 1.5;
+  const stopPct = customStop > 0 ? Number(customStop.toFixed(2)) : autoStopPct;
+  const rr = cfg.rrMult || 2.0;
+  const slPrice = (dir === 'LONG') ? (livePrice * (1 - stopPct / 100)) : (livePrice * (1 + stopPct / 100));
+  const tpPrice = (dir === 'LONG') ? (livePrice * (1 + (stopPct * rr) / 100)) : (livePrice * (1 - (stopPct * rr) / 100));
+
+  // ---------- Скоринг (0..6) и жёсткие ВЕТО ----------
+  const isLong = (dir === 'LONG');
+  const wantSign = isLong ? 1 : -1;
+  const wantEma = isLong ? 'UP' : 'DN';
+  const oppEma = isLong ? 'DN' : 'UP';
+
+  const vetoes = [];
+  const pluses = [];
+  const warns = [];
+  let score = 0;
+
+  // 1. Лидер (BTC / SPY)
+  const ldrFullOpp = (ldr.d1 === oppEma && ldr.h4Swing === -wantSign && ldr.h1Trend === oppEma);
+  const ldrFullWith = (ldr.d1 === wantEma && (ldr.h4Swing === wantSign || ldr.h1Trend === wantEma));
+  const ldrPartialOpp = (ldr.d1 === oppEma && ldr.h1Trend === oppEma);
+  if (sym === leaderSym) {
+    score++;
+    pluses.push('Лидер сам');
+  } else if (ldrFullOpp) {
+    if (cfg.strictBtcLeader) vetoes.push(leaderSym.replace('USDT', '') + ' полностью против (D1+4H+1H)');
+    else warns.push(leaderSym.replace('USDT', '') + ' против на всех ТФ');
+  } else if (ldrFullWith) {
+    score++;
+    pluses.push(leaderSym.replace('USDT', '') + ' за ' + dir);
+  } else if (ldrPartialOpp) {
+    warns.push(leaderSym.replace('USDT', '') + ' D1+1H против (риск 0.5R)');
+  } else {
+    score += 0.5;
+    pluses.push(leaderSym.replace('USDT', '') + ' нейтр.');
+  }
+
+  // 2. Старшая структура (D1 + 4H)
+  const h4Dir = h4Swing !== 0 ? h4Swing : h4Smc.bias;
+  const d1With = (d1St.state === wantEma);
+  const d1Opp = (d1St.state === oppEma);
+  const h4With = (h4Dir === wantSign);
+  const h4Opp = (h4Dir === -wantSign);
+  if (d1With && h4With) {
+    score++;
+    pluses.push('D1+4H по тренду');
+  } else if (d1With || h4With) {
+    score += 0.5;
+    pluses.push(d1With ? 'D1 за' : '4H за');
+    if (d1Opp || h4Opp) warns.push(d1Opp ? 'D1 против' : '4H против');
+  } else if (d1Opp && h4Opp) {
+    warns.push('D1+4H против');
+  }
+
+  // 3. Рабочий ТФ (1H + выбранный ТФ)
+  const h1Dir = h1Swing !== 0 ? h1Swing : h1Smc.bias;
+  const h1With = (h1Trend === wantEma || h1Dir === wantSign);
+  const h1Opp = (h1Trend === oppEma && h1Dir === -wantSign);
+  const m15With = m15Smc ? (m15Smc.bias === wantSign || m15Smc.fvg === wantSign) : true;
+  if (h1With && m15With) {
+    score++;
+    pluses.push(tf.toUpperCase() + ' структура за');
+  } else if (h1With || (tf === '15m' && m15With)) {
+    score += 0.5;
+  } else if (h1Opp) {
+    warns.push('1H против');
+  }
+
+  // Жёсткое вето если ВСЕ 3 ТФ против
+  if (d1Opp && h4Opp && h1Opp) {
+    vetoes.push('Структура D1+4H+1H полностью против ' + dir);
+  }
+
+  // 4. Зона 4H Fib (Премиум / Дисконт)
+  if ((isLong && fibObj.pos <= 45) || (!isLong && fibObj.pos >= 55)) {
+    score++;
+    pluses.push('Fib ' + fibObj.pos + '% (выгодно)');
+  } else if ((isLong && fibObj.pos <= 60) || (!isLong && fibObj.pos >= 40)) {
+    score += 0.5;
+  } else {
+    warns.push(isLong ? ('Дорого: Fib ' + fibObj.pos + '%') : ('Дёшево для SHORT: Fib ' + fibObj.pos + '%'));
+  }
+
+  // 5. Clean 5D ATR % + RS 24h
+  const maxAtr = cfg.maxAtrPct || 75;
+  const atrHot = atrObj.atrPct > maxAtr;
+  if (atrHot) {
+    vetoes.push('ATR дня перегрет (' + atrObj.atrPct + '% > ' + maxAtr + '%)');
+  } else if (atrObj.atrPct > 0 && atrObj.atrPct < (cfg.minAtrPct || 40) * 0.5) {
+    warns.push('Сонный ATR (' + atrObj.atrPct + '%)');
+    score += 0.5;
+  } else {
+    score += 0.5;
+    if ((isLong && rs24 >= 0.5) || (!isLong && rs24 <= -0.5) || sym === leaderSym) {
+      score += 0.5;
+      pluses.push('RS ' + (rs24 >= 0 ? '+' : '') + rs24 + '%');
+    }
+  }
+
+  // 6. Объём + CVD / Agg OI
+  if (cfg.minVol1h > 0 && vol1h > 0 && vol1h < cfg.minVol1h) {
+    vetoes.push('Тонкий объём 1ч (' + fmtVolMBV1818_(vol1h) + ')');
+  }
+  const cvdWith = (cvdSlope === wantEma);
+  const oiWith = isLong
+    ? (oiRegime === 'NEW_LONGS' || oiRegime === 'SHORT_SQUEEZE')
+    : (oiRegime === 'NEW_SHORTS' || oiRegime === 'LONG_LIQ');
+  if (cvdWith && oiWith) {
+    score++;
+    pluses.push('OI ' + oiRegime + ' + CVD');
+  } else if (cvdWith || oiWith || isTradfi) {
+    score += 0.5;
+    if (oiWith) pluses.push('OI ' + oiRegime);
+  } else {
+    warns.push('CVD/OI не подтверждают');
+  }
+
+  // Проверка стопа и выходных TradFi
+  if (stopPct < (cfg.minStopPct || 0.8)) {
+    vetoes.push('Стоп слишком узкий (' + stopPct + '% < ' + cfg.minStopPct + '%)');
+  } else if (stopPct > (cfg.maxStopPct || 4.5)) {
+    vetoes.push('Стоп слишком широкий (' + stopPct + '% > ' + cfg.maxStopPct + '%)');
+  }
+  if (isTradfi && cfg.vetoTradfiWeekend) {
+    const dow = new Date().getUTCDay();
+    if (dow === 0 || dow === 6) vetoes.push('TradFi выходные (Сб–Вс)');
+  }
+
+  const scoreRounded = Number(score.toFixed(1));
+  const scorePct = Math.round((scoreRounded / 6) * 100);
+  let verdict, vBg, vFc;
+  if (vetoes.length) {
+    verdict = '❌ НЕ ВХОДИТЬ (ВЕТО)';
+    vBg = '#FEE2E2'; vFc = '#991B1B';
+  } else if (scoreRounded >= 4.5) {
+    const halfRisk = ldrPartialOpp || (!ldrFullWith && sym !== leaderSym);
+    verdict = halfRisk ? '✅ МОЖНО (0.5R)' : '✅ МОЖНО (1.0R)';
+    vBg = '#DCFCE7'; vFc = '#166534';
+  } else if (scoreRounded >= 3.0) {
+    verdict = '⚠️ ОСТОРОЖНО (0.5R)';
+    vBg = '#FEF3C7'; vFc = '#92400E';
+  } else {
+    verdict = '❌ НЕ ВХОДИТЬ (СЛАБО)';
+    vBg = '#FEE2E2'; vFc = '#991B1B';
+  }
+
+  const arrow = b => (b > 0 ? '↑' : (b < 0 ? '↓' : '→'));
+  const emaArr = s => (s === 'UP' ? '↑' : (s === 'DN' ? '↓' : '→'));
+  const ldrTag = leaderSym.replace('USDT', '');
+  const leaderText = ldrTag + ': D1' + emaArr(ldr.d1) +
+    (ldr.dnDays >= 2 ? ('(' + ldr.dnDays + 'д)') : (ldr.upDays >= 2 ? ('(' + ldr.upDays + 'д)') : '')) +
+    ' · 4H' + arrow(ldr.h4Swing) + ' · 1H' + emaArr(ldr.h1Trend);
+  const structText = 'D1' + emaArr(d1St.state) + ' · 4H Lux' + arrow(h4Swing) + '/SMC' + arrow(h4Smc.bias) +
+    ' · 1H' + emaArr(h1Trend) + '/Lux' + arrow(h1Swing);
+  const oiStr = (oiChg !== null) ? (oiRegime + ' (' + (oiChg >= 0 ? '+' : '') + oiChg.toFixed(2) + '%)') : (isTradfi ? 'TradFi' : 'OI —');
+  const oiCvdText = oiStr + ' · CVD ' + emaArr(cvdSlope);
+  const volText = fmtVolMBV1818_(totalVol24) + ' / ' + fmtVolMBV1818_(vol1h);
+  const rsText = (sym === leaderSym) ? 'Лидер' : ((rs24 >= 0 ? '+' : '') + rs24.toFixed(1) + '%');
+
+  const slTpStr = 'SL ' + fmtPriceSmartV1835_(slPrice) + ' (' + stopPct + '%' + (customStop > 0 ? ' свой' : ' авто') + ') · TP 1:' + rr + ' ' + fmtPriceSmartV1835_(tpPrice);
+  const parts = [];
+  if (vetoes.length) parts.push('⛔ ' + vetoes.join('; '));
+  if (pluses.length) parts.push('✅ ' + pluses.join(', '));
+  if (warns.length) parts.push('⚠ ' + warns.join(', '));
+  parts.push(slTpStr);
+
+  return {
+    sym: sym, dir: dir, tf: tf,
+    verdict: verdict, verdictBg: vBg, verdictFc: vFc,
+    scoreText: scoreRounded + '/6 (' + scorePct + '%)',
+    price: livePrice,
+    leaderText: leaderText,
+    structText: structText,
+    fibText: fibObj.label,
+    atrText: atrObj.atrPct + '%' + (atrHot ? ' ❌' : ' ✅'),
+    atrHot: atrHot,
+    rsText: rsText,
+    volText: volText,
+    oiCvdText: oiCvdText,
+    detailText: parts.join(' | ')
+  };
+}
+
+function writeManualResultRowV1835_(sh, row, res) {
+  const out = [[
+    res.verdict, res.scoreText, res.price, res.leaderText, res.structText,
+    res.fibText, res.atrText, res.rsText, res.volText, res.oiCvdText, res.detailText, ''
+  ]];
+  const rng = sh.getRange(row, 5, 1, 12);
+  rng.setValues(out);
+
+  const bgs = [['#FFFFFF', '#F8FAFC', '#FFFFFF', '#EFF6FF', '#F8FAFC', '#FFFFFF', res.atrHot ? '#FECACA' : '#ECFDF5', '#FFFFFF', '#F8FAFC', '#F8FAFC', res.verdictBg === '#FEE2E2' ? '#FEF2F2' : '#FFFFFF', '#FFFFFF']];
+  const fcs = [['#0F172A', '#0F172A', '#0F172A', '#1E3A8A', '#0F172A', '#0F172A', res.atrHot ? '#991B1B' : '#065F46', '#0F172A', '#0369A1', '#334155', '#0F172A', '#1D4ED8']];
+  bgs[0][0] = res.verdictBg;
+  fcs[0][0] = res.verdictFc;
+  rng.setBackgrounds(bgs).setFontColors(fcs);
+
+  const link = SpreadsheetApp.newRichTextValue()
+    .setText('Bitunix ' + res.sym)
+    .setLinkUrl('https://www.bitunix.com/contract-trade/' + res.sym)
+    .build();
+  sh.getRange(row, 16).setRichTextValue(link);
+}
+
+function handleManualCheckEditV1835_(sh, row) {
+  const ss = sh.getParent();
+  const vals = sh.getRange(row, 1, 1, 4).getValues()[0];
+  const rawSym = String(vals[0] || '').trim();
+  const rawDir = String(vals[1] || '').trim().toUpperCase();
+  const rawTf = String(vals[2] || '').trim().toLowerCase();
+  const rawStop = vals[3];
+
+  if (!rawSym) {
+    sh.getRange(row, 5, 1, 12).clearContent().setBackground('#FFFFFF');
+    return;
+  }
+
+  const normSym = normalizeManualSymV1835_(rawSym);
+  if (normSym && normSym !== rawSym) sh.getRange(row, 1).setValue(normSym);
+  if (!rawTf) sh.getRange(row, 3).setValue('1h');
+
+  if (rawDir !== 'LONG' && rawDir !== 'SHORT') {
+    sh.getRange(row, 5).setValue('⬅ Выбери LONG/SHORT').setBackground('#FEF3C7').setFontColor('#92400E');
+    return;
+  }
+
+  sh.getRange(row, 5).setValue('⏳ Проверяю...').setBackground('#E0F2FE').setFontColor('#0369A1');
+  SpreadsheetApp.flush();
+
+  const cfg = readSettingsV150_(ss);
+  const ext = fetchExternalVolsV1831_(false);
+  const leaderCache = {};
+  const res = evaluateManualEntryV1835_(normSym, rawDir, rawTf || '1h', rawStop, cfg, ext.map || {}, leaderCache);
+  if (res) {
+    writeManualResultRowV1835_(sh, row, res);
+    const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
+    const nowStr = Utilities.formatDate(new Date(), tz, 'HH:mm:ss');
+    const btcC = leaderCache.BTCUSDT;
+    const btcSummary = btcC ? (' | BTC: D1 ' + btcC.d1 + ' · 4H ' + (btcC.h4Swing > 0 ? '↑' : (btcC.h4Swing < 0 ? '↓' : '→')) + ' · 1H ' + btcC.h1Trend) : '';
+    sh.getRange('A2').setValue('✅ Проверено: ' + normSym + ' (' + rawDir + ') в ' + nowStr + btcSummary + ' | Меняй жёлтые ячейки (A–D) для авто-проверки.');
+  }
+}
+
+function checkManualEntriesMenuV1835() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ensureManualCheckTabV1835_(ss, false);
+  ss.setActiveSheet(sh);
+  const inputs = sh.getRange(MANUAL_FIRST_ROW_V1835, 1, MANUAL_MAX_ROWS_V1835, 4).getValues();
+  const cfg = readSettingsV150_(ss);
+  const ext = fetchExternalVolsV1831_(false);
+  const leaderCache = {};
+
+  let checked = 0;
+  ss.toast('Проверяю твои инструменты (структура + BTC/SPY + ATR + Fib + OI)...', '\uD83C\uDFAF Проверка входов', 8);
+
+  for (let i = 0; i < inputs.length; i++) {
+    const rowNum = MANUAL_FIRST_ROW_V1835 + i;
+    const rawSym = String(inputs[i][0] || '').trim();
+    const rawDir = String(inputs[i][1] || '').trim().toUpperCase();
+    const rawTf = String(inputs[i][2] || '').trim().toLowerCase() || '1h';
+    const rawStop = inputs[i][3];
+    if (!rawSym) {
+      sh.getRange(rowNum, 5, 1, 12).clearContent().setBackground('#FFFFFF');
+      continue;
+    }
+    const normSym = normalizeManualSymV1835_(rawSym);
+    if (normSym !== rawSym) sh.getRange(rowNum, 1).setValue(normSym);
+    if (!inputs[i][2]) sh.getRange(rowNum, 3).setValue(rawTf);
+    if (rawDir !== 'LONG' && rawDir !== 'SHORT') {
+      sh.getRange(rowNum, 5).setValue('⬅ Выбери LONG/SHORT').setBackground('#FEF3C7').setFontColor('#92400E');
+      continue;
+    }
+    const res = evaluateManualEntryV1835_(normSym, rawDir, rawTf, rawStop, cfg, ext.map || {}, leaderCache);
+    if (res) {
+      writeManualResultRowV1835_(sh, rowNum, res);
+      checked++;
+    }
+  }
+
+  try { ensureTabOrderV175_(ss); } catch (e) {}
+  const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
+  const nowStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm:ss');
+  const btcC = leaderCache.BTCUSDT;
+  const btcSummary = btcC ? (' | BTC: D1 ' + btcC.d1 + ' · 4H ' + (btcC.h4Swing > 0 ? '↑' : (btcC.h4Swing < 0 ? '↓' : '→')) + ' · 1H ' + btcC.h1Trend) : '';
+  sh.getRange('A2').setValue('✅ Проверено инструментов: ' + checked + ' (' + nowStr + ')' + btcSummary + ' | Вбивай тикер (A) и LONG/SHORT (B) — проверка сработает сама!');
+  ss.toast('Готово! Проверено инструментов: ' + checked + '.', '✅ ПРОВЕРКА ВХОДА', 6);
+}
+
+function clearManualEntriesMenuV1835() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ensureManualCheckTabV1835_(ss, false);
+  sh.getRange(MANUAL_FIRST_ROW_V1835, 1, MANUAL_MAX_ROWS_V1835, 4).clearContent().setBackground('#FEF9C3');
+  sh.getRange(MANUAL_FIRST_ROW_V1835, 5, MANUAL_MAX_ROWS_V1835, 12).clearContent().setBackground('#FFFFFF');
+  sh.getRange('A2').setValue('Список очищен. Вбей тикер (A) и выбери LONG / SHORT (B) — проверка запустится сама за ~2 сек.');
+  ss.toast('Список ручных входов очищен.', '\uD83E\uDDF9 Готово', 4);
+}
+

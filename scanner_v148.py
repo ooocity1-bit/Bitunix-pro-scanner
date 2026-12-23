@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bitunix PRO v26.0 DUAL-FUNNEL MTF PRO (7 ВОРОНОК: КРИПТО E1_LONG_BASE 1H + S2_4H_SWING FVG 1H + TRADFI + АКЦИИ) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS
+Bitunix PRO v26.1 BTC-PRO + DUAL-FUNNEL MTF PRO (7 ВОРОНОК: BTC 0A/0B/0C + КРИПТО E1/S2_4H + TRADFI + АКЦИИ) — 24/7 СКАНЕР ДЛЯ GITHUB ACTIONS
 1) Читает настройки с вкладки "⚙️ НАСТРОЙКИ" Google Таблицы (doGet с ретраями).
 2) Адаптивный AIMD-ограничитель скорости Bitunix + ленивая загрузка 1H/15M (экономия ~400 запросов, 0 пропусков, drop -> 0).
 3) Отправляет сигналы (TOP-6 v19 + SMC LuxAlgo + HA CDV + AGG OI) в 5 вкладок таблицы (doPost с ретраями при Busy/5xx).
@@ -41,7 +41,7 @@ def get_session() -> requests.Session:
         ad = HTTPAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", ad)
         s.mount("http://", ad)
-        s.headers.update({"User-Agent": "BitunixPRO-v26.0-Scanner/1.0"})
+        s.headers.update({"User-Agent": "BitunixPRO-v26.1-Scanner/1.0"})
         _TLS.session = s
     return s
 
@@ -386,6 +386,7 @@ def evaluate_one_signal(sig: dict, candles: list, now_ms: int, rr_target: float 
     is_ready = bool(sig.get("isReady", False))
     rr_tgt = max(1.5, min(5.0, float(rr_target or 2.0)))
     no_be = bool(sig.get("noBe", False))
+    be_trig_r = 1.2
     ttl_override_h = float(sig.get("ttlHours") or 0.0)
     if sig.get("rrTarget"):
         try:
@@ -398,7 +399,21 @@ def evaluate_one_signal(sig: dict, candles: list, now_ms: int, rr_target: float 
         str(sig.get("status") or ""),
         str(sig.get("mode") or ""),
     ]).upper()
-    if ("FVG" in _meta_blob) or ("S2_4H" in _meta_blob):
+    if ("0B_BTC_FVG1H" in _meta_blob) or ("BTC 1H FVG" in _meta_blob):
+        no_be = False
+        be_trig_r = 1.5
+        rr_tgt = 3.5
+        ttl_override_h = 72.0
+    elif ("0C_BTC_FVG4H" in _meta_blob) or ("BTC 4H FVG" in _meta_blob):
+        no_be = True
+        rr_tgt = 3.0
+        ttl_override_h = 144.0
+    elif ("0A_BTC_SW4H" in _meta_blob) or (("BTCUSDT" in _meta_blob) and ("4H СВИНГ-ПРОБОЙ" in _meta_blob)):
+        no_be = False
+        be_trig_r = 1.2
+        rr_tgt = 2.0
+        ttl_override_h = 96.0
+    elif ("FVG" in _meta_blob) or ("S2_4H" in _meta_blob):
         no_be = True
         rr_tgt = 3.5
         ttl_override_h = 72.0
@@ -499,7 +514,7 @@ def evaluate_one_signal(sig: dict, candles: list, now_ms: int, rr_target: float 
 
         if bar_fav_r > max_r:
             max_r = bar_fav_r
-        if (not no_be) and max_r >= 1.2:
+        if (not no_be) and max_r >= be_trig_r:
             hit_be = True
 
 
@@ -1536,6 +1551,94 @@ def analyze_e1_long_base_1h(c1h: list, a1d: float, btc_ret24: float):
     }
 
 
+def analyze_btc_fvg_1h_short(c1h: list, swing_len: int = 50, stop_lo: float = 0.5, stop_hi: float = 3.0, max_age: int = 24, pd_thresh: float = 0.5):
+    """
+    0B. BTC PRO 1H Bearish FVG Retest SHORT (v26.1, 180d +13.3R, PF 2.67, 30d +4.2R):
+    - Медвежий FVG (gap >= 0.08%, возраст 1..24ч), ретест на последнем закрытом 1H баре
+    - Закрытие в Premium (>= 50% диапазона 50 баров), медвежья свеча (c < o)
+    - Стоп: max(fvg_hi, bar_h) * 1.0005 (0.5–3.0%), TP: RR 1:3.5, БУ +1.5R, TTL 72ч
+    """
+    n = len(c1h or [])
+    if n < swing_len + 10:
+        return None
+    fvgs = []
+    for i in range(2, n - 1):
+        if c1h[i]["h"] < c1h[i - 2]["l"]:
+            gap = (c1h[i - 2]["l"] - c1h[i]["h"]) / c1h[i]["c"] * 100.0 if c1h[i]["c"] > 0 else 0.0
+            if gap >= 0.08:
+                fvgs.append({"lo": c1h[i]["h"], "hi": c1h[i - 2]["l"], "i": i})
+    cur_i = n - 1
+    fvgs = [g for g in fvgs if 1 <= (cur_i - g["i"]) <= max_age]
+    if not fvgs:
+        return None
+    bar = c1h[cur_i]
+    if bar["c"] >= bar["o"] or bar["c"] <= 0:
+        return None
+    win = c1h[cur_i - swing_len + 1 : cur_i + 1]
+    w_hi = max(x["h"] for x in win)
+    w_lo = min(x["l"] for x in win)
+    if w_hi <= w_lo:
+        return None
+    pd_pos = (bar["c"] - w_lo) / (w_hi - w_lo)
+    if pd_pos < pd_thresh:
+        return None
+    for g in reversed(fvgs):
+        if bar["h"] >= g["lo"] and bar["c"] < g["hi"]:
+            ep = bar["c"]
+            sp = max(g["hi"], bar["h"]) * 1.0005
+            spct = (sp - ep) / ep * 100.0
+            if stop_lo <= spct <= stop_hi:
+                return {
+                    "price": ep, "lvl": g["hi"], "stopP": sp,
+                    "tpP": ep - 3.5 * (sp - ep), "stopPct": spct,
+                    "fvgAge": cur_i - g["i"], "pdPos": pd_pos * 100.0
+                }
+    return None
+
+
+def analyze_btc_fvg_4h_long(c4h: list, swing_len: int = 20, stop_lo: float = 0.5, stop_hi: float = 4.0, max_age: int = 18, pd_max: float = 0.55):
+    """
+    0C. BTC PRO 4H Bullish FVG Retest LONG (v26.1, 180d +7.1R, PF 2.60, 0 сделок в медвежке OOS):
+    - Бычий FVG (возраст 1..18 баров 4H), ретест на последнем закрытом 4H баре
+    - Закрытие в Discount (<= 55% диапазона 20 баров), бычья свеча (c > o)
+    - Стоп: min(fvg_lo, bar_l) * 0.999 (0.5–4.0%), TP: RR 1:3.0, БЕЗ БУ, TTL 144ч
+    """
+    n = len(c4h or [])
+    if n < swing_len + 10:
+        return None
+    fvgs = []
+    for i in range(2, n - 1):
+        if c4h[i]["l"] > c4h[i - 2]["h"]:
+            fvgs.append({"lo": c4h[i - 2]["h"], "hi": c4h[i]["l"], "i": i})
+    cur_i = n - 1
+    fvgs = [g for g in fvgs if 1 <= (cur_i - g["i"]) <= max_age]
+    if not fvgs:
+        return None
+    bar = c4h[cur_i]
+    if bar["c"] <= bar["o"] or bar["c"] <= 0:
+        return None
+    win = c4h[cur_i - swing_len + 1 : cur_i + 1]
+    w_hi = max(x["h"] for x in win)
+    w_lo = min(x["l"] for x in win)
+    if w_hi <= w_lo:
+        return None
+    pd_pos = (bar["c"] - w_lo) / (w_hi - w_lo)
+    if pd_pos > pd_max:
+        return None
+    for g in reversed(fvgs):
+        if bar["l"] <= g["hi"] and bar["c"] > g["lo"]:
+            ep = bar["c"]
+            sp = min(g["lo"], bar["l"]) * 0.999
+            spct = (ep - sp) / ep * 100.0
+            if stop_lo <= spct <= stop_hi:
+                return {
+                    "price": ep, "lvl": g["lo"], "stopP": sp,
+                    "tpP": ep + 3.0 * (ep - sp), "stopPct": spct,
+                    "fvgAge": cur_i - g["i"], "pdPos": pd_pos * 100.0
+                }
+    return None
+
+
 def fmt_vol_mb(v: float) -> str:
     """Форматирует объём в USD строго без кучи нулей: $1.25B / $45.2M / $420K."""
     try:
@@ -2153,7 +2256,7 @@ def main():
 
     btc_1d = fetch_klines("BTCUSDT", "1d", 35)
     btc_4h = fetch_klines("BTCUSDT", "4h", 200)
-    btc_1h = fetch_klines("BTCUSDT", "1h", 70)
+    btc_1h = fetch_klines("BTCUSDT", "1h", 100)
     btc_15 = fetch_klines("BTCUSDT", "15m", 55) if btc_15m else []
     spy_1d = fetch_klines("SPYUSDT", "1d", 35)
     spy_1h = fetch_klines("SPYUSDT", "1h", 60) or fetch_klines("QQQUSDT", "1h", 60)
@@ -2184,35 +2287,63 @@ def main():
 
     btc_min_stop = min_stop
     atr_cap_v23 = min(max_atr, 75.0)
+    atr_cap_btc_v261 = min(max_atr, 85.0)
     atr_cap_crypto_v244 = min(max_atr, 90.0)
     max_stop_c4h = max_stop  # v25.3: уважаем B7 (стопы >4.5% дали -12.0R / PF 0.57 на живых сигналах)
-    if (not is_toxic) and btc_1d and btc_4h and btc_1h and 0 <= btc_ctx["atrPct"] <= atr_cap_v23:
+    if (not is_toxic) and btc_1d and btc_4h and btc_1h and 0 <= btc_ctx["atrPct"] <= atr_cap_btc_v261:
         btc_oi_use = btc_agg_4h or btc_agg
         oi_reg = btc_oi_use["regime"] if btc_oi_use else "NONE"
         oi_tag = f"({btc_oi_use['src']} {btc_oi_use['oiChg']:+.2f}%)" if btc_oi_use else ""
-        # v20.2 аудит: 1H BTC PRO отключён (WR 16.7%, SL 66.7%, PF 0.39); оставлено чистое 4H-ядро (6W/0L, +11.4R!)
-        tfs_btc = [("4H", btc_4h)] + ([("15M", btc_15)] if btc_15m else [])
-        for tf_name, c_e in tfs_btc:
-            if len(c_e) < 40:
-                continue
-            # 0A (v22.5 PRO): 4H Свинг-пробой SHORT без лишнего фильтра base1h/stop>1.5% (6W/0L, +11.3R, DD 0.0R, PF40 ∞!)
-            # v23.0 ZERO-LEAK: строго закрытый ВХОД (dist=0.0), без ложных касаний ГОТОВ!
-            brk = analyze_swing_break_4h("SHORT", c_e, 0.0, rr_mult) if tf_name == "4H" else analyze_break("SHORT", c_e, 0.0, rr_mult)
+        # 0A (v26.1): BTC 4H Свинг-пробой SHORT (180d: N=10, WR 60%, +9.4R, PF 16.93, DD 0.5R | RR 1:2.0, БУ +1.2R, TTL 96ч)
+        if len(btc_4h) >= 40:
+            brk = analyze_swing_break_4h("SHORT", btc_4h, 0.0, 2.0)
             if brk and not brk["mChop"] and btc_ctx["d1Dn"] and oi_reg != "LONG_LIQ":
                 if btc_min_stop <= brk["stopPct"] <= max_stop:
                     be_b = round_price(brk["price"] - 1.2 * (brk["stopP"] - brk["price"]))
-                    pl = [f"Вход: Рынок | БУ +1.2R: {be_b}", "1D↓", minor_structure_tag(c_e, "SHORT"), f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
+                    pl = [f"\U0001f6e1 [Риск 1.0R] \U0001f3c6 [0A_BTC_SW4H] Вход: Рынок | БУ +1.2R: {be_b} | TP 1:2.0 | TTL 96ч", "1D↓", minor_structure_tag(btc_4h, "SHORT"), f"Fib4H:{int(btc_ctx['pos4']*100)}%", f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{brk['stopPct']:.1f}%"] + ([btc_v1h_tag] if btc_v1h_tag else [])
                     if btc_oi_use and btc_oi_use.get("extVolR") is not None:
-                        pl.insert(0, f"Объём:{btc_oi_use['extVolR']:.2f}x ({btc_oi_use.get('volCnt', 0)}б) | CVD:{btc_oi_use.get('aggCvd', 'FLAT')}")
+                        pl.insert(1, f"Объём:{btc_oi_use['extVolR']:.2f}x ({btc_oi_use.get('volCnt', 0)}б) | CVD:{btc_oi_use.get('aggCvd', 'FLAT')}")
                     if oi_reg == "NEW_SHORTS":
-                        pl.insert(0, f"\U0001f525 BTC OI: NEW_SHORTS {oi_tag}")
+                        pl.insert(1, f"\U0001f525 BTC OI: NEW_SHORTS {oi_tag}")
                     live["BTC"].append({
-                        "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": tf_name, "mode": "\U0001f534 SHORT · ПРОБОЙ",
-                        "status": brk["status"] + " (SHORT)", "rank": brk["rank"], "oiBoost": oi_reg == "NEW_SHORTS",
+                        "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": "4H", "mode": "\U0001f534 SHORT · ПРОБОЙ",
+                        "status": "ВХОД: Рынок (0A 4H Свинг SHORT)", "rank": 1, "oiBoost": True,
                         "price": round_price(brk["price"]), "lvl": round_price(brk["lvl"]), "stopP": round_price(brk["stopP"]), "tpP": round_price(brk["tpP"]), "stopPct": round(brk["stopPct"], 2),
-                        "distPct": brk["distPct"], "pluses": ", ".join(pl), "minuses": "Чисто"
+                        "distPct": 0.0, "pluses": ", ".join(pl), "minuses": "Чисто"
                     })
-            # 0B: отключён по Zero-Leakage аудиту v23.0 (WR 0%, -1.2R на 15m/1h)
+
+        # 0B (v26.1): BTC 1H FVG SHORT MTF (180d: N=19, WR 37%, +13.3R, PF 2.67, 30d +4.2R | RR 1:3.5, БУ +1.5R, TTL 72ч)
+        if btc_macro["d1_dn_2d"] and (luxalgo_4h_swing_bias(btc_4h, swing_len=25) == -1) and len(btc_1h) >= 60:
+            fvg_b = analyze_btc_fvg_1h_short(btc_1h, swing_len=50, stop_lo=0.5, stop_hi=3.0)
+            if fvg_b:
+                be_15 = round_price(fvg_b["price"] - 1.5 * (fvg_b["stopP"] - fvg_b["price"]))
+                pl_b = [
+                    f"\U0001f6e1 [Риск 1.0R] \U0001f3c6 [0B_BTC_FVG1H] D1 DN({btc_macro['dn_days']}d) + 4H Swing(25)↓ + 1H FVG Premium {fvg_b['pdPos']:.0f}% (age {fvg_b['fvgAge']}ч)",
+                    f"БУ +1.5R: {be_15} | TP 1:3.5 | TTL 72ч",
+                    f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{fvg_b['stopPct']:.1f}%"
+                ] + ([btc_v1h_tag] if btc_v1h_tag else [])
+                live["BTC"].append({
+                    "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": "1H", "mode": "\U0001f534 SHORT · FVG",
+                    "status": "ВХОД: Рынок (0B BTC 1H FVG SHORT)", "rank": 1, "oiBoost": True,
+                    "price": round_price(fvg_b["price"]), "lvl": round_price(fvg_b["lvl"]), "stopP": round_price(fvg_b["stopP"]), "tpP": round_price(fvg_b["tpP"]), "stopPct": round(fvg_b["stopPct"], 2),
+                    "distPct": 0.0, "pluses": ", ".join(pl_b), "minuses": "Чисто"
+                })
+
+        # 0C (v26.1): BTC 4H FVG LONG MTF (180d: N=9, WR 44%, +7.1R, PF 2.60, OOS медвежка 0 сделок | Риск 0.5R, RR 1:3.0, БЕЗ БУ, TTL 144ч)
+        if btc_macro["d1_up"] and len(btc_4h) >= 35:
+            fvg_l = analyze_btc_fvg_4h_long(btc_4h, swing_len=20, stop_lo=0.5, stop_hi=4.0)
+            if fvg_l:
+                pl_l = [
+                    f"\u26a0\ufe0f [Риск 0.5R] \U0001f3c6 [0C_BTC_FVG4H] D1 UP + 4H FVG Discount {fvg_l['pdPos']:.0f}% (age {fvg_l['fvgAge']}б)",
+                    "БЕЗ БУ | TP 1:3.0 | TTL 144ч",
+                    f"ATR:{btc_ctx['atrTxt']}", f"Стоп:{fvg_l['stopPct']:.1f}%"
+                ] + ([btc_v1h_tag] if btc_v1h_tag else [])
+                live["BTC"].append({
+                    "sym": "BTCUSDT", "qv": round(btc_qv), "vol1h": btc_v1h_val, "tf": "4H", "mode": "\U0001f7e2 LONG · FVG",
+                    "status": "ВХОД: Рынок (0C BTC 4H FVG LONG)", "rank": 1, "oiBoost": True,
+                    "price": round_price(fvg_l["price"]), "lvl": round_price(fvg_l["lvl"]), "stopP": round_price(fvg_l["stopP"]), "tpP": round_price(fvg_l["tpP"]), "stopPct": round(fvg_l["stopPct"], 2),
+                    "distPct": 0.0, "pluses": ", ".join(pl_l), "minuses": "Чисто"
+                })
     MAX_SCAN_SEC = 250.0
 
 
@@ -2641,7 +2772,7 @@ def main():
     cz_live = bool(COINALYZE_API_KEY and (not _CZ_DISABLED) and (cz_bin_n + cz_byb_n > 0))
     ex_tags = list(_LIVE_EX_OK) + (["Bin"] if cz_bin_n > 0 else []) + (["Byb"] if cz_byb_n > 0 else []) + ["Bitunix"]
     cz_lbl = f"CZ:ON({cz_bin_n}Bin/{cz_byb_n}Byb)" if cz_live else ("CZ:ERR" if _CZ_DISABLED else "CZ:OFF")
-    diag_s = f"v26.0(DualFunnel-MTF:E1+S2_4H_FVG) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
+    diag_s = f"v26.1(BTC-PRO:0A/0B/0C+DualFunnel-MTF) · {cz_lbl} · Биржи({len(ex_tags)}/9): {'+'.join(ex_tags)} · Крипта: {checked_c_real}/{len(cryptos)} · ETF: {tf_disp} · Акции: {st_disp} · 429:{NET_STATS['http_429']}"
     btc_oi_s = f" | AGG OI({btc_agg['src']}): {btc_agg['oiChg']:+.2f}% [{btc_agg['regime']}]" if btc_agg else ""
     btc_d1_lbl = "UP" if btc_macro["d1_up"] else (f"DN({btc_macro['dn_days']}d)" if btc_macro["dn_days"] > 0 else "FLAT")
     btc_brief = f"BTC(SMC) 1H: {btc1h} | 4H: {btc4h} | D1_EMA: {btc_d1_lbl} | 1H_EMA: {btc_1h_ema} | 1D ATR(5D чист.): {btc_ctx.get('atrTxt', str(int(btc_ctx['atrPct'])) + '%')}{btc_oi_s} | Сессия: {sess_name}"

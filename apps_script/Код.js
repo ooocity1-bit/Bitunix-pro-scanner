@@ -1,5 +1,5 @@
 /**
- * ВОРОНКА КОНТЕКСТА PRO v18.28 (под сканер Bitunix PRO v26.0 DUAL-FUNNEL MTF) — ФИБОНАЧЧИ + ИМПУЛЬСЫ + 100 ЦИКЛОВ WALK-FORWARD (45 353 сделки Bitunix)
+ * ВОРОНКА КОНТЕКСТА PRO v18.29 (под сканер Bitunix PRO v26.1 BTC-PRO + DUAL-FUNNEL MTF) — ФИБОНАЧЧИ + ИМПУЛЬСЫ + 100 ЦИКЛОВ WALK-FORWARD (45 353 сделки Bitunix)
  *
  * Главные улучшения v16.0 (проверено на 3-ступенчатом слепом тесте Train 50% / Val 25% / Blind 25%):
  * 1. Встроены зоны коррекции Фибоначчи по 4H (Fib 0.236–0.786 / 0.382–0.618 / <=0.50 / >=0.50).
@@ -33,13 +33,13 @@ const OBSOLETE_TABS_V7 = [
 const SPECS_V7 = {
   BTC: {
     tab: TAB7_BTC,
-    title: 'ВОРОНКА №0: BTCUSDT PRO — v25.2 [АКТИВНА · Риск 1.0R · LuxAlgo × SanchoDT · Zero-EMA]',
-    stats: 'Аудит v24.2/v25.2 (15m/1h SL-First, БЕЗ БУ, 0 утечек): N=3 (3/0) · WR 100.0% · PF20 ∞ (+5.6R) · DD 0.0R · P(Loss) 0.0%',
+    title: 'ВОРОНКА №0: BTCUSDT PRO — v26.1 MTF [АКТИВНА · 0A/0B SHORT 1.0R + 0C LONG 0.5R]',
+    stats: 'Аудит v26.1 (180d, 15m SL-First, Net после 0.08%): N=35 · WR 46% · PF 3.14 (+22.8R) · DD 3.4R · IS +4.2R · OOS60 +18.6R · 30d +5.2R',
     rules: [
-      ['0A. BTC 4H Свинг-пробой SHORT', '1D Lux(5) ↓ + ВЕТО LONG_LIQ (топ = NEW_SHORTS, волна OI 20 баров) + стоп 0.8–4.5% + ATR ≤ 75% [Риск 1.0R]'],
-      ['Отключено по аудиту', '0B (LONG), 0C/0D (4H ЛП) и 1H BTC отключены по Zero-Leakage аудиту; 15M — через ⚙️ НАСТРОЙКИ → B20'],
-      ['Структура и майнер', 'Асимметричный LuxAlgo × SanchoDT (0 EMA) + тег майнер-структуры Minor:DOWN✅ / Sub:⚠'],
-      ['Фильтры риска', 'Чистый 5D ATR ≤ 75% · ВХОД (dist=0.0) · 9 бирж объёма · 24/7']
+      ['0A. BTC 4H Свинг-пробой SHORT', '1D Lux(5) ↓ + ВЕТО LONG_LIQ + стоп 0.8–4.5% · RR 1:2.0 · БУ +1.2R · TTL 96ч [Риск 1.0R]'],
+      ['0B. BTC 1H FVG SHORT (MTF)', 'D1_EMA DN ≥2д + 4H Lux(25) ↓ + 1H Bearish FVG(50) Premium ≥50% + стоп 0.5–3.0% · RR 1:3.5 · БУ +1.5R · TTL 72ч [Риск 1.0R]'],
+      ['0C. BTC 4H FVG LONG (MTF)', 'D1_EMA UP + 4H Bullish FVG(20) Discount ≤55% + стоп 0.5–4.0% · RR 1:3.0 · БЕЗ БУ · TTL 144ч [Риск 0.5R · Тест]'],
+      ['Фильтры риска', 'Чистый 5D ATR ≤ 85% · 15M и 1H LONG отключены по аудиту · ВХОД (dist=0.0) · 9 бирж · 24/7']
     ]
   },
   CL: {
@@ -113,7 +113,7 @@ const SPECS_V7 = {
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('⚡ Воронка Bitunix PRO v18.28')
+    .createMenu('⚡ Воронка Bitunix PRO v18.29')
     .addItem('\uD83D\uDE80 Обновить через GitHub сейчас (25 сек)', 'triggerGitHubScanV161')
     .addItem('⏱ Включить точный авто-скан GitHub (каждые 15 мин)', 'enableGitHubAuto15mV163')
     .addItem('⏹ Остановить авто-скан GitHub', 'disableAutoScanV142')
@@ -572,7 +572,7 @@ function ensureTabOrderV175_(ss) {
 
 function ensureSettingsTabV150_(ss) {
   let sh = ss.getSheetByName(TAB_SETTINGS_V150);
-  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.28') >= 0) return sh;
+  if (sh && String(sh.getRange('A1').getValue()).indexOf('v18.29') >= 0) return sh;
 
 
   // Сохраняем уже настроенные пользователем значения при обновлении с v16.0/v16.1 до v16.2
@@ -591,7 +591,7 @@ function ensureSettingsTabV150_(ss) {
   if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V150, 0);
   sh.clear();
   const rows = [
-    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.28 (24/7 GitHub · v26.0 · Почта · История)', '', ''],
+    ['⚙️ ПОЛНЫЙ ПУЛЬТ УПРАВЛЕНИЯ BITUNIX PRO v18.29 (24/7 GitHub · v26.1 · Почта · История)', '', ''],
     ['Меняй числа или переключай выпадающие списки ДА/НЕТ в колонке B — GitHub и почта подхватят всё автоматически!', '', ''],
     ['Параметр', 'Значение', 'Что делает (подсказка трейдера)'],
     ['1. Мин. объём 24ч Крипто ($)', 0, '0 = сканировать ВСЕ 791 USDT-M пары Bitunix | либо 1000000 / 5000000'],
@@ -1619,7 +1619,7 @@ function doGet(e) {
       const pendingEval = collectPendingEvalV1817_(ss);
       return ContentService.createTextOutput(JSON.stringify({ ok: true, config: cfg, pendingEval: pendingEval })).setMimeType(ContentService.MimeType.JSON);
     }
-    return ContentService.createTextOutput('Bitunix PRO v18.28 DUAL-FUNNEL (GitHub v26.0 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
+    return ContentService.createTextOutput('Bitunix PRO v18.29 BTC-PRO+DUAL-FUNNEL (GitHub v26.1 Receiver OK)').setMimeType(ContentService.MimeType.TEXT);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   }

@@ -56,13 +56,14 @@ const TRADFI_SET_V19 = {
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🧭 Структура 4H LuxAlgo ' + VERSION_V19)
-    .addItem('🚀 Запустить v19.5 (все ~800+ пар + листинг/делистинг + BTC + авто 30 мин)', 'setupAndRunV195')
+    .addItem('🚀 Запустить ' + VERSION_V19 + ' (все ~800+ пар + листинг/делистинг + BTC + авто 30 мин)', 'setupAndRunV195')
     .addItem('🔄 Сканировать ВСЕ пары + 4H структуру (POI) сейчас', 'scan4hPoiMenuV195')
     .addSeparator()
     .addItem('🎯 Проверить МОИ ВХОДЫ сейчас', 'checkManualEntriesMenuV195')
     .addItem('🗑 Очистить список входов', 'clearManualEntriesMenuV195')
     .addSeparator()
     .addItem('📡 Обновить РЫНОК LIVE (все OPEN пары + листинг/делистинг)', 'refreshLiveMarketMenuV195')
+    .addItem('✉️ Тест письма на почту (проверка Gmail)', 'testEmailNotificationMenuV195')
     .addItem('⚙️ Сбросить НАСТРОЙКИ по умолчанию', 'resetSettingsMenuV195')
     .addItem('⏹ Остановить авто-скан (30 мин)', 'stopAllTriggersV195')
     .addToUi();
@@ -1493,7 +1494,7 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
   const w1 = byTf['1w'], d1 = byTf['1d'], h4 = byTf['4h'], h1 = byTf['1h'], m15 = byTf['15m'];
   const htfDir = (d1.dir !== 'NONE') ? d1.dir : w1.dir;
   const inHtfPoi = Boolean(d1.inPoi || h4.inPoi);
-  const qTag = (r) => (r.hasDisp && r.hasFvg) ? ' · 🔥 Disp+FVG' : ' · ⚠️ без Disp+FVG';
+  const qTag = (r) => (r.hasDisp && r.hasFvg) ? ' · 🔥 Disp+FVG' : (r.hasDisp ? ' · Disp (без FVG)' : (r.hasFvg ? ' · FVG (без Disp)' : ' · ⚠️ слабый слом'));
 
   w1.role = (w1.dir === 'NONE') ? 'Нет данных' : ('Макро-фон: ' + w1.dir + ' (' + w1.zone + ' ' + w1.retracePct + '%)');
 
@@ -2018,7 +2019,10 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
 
   // Полная Top-Down SMC связка BTC (1W → 1D → 4H → 1H → 15m, всего 5 запросов Bitunix)
   const btcMtf = btcItem ? fetchBtcMtfChainV19_(btcItem.price, cfg) : null;
-  if (btcMtf && btcMtf.shortCtx) btcCtxText = btcMtf.shortCtx;
+  if (btcMtf && btcMtf.shortCtx) {
+    btcCtxText = btcMtf.shortCtx;
+    try { CacheService.getScriptCache().put('BTC_MTF_SHORT_CTX_V19', btcCtxText, 900); } catch (ce) {}
+  }
 
   const sec = ((Date.now() - t0) / 1000).toFixed(1);
   const metaCommon = ' | ' + btcCtxText + ' | Проверено 4H: ' + scannedOk + ' из ' + liveInfo.count + ' OPEN (API:' + fetchedOk + '/кэш:' + fromCache.length + ')' +
@@ -2317,25 +2321,26 @@ function evaluateSingleManualV19_(sym, dir, cfg, extMap, btcCtxCache, preloadedO
 
   if (needBtc) {
     try {
-      let btcP = 0;
-      if (resps[2] && resps[2].getResponseCode() === 200) {
-        const tj = JSON.parse(resps[2].getContentText());
-        const arr = (tj.code === undefined || Number(tj.code) === 0) && Array.isArray(tj.data) ? tj.data : [];
-        const b0 = arr.find(x => String(x.symbol || '').toUpperCase() === btcSym);
-        if (b0) btcP = Number(b0.lastPrice || b0.last || 0);
-      }
-      if (resps[3] && resps[3].getResponseCode() === 200 && btcP > 0) {
-        const bBars = parse4hClosedBarsV19_(resps[3].getContentText());
-        const bRes = analyze4hLuxAlgoV19_(bBars, btcP, cfg);
-        if (bRes.status === 'IN_POI') btcCtxCache.text = 'BTC 4H: ' + bRes.dir + ' (' + bRes.poiLabel + ')';
-        else if (bRes.status === 'STRUCT_WAIT_POI') btcCtxCache.text = 'BTC 4H: ' + bRes.dir + ' (откат ' + bRes.retracePct + '%)';
-        else if (bRes.status === 'STRUCT_WAIT_BOS') btcCtxCache.text = 'BTC 4H: ' + bRes.dir + ' (ждём новый BOS)';
-        else if (bRes.status === 'BROKEN') btcCtxCache.text = 'BTC 4H: Слом структуры';
-        else btcCtxCache.text = 'BTC 4H: Запил / Нет 5 свингов';
+      const cachedMtfCtx = CacheService.getScriptCache().get('BTC_MTF_SHORT_CTX_V19');
+      if (cachedMtfCtx) {
+        btcCtxCache.text = cachedMtfCtx;
       } else {
-        btcCtxCache.text = 'BTC 4H: —';
+        let btcP = 0;
+        if (resps[2] && resps[2].getResponseCode() === 200) {
+          const tj = JSON.parse(resps[2].getContentText());
+          const arr = (tj.code === undefined || Number(tj.code) === 0) && Array.isArray(tj.data) ? tj.data : [];
+          const b0 = arr.find(x => String(x.symbol || '').toUpperCase() === btcSym);
+          if (b0) btcP = Number(b0.lastPrice || b0.last || 0);
+        }
+        const mtfBtc = btcP > 0 ? fetchBtcMtfChainV19_(btcP, cfg) : null;
+        if (mtfBtc && mtfBtc.shortCtx) {
+          btcCtxCache.text = mtfBtc.shortCtx;
+          try { CacheService.getScriptCache().put('BTC_MTF_SHORT_CTX_V19', btcCtxCache.text, 900); } catch (ce) {}
+        } else {
+          btcCtxCache.text = 'BTC LuxAlgo: —';
+        }
       }
-    } catch (be) { btcCtxCache.text = 'BTC 4H: —'; }
+    } catch (be) { btcCtxCache.text = 'BTC LuxAlgo: —'; }
   }
 
   let livePrice = 0, bv24 = 0;
@@ -2562,20 +2567,21 @@ function setupAndRunV195() {
     return;
   }
   try {
-    ss.toast('Настраиваю v19.5 (ВСЕ ~800+ OPEN пар + листинг/делистинг + кэш 4H) и запускаю скан...', '🚀 Запуск ' + VERSION_V19, 10);
+    ss.toast('Настраиваю ' + VERSION_V19 + ' (ВСЕ ~800+ OPEN пар + листинг/делистинг + кэш 4H) и запускаю скан...', '🚀 Запуск ' + VERSION_V19, 10);
 
     // Удаляем ВСЕ старые триггеры
     ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
 
-    // Чистые триггеры v19.5: авто-скан каждые 30 мин + авто-проверка при правке 🎯 ПРОВЕРКА ВХОДА
+    // Чистые триггеры: авто-скан каждые 30 мин + авто-проверка при правке 🎯 ПРОВЕРКА ВХОДА
     ScriptApp.newTrigger('tickScan4hPoi30mV195').timeBased().everyMinutes(30).create();
     ScriptApp.newTrigger('onEditV195').forSpreadsheet(ss).onEdit().create();
 
     const removed = cleanupAndOrderTabsV19_(ss);
     const res = run4hPoiScanV19_(ss, true, true, true);
 
-    // Привязываем выпадающий список тикеров из обновлённого РЫНОК LIVE
+    // Привязываем выпадающий список тикеров из обновлённого РЫНОК LIVE и сразу пересчитываем сохранённые тикеры
     ensureManualTabV19_(ss, true);
+    try { checkManualEntriesMenuV195(true); } catch (me) {}
     cleanupAndOrderTabsV19_(ss);
 
     const btcSh = ss.getSheetByName(TAB_BTC_V19);
@@ -2636,16 +2642,39 @@ function refreshLiveMarketMenuV195() {
   }
 }
 
+function testEmailNotificationMenuV195() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const cfg = readSettingsV19_(ss);
+  const recipient = cfg.emailTo || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
+  if (!recipient) {
+    ss.toast('Не найден email получателя — укажи свой адрес в ⚙️ НАСТРОЙКИ (B11).', '⚠️ Нет email', 7);
+    return;
+  }
+  const quota = MailApp.getRemainingDailyQuota();
+  if (quota <= 0) {
+    ss.toast('Суточная квота Gmail (MailApp) исчерпана — повтори завтра.', '⚠️ Квота 0', 7);
+    return;
+  }
+  const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
+  const nowStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+  MailApp.sendEmail({
+    to: recipient,
+    subject: '✅ Тест уведомлений Bitunix LuxAlgo ' + VERSION_V19,
+    body: 'Уведомления работают корректно (' + nowStr + ').\n\nТы будешь получать письма при:\n• появлении новой пары на листах 🟢 4H LONG / 🔴 4H SHORT (Зона POI)\n• листинге или делистинге OPEN *USDT фьючерсов на Bitunix\n\nСтатус B10 (вкл/выкл): ' + (cfg.emailEnabled ? 'ДА' : 'НЕТ') + '\nОстаток дневной квоты MailApp: ' + (quota - 1) + '\nТаблица: ' + ss.getUrl()
+  });
+  ss.toast('Тестовое письмо отправлено на ' + recipient + ' (остаток квоты: ' + (quota - 1) + ').', '✉️ Письмо отправлено', 7);
+}
+
 function resetSettingsMenuV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSettingsTabV19_(ss, true);
   ss.toast('Вкладка ⚙️ НАСТРОЙКИ сброшена к проверенным значениям по умолчанию (0 = ВСЕ OPEN пары).', '✅ Готово', 5);
 }
 
-function checkManualEntriesMenuV195() {
+function checkManualEntriesMenuV195(silent) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ensureManualTabV19_(ss, false);
-  ss.setActiveSheet(sh);
+  if (!silent) ss.setActiveSheet(sh);
   const cfg = readSettingsV19_(ss);
   const ext = fetchExternalVolsV19_(false);
   const extMap = ext.map || {};
@@ -2709,16 +2738,20 @@ function checkManualEntriesMenuV195() {
     fetched[s] = { livePrice: livePrice, bv24: bv24, bars: bars };
   }
 
-  let btcCtxText = 'BTC 4H: —';
-  const btcData = fetched['BTCUSDT'];
-  if (btcData && btcData.livePrice > 0 && btcData.bars.length) {
-    const bRes = analyze4hLuxAlgoV19_(btcData.bars, btcData.livePrice, cfg);
-    if (bRes.status === 'IN_POI') btcCtxText = 'BTC 4H: ' + bRes.dir + ' (' + bRes.poiLabel + ')';
-    else if (bRes.status === 'STRUCT_WAIT_POI') btcCtxText = 'BTC 4H: ' + bRes.dir + ' (откат ' + bRes.retracePct + '%)';
-    else if (bRes.status === 'STRUCT_WAIT_BOS') btcCtxText = 'BTC 4H: ' + bRes.dir + ' (ждём новый BOS)';
-    else if (bRes.status === 'BROKEN') btcCtxText = 'BTC 4H: Слом структуры';
-    else btcCtxText = 'BTC 4H: Запил / Нет 5 свингов';
-  }
+  let btcCtxText = 'BTC LuxAlgo: —';
+  try {
+    const cachedMtfCtx = CacheService.getScriptCache().get('BTC_MTF_SHORT_CTX_V19');
+    if (cachedMtfCtx) {
+      btcCtxText = cachedMtfCtx;
+    } else {
+      const btcData = fetched['BTCUSDT'];
+      const mtfBtc = (btcData && btcData.livePrice > 0) ? fetchBtcMtfChainV19_(btcData.livePrice, cfg) : null;
+      if (mtfBtc && mtfBtc.shortCtx) {
+        btcCtxText = mtfBtc.shortCtx;
+        try { CacheService.getScriptCache().put('BTC_MTF_SHORT_CTX_V19', btcCtxText, 900); } catch (ce) {}
+      }
+    }
+  } catch (be) {}
 
   tasks.forEach(t => {
     let res;

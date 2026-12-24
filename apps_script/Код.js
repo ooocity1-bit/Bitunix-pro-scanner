@@ -1441,42 +1441,154 @@ function extractStrictSwingsV19_(bars, left, right, minSwingAtr, atr) {
 }
 
 /**
- * Строгий движок Body-Acceptance BOS/CHoCH поверх ATR-подтверждённых свингов.
- * Требует >= 2 последовательных закрытия за пивотом ИЛИ 1 сильную displacement-свечу
- * (body >= 0.85*ATR и пробой >= 0.15*ATR) без немедленного 1–2 барного возврата (SFP).
+ * Строгий stateful-движок SMC StructPro v19.8 поверх ATR-подтверждённых свингов (zero-lookahead).
+ * - Пивот активируется строго после подтверждения (piv.i + strictLR).
+ * - Строго различает BOS (продолжение по тренду) и CHoCH (разворот против тренда) — никогда не путает их.
+ * - Фильтр Body-Acceptance + Anti-SFP: пробой требует закрытия тела >= 0.08*ATR за уровнем ИЛИ 2 закрытия подряд,
+ *   без немедленного 1-барного SFP. Теневые проколы фиксируются как BSL_SWEEP / SSL_SWEEP.
  */
-function runStrictBosCheckV19_(bars, strictSwings, atr) {
+function runStrictBosCheckV19_(bars, strictSwings, atr, opts) {
   const n = bars.length;
-  let lastBosIdx = -1, lastBosDir = 'NONE', lastBosLvl = null;
-  if (!strictSwings || strictSwings.length < 2) return { lastBosIdx: -1, lastBosDir: 'NONE', lastBosLvl: null, barsSinceBos: n };
+  const empty = {
+    dir: 'NONE', lastTag: 'NONE', lastTagIdx: -1, lastTagLvl: null, barsSinceEvent: null,
+    hasDisp: false, hasFvg: false,
+    strongLvl: null, strongIdx: -1, weakLvl: null, weakIdx: -1,
+    trailTop: null, trailBot: null, pivH: null, pivL: null, sweep: null,
+    lastBosIdx: -1, lastBosDir: 'NONE', lastBosLvl: null, barsSinceBos: n
+  };
+  if (!strictSwings || strictSwings.length < 2 || !(atr > 0)) return empty;
+
+  const right = (opts && opts.strictLR) ? opts.strictLR : 3;
+  const minClosePen = ((opts && opts.minClosePenAtr != null) ? opts.minClosePenAtr : 0.08) * atr;
+
+  const swByConfirm = {};
   for (let s = 0; s < strictSwings.length; s++) {
     const piv = strictSwings[s];
-    const nextSame = strictSwings.slice(s + 1).find(x => x.t === piv.t);
-    const endI = nextSame ? Math.min(n - 1, nextSame.i) : (n - 1);
-    for (let i = piv.i + 1; i <= endI; i++) {
-      const b = bars[i];
-      const nb1 = (i + 1 < n) ? bars[i + 1] : null;
-      const nb2 = (i + 2 < n) ? bars[i + 2] : null;
-      if (piv.t === 'H' && b.c > piv.p) {
-        const twoClose = Boolean(nb1 && nb1.c > piv.p);
-        const strongDisp = (b.c - b.o) >= 0.85 * atr && (b.c - piv.p) >= 0.15 * atr;
-        const quickSfp = Boolean((nb1 && nb1.c <= piv.p) || (nb2 && nb2.c <= piv.p && !twoClose));
-        if ((twoClose || strongDisp) && !quickSfp) {
-          if (i > lastBosIdx) { lastBosIdx = i; lastBosDir = 'LONG'; lastBosLvl = piv.p; }
-          break;
+    const cIdx = Math.min(n - 1, piv.i + right);
+    if (!swByConfirm[cIdx]) swByConfirm[cIdx] = [];
+    swByConfirm[cIdx].push(piv);
+  }
+
+  let trend = 0;
+  const pivH = { level: null, idx: -1, crossed: false };
+  const pivL = { level: null, idx: -1, crossed: false };
+  let trailTop = -Infinity, trailTopIdx = -1;
+  let trailBot = Infinity, trailBotIdx = -1;
+  let lastTag = 'NONE', lastTagIdx = -1, lastTagLvl = null;
+  let lastBosIdx = -1, lastBosDir = 'NONE', lastBosLvl = null;
+  let hasDisp = false, hasFvg = false;
+  let lastSweep = null;
+
+  for (let i = 0; i < n; i++) {
+    const b = bars[i];
+    const nb = (i + 1 < n) ? bars[i + 1] : null;
+
+    if (swByConfirm[i]) {
+      const arr = swByConfirm[i];
+      for (let m = 0; m < arr.length; m++) {
+        const s = arr[m];
+        if (s.t === 'H') {
+          pivH.level = s.p; pivH.idx = s.i; pivH.crossed = false;
+          if (trailTop === -Infinity || s.p > trailTop) { trailTop = s.p; trailTopIdx = s.i; }
+        } else {
+          pivL.level = s.p; pivL.idx = s.i; pivL.crossed = false;
+          if (trailBot === Infinity || s.p < trailBot) { trailBot = s.p; trailBotIdx = s.i; }
         }
-      } else if (piv.t === 'L' && b.c < piv.p) {
-        const twoClose = Boolean(nb1 && nb1.c < piv.p);
-        const strongDisp = (b.o - b.c) >= 0.85 * atr && (piv.p - b.c) >= 0.15 * atr;
-        const quickSfp = Boolean((nb1 && nb1.c >= piv.p) || (nb2 && nb2.c >= piv.p && !twoClose));
-        if ((twoClose || strongDisp) && !quickSfp) {
-          if (i > lastBosIdx) { lastBosIdx = i; lastBosDir = 'SHORT'; lastBosLvl = piv.p; }
-          break;
+      }
+    }
+
+    if (b.h > trailTop) { trailTop = b.h; trailTopIdx = i; }
+    if (b.l < trailBot) { trailBot = b.l; trailBotIdx = i; }
+
+    if (pivH.level !== null && !pivH.crossed) {
+      if (b.c > pivH.level) {
+        if (nb && nb.h > b.h && nb.c <= pivH.level) {
+          lastSweep = { type: 'BSL_SFP', lvl: pivH.level, idx: i + 1 };
+        } else {
+          const penOk = (b.c - pivH.level) >= minClosePen;
+          const twoClose = Boolean(nb && nb.c > pivH.level);
+          if (penOk || twoClose) {
+            const evType = (trend === -1) ? 'CHOCH' : 'BOS';
+            lastTag = evType; lastTagIdx = i; lastTagLvl = pivH.level;
+            if (evType === 'BOS') { lastBosIdx = i; lastBosDir = 'LONG'; lastBosLvl = pivH.level; }
+            pivH.crossed = true;
+            trend = 1;
+            const q = checkDisplacementAndFvgV19_(bars, i, 'LONG', atr);
+            hasDisp = q.hasDisp; hasFvg = q.hasFvg;
+            let minL = Infinity, minI = pivH.idx;
+            for (let k = Math.max(0, pivH.idx); k <= i; k++) {
+              if (bars[k].l < minL) { minL = bars[k].l; minI = k; }
+            }
+            trailBot = minL; trailBotIdx = minI;
+            trailTop = b.h; trailTopIdx = i;
+          }
+        }
+      } else if (b.h > pivH.level && b.c <= pivH.level) {
+        if (!(lastSweep && lastSweep.idx === i && lastSweep.type === 'BSL_SFP')) {
+          lastSweep = { type: 'BSL_SWEEP', lvl: pivH.level, idx: i };
+        }
+      }
+    }
+
+    if (pivL.level !== null && !pivL.crossed) {
+      if (b.c < pivL.level) {
+        if (nb && nb.l < b.l && nb.c >= pivL.level) {
+          lastSweep = { type: 'SSL_SFP', lvl: pivL.level, idx: i + 1 };
+        } else {
+          const penOk = (pivL.level - b.c) >= minClosePen;
+          const twoClose = Boolean(nb && nb.c < pivL.level);
+          if (penOk || twoClose) {
+            const evType = (trend === 1) ? 'CHOCH' : 'BOS';
+            lastTag = evType; lastTagIdx = i; lastTagLvl = pivL.level;
+            if (evType === 'BOS') { lastBosIdx = i; lastBosDir = 'SHORT'; lastBosLvl = pivL.level; }
+            pivL.crossed = true;
+            trend = -1;
+            const q = checkDisplacementAndFvgV19_(bars, i, 'SHORT', atr);
+            hasDisp = q.hasDisp; hasFvg = q.hasFvg;
+            let maxH = -Infinity, maxI = pivL.idx;
+            for (let k = Math.max(0, pivL.idx); k <= i; k++) {
+              if (bars[k].h > maxH) { maxH = bars[k].h; maxI = k; }
+            }
+            trailTop = maxH; trailTopIdx = maxI;
+            trailBot = b.l; trailBotIdx = i;
+          }
+        }
+      } else if (b.l < pivL.level && b.c >= pivL.level) {
+        if (!(lastSweep && lastSweep.idx === i && lastSweep.type === 'SSL_SFP')) {
+          lastSweep = { type: 'SSL_SWEEP', lvl: pivL.level, idx: i };
         }
       }
     }
   }
-  return { lastBosIdx: lastBosIdx, lastBosDir: lastBosDir, lastBosLvl: lastBosLvl, barsSinceBos: (lastBosIdx >= 0) ? (n - 1 - lastBosIdx) : n };
+
+  const dir = (trend === 1) ? 'LONG' : (trend === -1 ? 'SHORT' : 'NONE');
+  const strongLvl = (dir === 'LONG') ? trailBot : (dir === 'SHORT' ? trailTop : null);
+  const strongIdx = (dir === 'LONG') ? trailBotIdx : (dir === 'SHORT' ? trailTopIdx : -1);
+  const weakLvl = (dir === 'LONG') ? trailTop : (dir === 'SHORT' ? trailBot : null);
+  const weakIdx = (dir === 'LONG') ? trailTopIdx : (dir === 'SHORT' ? trailBotIdx : -1);
+
+  return {
+    dir: dir,
+    lastTag: lastTag,
+    lastTagIdx: lastTagIdx,
+    lastTagLvl: lastTagLvl,
+    barsSinceEvent: (lastTagIdx >= 0) ? (n - 1 - lastTagIdx) : null,
+    hasDisp: hasDisp,
+    hasFvg: hasFvg,
+    strongLvl: strongLvl,
+    strongIdx: strongIdx,
+    weakLvl: weakLvl,
+    weakIdx: weakIdx,
+    trailTop: (trailTop === -Infinity) ? null : trailTop,
+    trailBot: (trailBot === Infinity) ? null : trailBot,
+    pivH: pivH.level,
+    pivL: pivL.level,
+    sweep: (lastSweep && (n - 1 - lastSweep.idx <= 8)) ? lastSweep : null,
+    lastBosIdx: lastBosIdx,
+    lastBosDir: lastBosDir,
+    lastBosLvl: lastBosLvl,
+    barsSinceBos: (lastBosIdx >= 0) ? (n - 1 - lastBosIdx) : n
+  };
 }
 
 /**
@@ -1599,14 +1711,15 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
   const atr = calcAtr14V19_(bars);
   if (!(atr > 0)) return { tf: tf, dir: 'NONE', biasDir: 'NONE', isRange: false, status: 'NO_DATA', reason: 'Нулевой ATR' };
 
-  const sw = runLuxAlgoLegV19_(bars, swingLen, atr);
+  const luxSw = runLuxAlgoLegV19_(bars, swingLen, atr);
   const intr = runLuxAlgoLegV19_(bars, internalLen, atr);
   const mnr = runLuxAlgoLegV19_(bars, minorLen, atr);
   const strictSwings = extractStrictSwingsV19_(bars, strictLR, strictLR, minSwingAtr, atr);
-  const strictBos = runStrictBosCheckV19_(bars, strictSwings, atr);
+  const strictBos = runStrictBosCheckV19_(bars, strictSwings, atr, { strictLR: strictLR });
+  const sw = (strictBos && strictBos.dir !== 'NONE') ? Object.assign({ size: strictLR }, strictBos) : luxSw;
 
   if (sw.dir === 'NONE') {
-    return { tf: tf, dir: 'NONE', biasDir: 'NONE', isRange: false, status: 'CHOP', reason: 'Нет подтверждённого LuxAlgo BOS/CHoCH (len=' + sw.size + ')' };
+    return { tf: tf, dir: 'NONE', biasDir: 'NONE', isRange: false, status: 'CHOP', reason: 'Нет подтверждённого BOS/CHoCH (len=' + (luxSw.size || strictLR) + ')' };
   }
 
   const biasDir = sw.dir;
@@ -1681,27 +1794,16 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
   const hitFvg = fvg ? (lp >= fvg.lo - 0.10 * atr && lp <= fvg.hi + 0.10 * atr) : false;
   const inPoi = (!rng.isRange) && (inOte || (retracePct >= 45 && retracePct <= 92 && (hitOb || hitFvg)));
 
-  const freshBosMax = opts.freshBosBars || 3;
+  const freshBosMax = (opts.freshBosBars != null) ? opts.freshBosBars : 2;
   let isFreshBos = false;
   let freshBosDir = null;
   let freshBosLvl = null;
   let freshBosAgo = null;
-  if (!rng.isRange) {
-    const candSw = (sw.lastTag === 'BOS' && sw.barsSinceEvent != null && sw.barsSinceEvent <= freshBosMax)
-      ? { ago: sw.barsSinceEvent, lvl: sw.lastTagLvl, dir: biasDir }
-      : null;
-    const candStrict = (strictBos && strictBos.lastBosIdx >= 0 && strictBos.barsSinceBos <= freshBosMax && strictBos.lastBosDir === biasDir)
-      ? { ago: strictBos.barsSinceBos, lvl: strictBos.lastBosLvl, dir: strictBos.lastBosDir }
-      : null;
-    let bestFresh = null;
-    if (candSw && candStrict) bestFresh = (candSw.ago <= candStrict.ago) ? candSw : candStrict;
-    else bestFresh = candSw || candStrict;
-    if (bestFresh) {
-      isFreshBos = true;
-      freshBosDir = bestFresh.dir;
-      freshBosLvl = bestFresh.lvl;
-      freshBosAgo = bestFresh.ago;
-    }
+  if (!rng.isRange && sw.lastTag === 'BOS' && sw.barsSinceEvent != null && sw.barsSinceEvent <= freshBosMax) {
+    isFreshBos = true;
+    freshBosDir = biasDir;
+    freshBosLvl = sw.lastTagLvl;
+    freshBosAgo = sw.barsSinceEvent;
   }
 
   const rangeStr = rng.isRange
@@ -1770,11 +1872,11 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   const labelSym = symLabel ? String(symLabel).toUpperCase() : 'BTC';
   const h4Swing = Math.max(3, Math.min(10, cfg.swingLen || 5));
   const specs = [
-    { tf: '1w',  label: '1W',  layer: 'StructPro 3/3 · 1.2×ATR',  swingLen: 5,       internalLen: 3,  minorLen: 2, fibMin: 50, fibMax: 79, strictLR: 3, minSwingAtr: 1.2, staleExtBars: 8,  staleBosBars: 12, boxWin: 16, freshBosBars: 2 },
-    { tf: '1d',  label: '1D',  layer: 'StructPro 3/3 · 1.3×ATR',  swingLen: 20,      internalLen: 10, minorLen: 3, fibMin: 50, fibMax: 85, strictLR: 3, minSwingAtr: 1.3, staleExtBars: 10, staleBosBars: 14, boxWin: 20, freshBosBars: 2 },
-    { tf: '4h',  label: '4H',  layer: 'StructPro 4/4 · 1.3×ATR',  swingLen: h4Swing, internalLen: 3,  minorLen: 2, fibMin: 62, fibMax: 82, strictLR: 4, minSwingAtr: 1.3, staleExtBars: 18, staleBosBars: 26, boxWin: 28, freshBosBars: 3 },
-    { tf: '1h',  label: '1H',  layer: 'StructPro 5/5 · 1.4×ATR',  swingLen: 10,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 5, minSwingAtr: 1.4, staleExtBars: 16, staleBosBars: 24, boxWin: 28, freshBosBars: 3 },
-    { tf: '15m', label: '15m', layer: 'StructPro 3/3 · 2.0×ATR',  swingLen: 20,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 3, minSwingAtr: 2.0, staleExtBars: 12, staleBosBars: 20, boxWin: 24, freshBosBars: 4 }
+    { tf: '1w',  label: '1W',  layer: 'StructPro 3/3 · 1.2×ATR',  swingLen: 5,       internalLen: 3,  minorLen: 2, fibMin: 50, fibMax: 79, strictLR: 3, minSwingAtr: 1.2, staleExtBars: 8,  staleBosBars: 12, boxWin: 16, freshBosBars: 1 },
+    { tf: '1d',  label: '1D',  layer: 'StructPro 3/3 · 1.3×ATR',  swingLen: 20,      internalLen: 10, minorLen: 3, fibMin: 50, fibMax: 85, strictLR: 3, minSwingAtr: 1.3, staleExtBars: 10, staleBosBars: 14, boxWin: 20, freshBosBars: 1 },
+    { tf: '4h',  label: '4H',  layer: 'StructPro 4/4 · 1.3×ATR',  swingLen: h4Swing, internalLen: 3,  minorLen: 2, fibMin: 62, fibMax: 82, strictLR: 4, minSwingAtr: 1.3, staleExtBars: 18, staleBosBars: 26, boxWin: 28, freshBosBars: 2 },
+    { tf: '1h',  label: '1H',  layer: 'StructPro 5/5 · 1.4×ATR',  swingLen: 10,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 5, minSwingAtr: 1.4, staleExtBars: 16, staleBosBars: 24, boxWin: 28, freshBosBars: 2 },
+    { tf: '15m', label: '15m', layer: 'StructPro 3/3 · 2.0×ATR',  swingLen: 20,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 3, minSwingAtr: 2.0, staleExtBars: 12, staleBosBars: 20, boxWin: 24, freshBosBars: 3 }
   ];
   const byTf = {};
   specs.forEach(sp => {

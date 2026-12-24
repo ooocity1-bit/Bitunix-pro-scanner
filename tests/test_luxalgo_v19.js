@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 31;
+const TOTAL = 33;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -430,6 +430,34 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(mtfFresh.byTf['1h'].isFreshBos, false, 'Устаревший BOS на 1H не должен помечаться как свежий');
   assert(mtfFresh.freshBosBadge.includes('4H ↑ @'), 'Сводный бейдж должен содержать 4H ↑ @ уровень: ' + mtfFresh.freshBosBadge);
   pass('Per-TF fresh BOS detection & badge verified:', mtfFresh.freshBosBadge);
+}
+
+// Тест 32 (CHoCH != BOS): свежий разворотный CHoCH (0–1 бар назад) НИКОГДА не должен ложно подсвечиваться как BOS
+{
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 135, 140], 8, 0.8);
+  const before = ctx.analyzeSmcTfV19_(bars, 140, { tf: '1w', swingLen: 5, internalLen: 3, minorLen: 2, strictLR: 3, minSwingAtr: 1.2, freshBosBars: 1 });
+  const sl = before.pivL;
+  const last = bars[bars.length - 1];
+  bars.push({ ts: last.ts + 7 * 86400 * 1000, o: sl + 2, h: sl + 2.5, l: sl - 15, c: sl - 14 });
+  const after = ctx.analyzeSmcTfV19_(bars, sl - 14, { tf: '1w', swingLen: 5, internalLen: 3, minorLen: 2, strictLR: 3, minSwingAtr: 1.2, freshBosBars: 1 });
+  assert.strictEqual(after.dir, 'SHORT');
+  assert.strictEqual(after.lastEvent, 'CHOCH', 'Разворот против тренда должен быть CHOCH, получено: ' + after.lastEvent);
+  assert.strictEqual(after.isFreshBos, false, 'CHoCH НИКОГДА не должен помечаться как isFreshBos!');
+  pass('CHoCH is never mislabeled as fresh BOS');
+}
+
+// Тест 33 (Порог свежести 1W): BOS 2 бара назад на 1W (> freshBosBars=1) НЕ подсвечивается как свежий
+{
+  const w1Stale = buildBarsFromPivots([100, 125, 112, 150, 134, 156], 8, 0.5)
+    .concat([
+      { ts: 1799000000000, o: 156, h: 157, l: 153, c: 155 },
+      { ts: 1799604800000, o: 155, h: 156, l: 152, c: 154 }
+    ]);
+  const res = ctx.analyzeSmcTfV19_(w1Stale, 154, { tf: '1w', swingLen: 5, internalLen: 3, minorLen: 2, strictLR: 3, minSwingAtr: 1.2, freshBosBars: 1 });
+  assert.strictEqual(res.lastEvent, 'BOS');
+  assert(res.barsSinceEvent >= 2, 'Ожидался возраст BOS >= 2, получено: ' + res.barsSinceEvent);
+  assert.strictEqual(res.isFreshBos, false, 'BOS 2+ баров назад на 1W не должен подсвечиваться как свежий!');
+  pass('Stale 1W BOS (>=2 bars ago) is not highlighted as fresh (ago=' + res.barsSinceEvent + ')');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

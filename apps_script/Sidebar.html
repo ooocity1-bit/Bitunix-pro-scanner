@@ -72,6 +72,7 @@
     }
     .icon-btn:hover { background: var(--bg-hover); border-color: #434651; }
     .icon-btn.active { background: rgba(41, 98, 255, 0.22); border-color: var(--blue); color: #90caf9; }
+    .icon-btn:disabled { opacity: 0.55; cursor: wait; }
 
     /* Вкладки как в TradingView */
     .tabs {
@@ -462,7 +463,7 @@
       <div class="top-actions">
         <button id="btnFilters" class="icon-btn active" title="Показать/скрыть быстрые фильтры">⚙ Фильтры</button>
         <button id="btnAuto" class="icon-btn active" title="Авто-обновление «🎯 ПРОВЕРКА ВХОДА» при переключении ↑/↓">⚡ Авто</button>
-        <button id="btnReload" class="icon-btn" title="Обновить списки из листов таблицы">↻</button>
+        <button id="btnReload" class="icon-btn" title="Полное обновление: все OPEN пары, 4H структура, POI, цены и ПРОВЕРКА ВХОДА">🔄 Обновить</button>
       </div>
     </div>
 
@@ -1084,6 +1085,36 @@
         .getSidebarDataV195();
     }
 
+    function refreshAllData() {
+      const btn = document.getElementById('btnReload');
+      if (btn && btn.disabled) return;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳...';
+      }
+      setStatus('⏳ Обновляю все пары + 4H...', 'syncing');
+      google.script.run
+        .withSuccessHandler((data) => {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = '🔄 Обновить';
+          }
+          applyData(data);
+          if (data && data.scanSummary) {
+            const s = data.scanSummary;
+            setStatus('✅ Обновлено ' + s.liveCount + ' пар за ' + s.sec + 'с (L:' + s.longCount + ' · S:' + s.shortCount + ')', 'ok');
+          }
+        })
+        .withFailureHandler((err) => {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = '🔄 Обновить';
+          }
+          setStatus('Ошибка обновления: ' + (err && err.message ? err.message : err), '');
+        })
+        .refreshAllFromSidebarV195();
+    }
+
     // Обработчики UI
     document.querySelectorAll('.tab').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1149,7 +1180,7 @@
       document.getElementById('btnAuto').classList.toggle('active', state.autoSync);
       setStatus(state.autoSync ? '⚡ Авто-переключение ВКЛ' : '⏸ Авто-переключение ВЫКЛ (жми Enter)', 'ok');
     });
-    document.getElementById('btnReload').addEventListener('click', loadData);
+    document.getElementById('btnReload').addEventListener('click', refreshAllData);
     document.getElementById('dCheckBtn').addEventListener('click', () => syncToSheet(true));
     document.getElementById('mLongBtn').addEventListener('click', () => assignBucket(state.selectedSym, 'long'));
     document.getElementById('mShortBtn').addEventListener('click', () => assignBucket(state.selectedSym, 'short'));

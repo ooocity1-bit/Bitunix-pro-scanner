@@ -163,8 +163,13 @@ function calcExtVolMapV19_(sym, mkt, livePrice, extMap) {
 }
 
 function normalizeSymV19_(raw, openSet) {
-  let s = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  let s = String(raw || '').trim().toUpperCase();
   if (!s) return '';
+  s = s.replace(/^[^:]+:/, '');
+  s = s.replace(/\.P$/i, '').replace(/[-_/](SWAP|PERP)$/i, '').replace(/PERP$/i, '');
+  s = s.replace(/[^A-Z0-9]/g, '');
+  if (!s) return '';
+  if (s.endsWith('USDTM')) s = s.slice(0, -1);
   if (s === 'XBT' || s === 'XBTUSDT') return 'BTCUSDT';
   if (s.endsWith('USDT') || s.endsWith('USDC')) return s;
   if (s.endsWith('USD') && s.length > 3) {
@@ -2740,7 +2745,7 @@ function ensureManualTabV19_(ss, forceStyle) {
       ['🔎 КАРТОЧКА 4H СТРУКТУРЫ LUXALGO (5 СВИНГОВ) + ЗОНЫ POI + ANTI-CHOP', '', '', '', '', '', '', ''],
       ['Параметр инструмента', '', 'Текущее значение', '', 'Статус / Пояснение', '', '', 'График Bitunix'],
       ['Статус 4H структуры', '', '—', '', 'Введи тикер в ячейку B2 для мгновенного анализа', '', '', '—'],
-      ['Цена LIVE / Изм. 24ч', '', '—', '', 'Реальный объём 24ч (7 бирж): —', '', '', ''],
+      ['Цена LIVE / Изм. день UTC', '', '—', '', 'Реальный объём 24ч (7 бирж): —', '', '', ''],
       ['Направление 4H (5 свингов)', '', '—', '', 'Чистота Anti-Chop (Eff): —', '', '', ''],
       ['Цепочка 5 свингов 4H', '', '—', '', 'Строго чередующиеся свинги LuxAlgo на закрытых 4H свечах', '', '', ''],
       ['Последний импульс 4H', '', '—', '', 'Текущий откат от импульса: —', '', '', ''],
@@ -2848,7 +2853,7 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
       hasLink: isUsdtFuturesSymV19_(cleanSym),
       cardRows: [
         { param: 'Статус 4H структуры (vs ' + cleanDir + ')', val: errOverride.verdict, valBg: errOverride.vBg || '#FEE2E2', valFc: errOverride.vFc || '#991B1B', exp: errOverride.reason || '—' },
-        { param: 'Цена LIVE / Изм. 24ч', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Реальный объём 24ч (7 бирж): —' },
+        { param: 'Цена LIVE / Изм. день UTC', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Реальный объём 24ч (7 бирж): —' },
         { param: 'Направление 4H (5 свингов)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Чистота Anti-Chop (Eff): — (порог ≥ ' + minEff + ')' },
         { param: 'Цепочка 5 свингов 4H', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Строго чередующиеся свинги LuxAlgo на закрытых 4H свечах' },
         { param: 'Последний импульс 4H', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Текущий откат от импульса: —' },
@@ -2910,7 +2915,7 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
 
   const cardRows = [
     { param: 'Статус 4H структуры (vs ' + cleanDir + ')', val: verdict, valBg: vBg, valFc: vFc, exp: statusExp },
-    { param: 'Цена LIVE / Изм. 24ч', val: priceLine, valBg: '#FFFFFF', valFc: '#0F172A', exp: volExp },
+    { param: 'Цена LIVE / Изм. день UTC', val: priceLine, valBg: '#FFFFFF', valFc: '#0F172A', exp: volExp },
     { param: 'Направление 4H (5 свингов)', val: a.dir || '—', valBg: '#FFFFFF', valFc: a.dir === 'LONG' ? '#166534' : (a.dir === 'SHORT' ? '#991B1B' : '#475569'), exp: 'Чистота Anti-Chop (Eff): ' + effStr + ' (порог ≥ ' + minEff + ')' },
     { param: 'Цепочка 5 свингов 4H', val: a.chain || '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Строго чередующиеся свинги LuxAlgo на закрытых 4H свечах' },
     { param: 'Последний импульс 4H', val: a.impBoundsStr || '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: retraceExp },
@@ -3037,11 +3042,13 @@ function runManualCheckV19_(ss, sh, silent) {
     rawDir = 'LONG';
     sh.getRange('D2').setValue('LONG');
   }
+  sh.getRange('B2').setBackground('#FEF08A').setFontColor('#0F172A').setFontWeight('bold').setFontSize(10.5).setHorizontalAlignment('center');
   const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
   const nowStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
   const cfg = readSettingsV19_(ss);
 
   if (!rawSym) {
+    ensureManualTabV19_(ss, true);
     if (!silent) ss.toast('Введи тикер в жёлтую ячейку B2 (например, ETHUSDT).', '🎯 ПРОВЕРКА ВХОДА', 5);
     return;
   }
@@ -3791,6 +3798,24 @@ function selectSidebarSymbolV195(sym, dirHint) {
     }
     runManualCheckV19_(ss, sh, true);
     return { ok: true, sym: cleanSym };
+  } finally {
+    try { lock.releaseLock(); } catch (le) {}
+  }
+}
+
+function refreshAllFromSidebarV195() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    throw new Error('Сканер уже обновляется — подожди 15–30 секунд');
+  }
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const res = run4hPoiScanV19_(ss, false, true, false);
+    const mSh = ss.getSheetByName(TAB_MANUAL_V19);
+    if (mSh && String(mSh.getRange('B2').getValue() || '').trim()) {
+      try { runManualCheckV19_(ss, mSh, true); } catch (me) {}
+    }
+    return Object.assign(getSidebarDataV195(), { scanSummary: res });
   } finally {
     try { lock.releaseLock(); } catch (le) {}
   }

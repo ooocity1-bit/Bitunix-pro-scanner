@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 38;
+const TOTAL = 39;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -583,6 +583,52 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(closed1d[0].c, 100);
   assert.strictEqual(ctx.extractUtcDayRefFromBarsV19_(closed1d, today00 + 3600000), 100);
   pass('UTC 00:00 daily bar close & TradingView-style daily % change verified');
+}
+
+// 39. Стресс-тест «🎯 ПРОВЕРКА ВХОДА» + нормализация тикеров TradingView/OKX/KuCoin + кнопка полного обновления в панели
+{
+  assert.strictEqual(ctx.normalizeSymV19_('BTCUSDT.P'), 'BTCUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('BITUNIX:ETHUSDT.P'), 'ETHUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('ETH-USDT-SWAP'), 'ETHUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('SOL_USDT_PERP'), 'SOLUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('XBTUSDTM'), 'BTCUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('BTCUSDC'), 'BTCUSDC');
+  assert.strictEqual(ctx.normalizeSymV19_('FDUSD'), 'FDUSDUSDT');
+
+  const html = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Sidebar.html'), 'utf8');
+  assert(code.includes('function refreshAllFromSidebarV195()'), 'Нет RPC refreshAllFromSidebarV195 в Код.js');
+  assert(html.includes('refreshAllFromSidebarV195()'), 'Нет вызова refreshAllFromSidebarV195 в Sidebar.html');
+  assert(!code.includes('Цена LIVE / Изм. 24ч'), 'Осталась устаревшая подпись Цена LIVE / Изм. 24ч');
+  assert(code.includes('Цена LIVE / Изм. день UTC'), 'Нет обновлённой подписи Цена LIVE / Изм. день UTC');
+
+  const assertCleanCard = (card, label) => {
+    assert.strictEqual(card.cardRows.length, 9, label + ': должно быть 9 строк');
+    for (const r of card.cardRows) {
+      for (const f of [r.param, r.val, r.exp]) {
+        const s = String(f);
+        assert(!/(NaN|undefined|Infinity)/.test(s), label + ' битая ячейка: ' + s);
+      }
+    }
+    if (card.mtf && Array.isArray(card.mtf.rows)) {
+      for (const m of card.mtf.rows) {
+        const s = JSON.stringify(m);
+        assert(!/(NaN|Infinity)/.test(s), label + ' битый MTF: ' + s);
+      }
+    }
+  };
+
+  // 1) Нулевой ATR (200 плоских свечей)
+  const flatBars = Array.from({ length: 200 }, (_, i) => ({ ts: 1700000000000 + i * 14400000, o: 1.5, h: 1.5, l: 1.5, c: 1.5 }));
+  assertCleanCard(ctx.buildManualCardDataV19_('FLATUSDT', 'LONG', { price: 1.5, chgPct: 0, bv24: 0 }, { '1w': flatBars, '1d': flatBars, '4h': flatBars, '1h': flatBars, '15m': flatBars }, cfg, {}, '', null), 'flat');
+
+  // 2) Микро-цена 1e-6 (мем-коин)
+  const microBars = buildBarsFromPivots([0.0000010, 0.0000013, 0.00000115, 0.0000016, 0.00000135, 0.0000019, 0.0000016], 10, 0.00000001);
+  assertCleanCard(ctx.buildManualCardDataV19_('1000PEPEUSDT', 'LONG', { price: 0.00000158, chgPct: 4.2, bv24: 15000000 }, { '4h': microBars }, cfg, {}, 'BTC', null), 'micro');
+
+  // 3) Пустые бары (новый листинг) + NaN в тикере
+  assertCleanCard(ctx.buildManualCardDataV19_('NEWUSDT', 'SHORT', { price: 0, chgPct: NaN, bv24: NaN }, {}, cfg, {}, '', null), 'empty');
+
+  pass('Manual check stress-test invariants + TV/OKX/KuCoin ticker normalization + full sidebar refresh verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

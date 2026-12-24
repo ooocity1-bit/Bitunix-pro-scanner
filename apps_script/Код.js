@@ -39,7 +39,7 @@ const MANUAL_MAX_ROWS_V19 = 30;
 const MANUAL_LAST_ROW_V19 = MANUAL_FIRST_ROW_V19 + MANUAL_MAX_ROWS_V19 - 1;
 
 const TRADFI_SET_V19 = {
-  XAU: 1, XAG: 1, SPY: 1, QQQ: 1, IWM: 1, DIA: 1, TLT: 1, GLD: 1, SLV: 1,
+  XAU: 1, XAG: 1, SPY: 1, QQQ: 1, IWM: 1, TLT: 1, GLD: 1, SLV: 1,
   USOIL: 1, UKOIL: 1, NATGAS: 1, COPPER: 1, NVDA: 1, TSLA: 1, AAPL: 1, AMZN: 1,
   MSFT: 1, META: 1, GOOGL: 1, GOOG: 1, NFLX: 1, AMD: 1, COIN: 1, MSTR: 1,
   PLTR: 1, HOOD: 1, CRCL: 1, INTC: 1, QCOM: 1, ASML: 1, SNOW: 1, CIEN: 1,
@@ -96,16 +96,18 @@ function fmtPriceV19_(p) {
   return n.toFixed(7);
 }
 
+function isUsdtFuturesSymV19_(sym) {
+  const s = String(sym || '').toUpperCase().trim();
+  return s.length > 4 && s.endsWith('USDT');
+}
+
 function normBaseV19_(sym) {
   let s = String(sym || '').toUpperCase().trim();
   if (s.endsWith('STOCKUSDT')) s = s.slice(0, -9);
-  else if (s.endsWith('STOCKUSDC')) s = s.slice(0, -9);
   else if (s.endsWith('USDTM')) s = s.slice(0, -5);
   else if (s.endsWith('-USDT-SWAP')) s = s.slice(0, -10);
   else if (s.endsWith('_USDT')) s = s.slice(0, -5);
   else if (s.endsWith('USDT')) s = s.slice(0, -4);
-  else if (s.endsWith('USDC')) s = s.slice(0, -4);
-  else if (s.endsWith('USD') && s.length > 3) s = s.slice(0, -3);
   if (s === 'XBT') return 'BTC';
   return s;
 }
@@ -434,11 +436,11 @@ function syncListingDelistingV19_(openSyms, nowStr) {
   }
   try {
     const props = PropertiesService.getScriptProperties();
-    const prevN = Number(props.getProperty('OPEN_SYMS_V19_N') || 0);
+    const prevN = Number(props.getProperty('OPEN_USDT_V19_N') || 0);
     let prevSyms = null;
     if (prevN > 0) {
       let rawPrev = '';
-      for (let i = 0; i < prevN; i++) rawPrev += (props.getProperty('OPEN_SYMS_V19_' + i) || '');
+      for (let i = 0; i < prevN; i++) rawPrev += (props.getProperty('OPEN_USDT_V19_' + i) || '');
       if (rawPrev) prevSyms = rawPrev.split(',').filter(Boolean);
     }
 
@@ -448,17 +450,17 @@ function syncListingDelistingV19_(openSyms, nowStr) {
       const chunkSize = 6000;
       const chunks = [];
       for (let i = 0; i < joined.length; i += chunkSize) chunks.push(joined.slice(i, i + chunkSize));
-      const map = { OPEN_SYMS_V19_N: String(chunks.length) };
-      for (let i = 0; i < chunks.length; i++) map['OPEN_SYMS_V19_' + i] = chunks[i];
+      const map = { OPEN_USDT_V19_N: String(chunks.length) };
+      for (let i = 0; i < chunks.length; i++) map['OPEN_USDT_V19_' + i] = chunks[i];
       props.setProperties(map, false);
       for (let k = chunks.length; k < prevN; k++) {
-        try { props.deleteProperty('OPEN_SYMS_V19_' + k); } catch (de) {}
+        try { props.deleteProperty('OPEN_USDT_V19_' + k); } catch (de) {}
       }
     };
 
     if (!prevSyms || prevSyms.length < 100) {
       saveSnapshot(openSyms);
-      res.badge = 'Листинг/делистинг: база (' + openSyms.length + ' OPEN)';
+      res.badge = 'Листинг/делистинг: база (' + openSyms.length + ' OPEN USDT)';
       return res;
     }
 
@@ -474,9 +476,9 @@ function syncListingDelistingV19_(openSyms, nowStr) {
       if (diff.listed.length) parts.push('Листинг +' + diff.listed.length + ' (' + fmtList(diff.listed) + ')');
       if (diff.delisted.length) parts.push('Делистинг -' + diff.delisted.length + ' (' + fmtList(diff.delisted) + ')');
       res.badge = parts.join(' · ') + ' [' + nowStr.slice(5, 16) + ']';
-      props.setProperty('LAST_LIST_CHG_V19', res.badge);
+      props.setProperty('LAST_LIST_CHG_USDT_V19', res.badge);
     } else {
-      const lastChg = props.getProperty('LAST_LIST_CHG_V19') || '';
+      const lastChg = props.getProperty('LAST_LIST_CHG_USDT_V19') || '';
       res.badge = lastChg ? ('Посл.: ' + lastChg) : 'Листинг/делистинг: без изменений';
     }
   } catch (e) {
@@ -505,7 +507,7 @@ function fetchBitunixTickersV19_() {
         parr.forEach(p => {
           const st = String(p.symbolStatus || p.status || '').toUpperCase();
           const sym = String(p.symbol || '').toUpperCase();
-          if (!sym) return;
+          if (!isUsdtFuturesSymV19_(sym)) return;
           if (st === 'OPEN') openSet[sym] = true;
           else nonOpenCount++;
         });
@@ -518,29 +520,21 @@ function fetchBitunixTickersV19_() {
   const out = [];
   arr.forEach(t => {
     const sym = String(t.symbol || '').toUpperCase();
-    if (!sym) return;
+    if (!isUsdtFuturesSymV19_(sym)) return;
     if (openSet && !openSet[sym]) return;
-    const isUsdt = sym.endsWith('USDT');
-    const isUsdc = sym.endsWith('USDC');
-    const isUsd = (!isUsdt && !isUsdc && sym.endsWith('USD'));
-    if (!isUsdt && !isUsdc && !isUsd) return;
     const last = Number(t.lastPrice || t.last || t.markPrice || 0);
     if (!(last > 0)) return;
     const open = Number(t.open || 0);
     const high = Number(t.high || 0);
     const low = Number(t.low || 0);
     const chgPct = open > 0 ? ((last - open) / open) * 100 : 0;
-    const qv = isUsd
-      ? (Number(t.baseVol || 0) || (Number(t.quoteVol || 0) * last))
-      : (Number(t.quoteVol || 0) || (Number(t.baseVol || 0) * last));
-    let mkt = isTradfiV19_(sym) ? 'TradFi' : 'Крипто';
-    if (mkt === 'Крипто' && isUsdc) mkt = 'USDC-M';
-    else if (mkt === 'Крипто' && isUsd) mkt = 'Coin-M';
-    out.push({ sym: sym, mkt: mkt, isUsdt: isUsdt, last: last, chgPct: chgPct, high: high, low: low, qv: Math.round(qv) });
+    const qv = Number(t.quoteVol || 0) || (Number(t.baseVol || 0) * last);
+    const mkt = isTradfiV19_(sym) ? 'TradFi' : 'Крипто';
+    out.push({ sym: sym, mkt: mkt, isUsdt: true, last: last, chgPct: chgPct, high: high, low: low, qv: Math.round(qv) });
   });
 
   if (openSet) {
-    cachePutChunkedV19_('BITUNIX_OPEN_SET_V19_', openSet, 1800);
+    cachePutChunkedV19_('BITUNIX_OPEN_USDT_V19_', openSet, 1800);
   }
   return { tickers: out, openSet: openSet, openSyms: out.map(x => x.sym), nonOpenCount: nonOpenCount };
 }
@@ -1159,10 +1153,11 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     } catch (ve) {}
   }
 
-  // Проверяем ВСЕ OPEN инструменты Bitunix (Крипто USDT, TradFi, USDC-M, Coin-M — ~800+ пар)
+  // Проверяем ВСЕ OPEN USDT-фьючерсы Bitunix (только *USDT: Крипто + TradFi, без USDC и Coin-M)
   const candidates = [];
   let btcItem = null;
   tickers.forEach(t => {
+    if (!isUsdtFuturesSymV19_(t.sym)) return;
     const base = stripMultBaseV19_(normBaseV19_(t.sym));
     let extSum = 0;
     if (t.isUsdt && t.mkt === 'Крипто' && extMap[base]) {
@@ -1411,8 +1406,15 @@ function ensureManualTabV19_(ss, forceStyle) {
 
 function evaluateSingleManualV19_(sym, dir, cfg, extMap, btcCtxCache) {
   const btcSym = 'BTCUSDT';
-  // Защита от делистинга: проверяем актуальный список OPEN-пар Bitunix
-  let openSet = cacheGetChunkedV19_('BITUNIX_OPEN_SET_V19_');
+  if (!isUsdtFuturesSymV19_(sym)) {
+    return {
+      verdict: '❌ ТОЛЬКО USDT-ФЬЮЧЕРСЫ', vBg: '#FEE2E2', vFc: '#991B1B',
+      price: 0, poiLabel: '—', retrace: '—', inv: '—', eff: '—',
+      btc: btcCtxCache.text || '—', chain: 'Сканер работает только с фьючерсами к USDT на Bitunix (USDC / Coin-M отключены)', vol: '—'
+    };
+  }
+  // Защита от делистинга: проверяем актуальный список OPEN USDT-фьючерсов Bitunix
+  let openSet = cacheGetChunkedV19_('BITUNIX_OPEN_USDT_V19_');
   if (!openSet) {
     try {
       const bxFresh = fetchBitunixTickersV19_();
@@ -1465,8 +1467,7 @@ function evaluateSingleManualV19_(sym, dir, cfg, extMap, btcCtxCache) {
       const t0 = arr.find(x => String(x.symbol || '').toUpperCase() === sym) || arr[0];
       if (t0) {
         livePrice = Number(t0.lastPrice || t0.last || t0.markPrice || 0);
-        const isUsd = (!sym.endsWith('USDT') && !sym.endsWith('USDC') && sym.endsWith('USD'));
-        bv24 = isUsd ? (Number(t0.baseVol || 0) || Number(t0.quoteVol || 0) * livePrice) : (Number(t0.quoteVol || 0) || Number(t0.baseVol || 0) * livePrice);
+        bv24 = Number(t0.quoteVol || 0) || Number(t0.baseVol || 0) * livePrice;
       }
     }
   } catch (e) {}
@@ -1571,7 +1572,7 @@ function ensureLiveTabV19_(ss, forceStyle) {
   if (needInit) {
     safeClearSheetV19_(sh, 4, LIVE_COLS_V19);
     const hdr = [
-      ['📡 РЫНОК BITUNIX LIVE — ВСЕ OPEN ПАРЫ + РЕАЛЬНЫЙ ОБЪЁМ 24Ч (7 БИРЖ: Bitunix, OKX, Gate, Bitget, MEXC, KuCoin, Hyperliquid)', '', '', '', '', '', '', '', '', '', ''],
+      ['📡 РЫНОК BITUNIX LIVE — ВСЕ OPEN USDT-ФЬЮЧЕРСЫ + РЕАЛЬНЫЙ ОБЪЁМ 24Ч (7 БИРЖ: Bitunix, OKX, Gate, Bitget, MEXC, KuCoin, Hyperliquid)', '', '', '', '', '', '', '', '', '', ''],
       ['Загрузка...', '', '', '', '', '', '', '', '', '', ''],
       ['Тикер', 'Рынок', 'Цена (Live)', 'Изм. 24ч (%)', 'Макс 24ч', 'Мин 24ч', 'Реал. объём 24ч (7 бирж, $)', 'Объём 24ч Bitunix ($)', 'Доля Bitunix (%)', 'Биржи (Реальный объём 24ч)', 'График Bitunix']
     ];
@@ -1637,7 +1638,7 @@ function writeLiveMarketSheetV19_(ss, tickers, ext, forceStyle, listInfo) {
   const sh = initInfo.sh;
   const listBadge = (listInfo && listInfo.badge) ? (' | ' + listInfo.badge) : '';
   sh.getRange('A2').setValue(
-    'Активно (OPEN): ' + vals.length + listBadge + ' | Объём 24ч (7 бирж): ' + fmtVolV19_(totalRealAll) +
+    'Активно (OPEN USDT): ' + vals.length + listBadge + ' | Объём 24ч (7 бирж): ' + fmtVolV19_(totalRealAll) +
     ' | Bitunix: ' + fmtVolV19_(totalBitunix) + ' | Биржи: ' + (ext ? ext.okCount : 0) + '/6 | Обновлено: ' + nowStr
   );
 

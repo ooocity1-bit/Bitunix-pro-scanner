@@ -120,7 +120,18 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const diff = ctx.computeListingDiffV19_(prev, curr);
   assert.strictEqual(diff.listed.join(','), 'NEW1USDT,NEW2USDT');
   assert.strictEqual(diff.delisted.join(','), 'OLD1USDT');
-  console.log('PASS [9/9] Listing/Delisting diff:', '+' + diff.listed.join(','), '-' + diff.delisted.join(','));
+  console.log('PASS [9/10] Listing/Delisting diff:', '+' + diff.listed.join(','), '-' + diff.delisted.join(','));
 }
 
-console.log('ALL 9 TESTS PASSED!');
+// Тест 10: Строго USDT-фьючерсы Bitunix (USDC и Coin-M полностью исключены, DIAUSDT = Крипто)
+{
+  assert.strictEqual(ctx.isUsdtFuturesSymV19_('BTCUSDT'), true);
+  assert.strictEqual(ctx.isUsdtFuturesSymV19_('NVDAUSDT'), true);
+  assert.strictEqual(ctx.isUsdtFuturesSymV19_('BTCUSDC'), false);
+  assert.strictEqual(ctx.isUsdtFuturesSymV19_('SOXLUSDC'), false);
+  assert.strictEqual(ctx.isUsdtFuturesSymV19_('ETHUSD'), false);
+  assert.strictEqual(ctx.isTradfiV19_('DIAUSDT'), false, 'DIAUSDT ($0.19) — это крипто-токен, не TradFi!');
+  console.log('PASS [10/10] Strict USDT-only futures filter + DIAUSDT crypto check');
+}
+
+console.log('ALL 10 TESTS PASSED!');

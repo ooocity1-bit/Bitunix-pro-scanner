@@ -3510,8 +3510,16 @@ function readWatchlistV19_() {
 }
 
 function setSidebarBucketV195(sym, bucket) {
-  const next = setSidebarBucketMapV19_(readSidebarBucketsV19_(), sym, bucket);
-  return saveSidebarBucketsV19_(next);
+  const lock = LockService.getScriptLock();
+  const locked = lock.tryLock(5000);
+  try {
+    const next = setSidebarBucketMapV19_(readSidebarBucketsV19_(), sym, bucket);
+    return saveSidebarBucketsV19_(next);
+  } finally {
+    if (locked) {
+      try { lock.releaseLock(); } catch (le) {}
+    }
+  }
 }
 
 function toggleWatchlistSymV195(sym) {

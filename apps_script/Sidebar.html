@@ -582,7 +582,9 @@
       selectedSym: '',
       autoSync: true,
       debounceTimer: null,
-      lastSyncedSym: ''
+      lastSyncedKey: '',
+      initialized: false,
+      bucketReqSeq: 0
     };
 
     function fmtPrice(p) {
@@ -663,10 +665,13 @@
         data.watchlist.forEach(s => { if (s) state.buckets[s] = 'watch'; });
       }
 
-      if (state.tab === 'long' && getMergedCount('long') === 0) {
-        if (getMergedCount('short') > 0) state.tab = 'short';
-        else if (getMergedCount('watch') > 0) state.tab = 'watch';
-        else state.tab = 'all';
+      if (!state.initialized) {
+        state.initialized = true;
+        if (state.tab === 'long' && getMergedCount('long') === 0) {
+          if (getMergedCount('short') > 0) state.tab = 'short';
+          else if (getMergedCount('watch') > 0) state.tab = 'watch';
+          else state.tab = 'all';
+        }
       }
 
       updateTabCounters();
@@ -1004,15 +1009,16 @@
       if (state.debounceTimer) { clearTimeout(state.debounceTimer); state.debounceTimer = null; }
       const sym = state.selectedSym;
       if (!sym) return;
-      if (!force && sym === state.lastSyncedSym) {
+      const dirHint = getDirHintForSym(sym);
+      const syncKey = sym + '|' + dirHint;
+      if (!force && syncKey === state.lastSyncedKey) {
         setStatus('Готово: ' + sym, 'ok');
         return;
       }
-      const dirHint = getDirHintForSym(sym);
       setStatus('⏳ Гружу ' + sym + ' в ПРОВЕРКА ВХОДА...', 'syncing');
       google.script.run
         .withSuccessHandler(() => {
-          state.lastSyncedSym = sym;
+          state.lastSyncedKey = syncKey;
           setStatus('✅ Открыт в таблице: ' + sym, 'ok');
         })
         .withFailureHandler((err) => {
@@ -1037,8 +1043,10 @@
       updateTabCounters();
       rebuildFiltered(true);
 
+      const reqSeq = ++state.bucketReqSeq;
       google.script.run
         .withSuccessHandler((map) => {
+          if (reqSeq !== state.bucketReqSeq) return;
           if (map && typeof map === 'object') {
             state.buckets = map;
             updateTabCounters();

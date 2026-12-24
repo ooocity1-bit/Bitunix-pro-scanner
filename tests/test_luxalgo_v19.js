@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 36;
+const TOTAL = 37;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -533,6 +533,25 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   // Проверяем наличие счётчиков «ждут POI / ждут BOS» в коде шапки A2
   assert(code.includes('ждут POI ') && code.includes('ждут BOS '), 'Нет счётчиков ожидания POI/BOS в A2');
   pass('Extended 4H OB/FVG zone (45–92%) & A2 wait-POI/wait-BOS pipeline counters verified');
+}
+
+// 37. Списки «Ждут BOS» и «Ждут POI» в поиске/фильтрах боковой панели
+{
+  const html = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Sidebar.html'), 'utf8');
+  assert(html.includes('value="wait_bos"') && html.includes('value="wait_poi"'), 'Нет опций wait_bos / wait_poi в фильтре Sidebar.html');
+  const packed = ctx.packSidebarPipelineV19_(
+    [{ sym: 'ETHUSDT', dir: 'LONG', price: 3200, retrace: 38, inv: '3050.0 (4.7%)', eff: 0.44 }, { sym: 'BTCUSDC', dir: 'LONG', price: 90000, retrace: 30, inv: '', eff: 0.5 }],
+    [{ sym: 'SOLUSDT', dir: 'SHORT', price: 145, retrace: null, inv: '155.0 (6.9%)', eff: 0.51 }]
+  );
+  const unpacked = ctx.unpackSidebarPipelineV19_(packed);
+  assert.strictEqual(unpacked.waitPoi.length, 1);
+  assert.strictEqual(unpacked.waitPoi[0].sym, 'ETHUSDT');
+  assert.strictEqual(unpacked.waitPoi[0].dir, 'LONG');
+  assert.strictEqual(unpacked.waitPoi[0].retrace, 38);
+  assert.strictEqual(unpacked.waitBos.length, 1);
+  assert.strictEqual(unpacked.waitBos[0].sym, 'SOLUSDT');
+  assert.strictEqual(unpacked.waitBos[0].dir, 'SHORT');
+  pass('Sidebar wait_bos & wait_poi filter + compact pipeline packing verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

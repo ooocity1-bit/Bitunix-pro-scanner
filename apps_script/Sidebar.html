@@ -277,6 +277,8 @@
     .mini-tag.poi-l { background: var(--green-bg); color: #80cbc4; }
     .mini-tag.poi-s { background: var(--red-bg); color: #ef9a9a; }
     .mini-tag.usr { background: rgba(41, 98, 255, 0.22); color: #90caf9; }
+    .mini-tag.wb { background: var(--amber-bg); color: #fcd34d; }
+    .mini-tag.wp { background: rgba(148, 163, 184, 0.22); color: #cbd5e1; }
 
     .chg-cell {
       text-align: right;
@@ -479,10 +481,12 @@
 
     <div id="filtersBar" class="filters-bar">
       <div class="filter-row">
-        <select id="fSource" class="f-select" title="Фильтр источника (4H POI / Мои ручные)">
-          <option value="all">Ист: Все</option>
-          <option value="poi">Только 4H POI</option>
-          <option value="manual">Только мои</option>
+        <select id="fSource" class="f-select" title="Фильтр статуса 4H (POI / Ждут BOS / Ждут POI / Мои)">
+          <option value="all">Статус: Все</option>
+          <option value="poi">🔥 В зоне 4H POI</option>
+          <option value="wait_bos" id="optWaitBos">⏳ Ждут BOS (0)</option>
+          <option value="wait_poi" id="optWaitPoi">🎯 Ждут POI (0)</option>
+          <option value="manual">⭐ Только мои</option>
         </select>
         <select id="fVol" class="f-select" title="Минимальный объём 24ч (7 бирж)">
           <option value="0">Объём: Все</option>
@@ -562,6 +566,8 @@
       longPoiSet: {},
       shortPoiSet: {},
       poiMeta: {},
+      waitPoiMap: {},
+      waitBosMap: {},
       buckets: {}, // { SYM: 'long' | 'short' | 'watch' }
       tab: 'long',
       search: '',
@@ -630,6 +636,8 @@
       state.longPoiSet = {};
       state.shortPoiSet = {};
       state.poiMeta = {};
+      state.waitPoiMap = {};
+      state.waitBosMap = {};
       (data.longs || []).forEach(x => {
         state.longPoiSet[x.sym] = true;
         state.poiMeta[x.sym] = Object.assign({ dir: 'LONG' }, x);
@@ -638,6 +646,12 @@
         state.shortPoiSet[x.sym] = true;
         state.poiMeta[x.sym] = Object.assign({ dir: 'SHORT' }, x);
       });
+      (data.waitPoi || []).forEach(x => { if (x && x.sym) state.waitPoiMap[x.sym] = x; });
+      (data.waitBos || []).forEach(x => { if (x && x.sym) state.waitBosMap[x.sym] = x; });
+      const optWb = document.getElementById('optWaitBos');
+      const optWp = document.getElementById('optWaitPoi');
+      if (optWb) optWb.textContent = '⏳ Ждут BOS (' + Object.keys(state.waitBosMap).length + ')';
+      if (optWp) optWp.textContent = '🎯 Ждут POI (' + Object.keys(state.waitPoiMap).length + ')';
 
       state.buckets = {};
       if (data && data.buckets && typeof data.buckets === 'object') {
@@ -690,11 +704,20 @@
       let arr = [];
       const addBySym = (sym) => {
         if (state.allMap[sym]) return state.allMap[sym];
-        const pm = state.poiMeta[sym];
+        const pm = state.poiMeta[sym] || state.waitBosMap[sym] || state.waitPoiMap[sym];
         return { sym: sym, mkt: 'Крипто', price: pm ? (pm.price || 0) : 0, chg: 0, vol: 0 };
       };
 
-      if (state.tab === 'long') {
+      if (state.fSource === 'wait_bos' || state.fSource === 'wait_poi') {
+        const srcMap = (state.fSource === 'wait_bos') ? state.waitBosMap : state.waitPoiMap;
+        Object.keys(srcMap).forEach(s => {
+          const info = srcMap[s];
+          if (state.tab === 'long' && info.dir !== 'LONG') return;
+          if (state.tab === 'short' && info.dir !== 'SHORT') return;
+          if (state.tab === 'watch' && state.buckets[s] !== 'watch') return;
+          arr.push(addBySym(s));
+        });
+      } else if (state.tab === 'long') {
         const seen = {};
         state.all.forEach(x => {
           if (state.longPoiSet[x.sym] || state.buckets[x.sym] === 'long') {
@@ -812,11 +835,16 @@
         const flagTitle = b === 'long' ? 'В списке Лонг (клик — переключить)' : (b === 'short' ? 'В списке Шорт (клик — переключить)' : (b === 'watch' ? 'В списке Посмотреть (клик — переключить)' : 'Клик: Посмотреть → Лонг → Шорт'));
         const isL = Boolean(state.longPoiSet[item.sym]);
         const isS = Boolean(state.shortPoiSet[item.sym]);
-        const dotCls = isL ? 'dot long' : (isS ? 'dot short' : 'dot');
+        const wb = state.waitBosMap[item.sym];
+        const wp = state.waitPoiMap[item.sym];
+        const dotCls = (isL || (wb && wb.dir === 'LONG') || (wp && wp.dir === 'LONG')) ? 'dot long'
+          : ((isS || (wb && wb.dir === 'SHORT') || (wp && wp.dir === 'SHORT')) ? 'dot short' : 'dot');
 
         let tagHtml = '';
         if (isL) tagHtml += '<span class="mini-tag poi-l">POI</span>';
         else if (isS) tagHtml += '<span class="mini-tag poi-s">POI</span>';
+        else if (wb) tagHtml += '<span class="mini-tag wb">BOS</span>';
+        else if (wp) tagHtml += '<span class="mini-tag wp">WAIT</span>';
         if ((state.tab === 'long' && b === 'long' && !isL) || (state.tab === 'short' && b === 'short' && !isS)) {
           tagHtml += '<span class="mini-tag usr">МОЙ</span>';
         }
@@ -892,17 +920,29 @@
       dCheckBtn.disabled = false;
       dSym.textContent = item.sym;
       const meta = state.poiMeta[item.sym];
+      const wbInfo = state.waitBosMap[item.sym];
+      const wpInfo = state.waitPoiMap[item.sym];
       if (meta) {
         dBadge.textContent = '4H ' + meta.dir + ' POI';
         dBadge.className = 'badge ' + (meta.dir === 'LONG' ? 'long' : 'short');
         dPoi.style.display = 'block';
         dPoi.textContent = 'POI: ' + (meta.poiLabel || '—') + (meta.inv ? (' · Инв: ' + meta.inv) : '');
-        if (meta.eff > 0) {
-          dEff.style.display = 'inline-block';
-          dEff.textContent = 'Eff ' + Number(meta.eff).toFixed(2);
-        } else {
-          dEff.style.display = 'none';
-        }
+        if (meta.eff > 0) { dEff.style.display = 'inline-block'; dEff.textContent = 'Eff ' + Number(meta.eff).toFixed(2); }
+        else { dEff.style.display = 'none'; }
+      } else if (wbInfo) {
+        dBadge.textContent = '⏳ 4H ' + wbInfo.dir + ' · Ждём BOS';
+        dBadge.className = 'badge ' + (wbInfo.dir === 'LONG' ? 'long' : 'short');
+        dPoi.style.display = 'block';
+        dPoi.textContent = 'Откат отработан · Ждём новый BOS' + (wbInfo.inv ? (' · Инв: ' + wbInfo.inv) : '');
+        if (wbInfo.eff > 0) { dEff.style.display = 'inline-block'; dEff.textContent = 'Eff ' + Number(wbInfo.eff).toFixed(2); }
+        else { dEff.style.display = 'none'; }
+      } else if (wpInfo) {
+        dBadge.textContent = '🎯 4H ' + wpInfo.dir + ' · Ждём POI';
+        dBadge.className = 'badge ' + (wpInfo.dir === 'LONG' ? 'long' : 'short');
+        dPoi.style.display = 'block';
+        dPoi.textContent = 'Чистая 4H структура · Откат ' + (wpInfo.retrace != null ? (wpInfo.retrace + '%') : '—') + (wpInfo.inv ? (' · Инв: ' + wpInfo.inv) : '');
+        if (wpInfo.eff > 0) { dEff.style.display = 'inline-block'; dEff.textContent = 'Eff ' + Number(wpInfo.eff).toFixed(2); }
+        else { dEff.style.display = 'none'; }
       } else {
         dBadge.textContent = item.mkt || 'OPEN';
         dBadge.className = 'badge';
@@ -955,6 +995,8 @@
     function getDirHintForSym(sym) {
       if (state.tab === 'long' || state.buckets[sym] === 'long' || state.longPoiSet[sym]) return 'LONG';
       if (state.tab === 'short' || state.buckets[sym] === 'short' || state.shortPoiSet[sym]) return 'SHORT';
+      if (state.waitBosMap[sym]) return state.waitBosMap[sym].dir;
+      if (state.waitPoiMap[sym]) return state.waitPoiMap[sym].dir;
       return '';
     }
 

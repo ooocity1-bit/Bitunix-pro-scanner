@@ -2450,6 +2450,8 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
 
   const longPoi = [];
   const shortPoi = [];
+  const waitPoiItems = [];
+  const waitBosItems = [];
   let longWaitPoi = 0, longWaitBos = 0;
   let shortWaitPoi = 0, shortWaitBos = 0;
   let btcRes = { status: 'NO_DATA', reason: 'Нет данных BTCUSDT' };
@@ -2480,9 +2482,19 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
       } else if (res.status === 'STRUCT_WAIT_POI') {
         if (res.dir === 'LONG') longWaitPoi++;
         else if (res.dir === 'SHORT') shortWaitPoi++;
+        waitPoiItems.push({
+          sym: item.sym, dir: res.dir, price: item.price, retrace: res.retracePct,
+          inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + (res.distInvPct || 0) + '%)') : '',
+          eff: res.eff || 0, totalVol24: item.totalVol24
+        });
       } else if (res.status === 'STRUCT_WAIT_BOS') {
         if (res.dir === 'LONG') longWaitBos++;
         else if (res.dir === 'SHORT') shortWaitBos++;
+        waitBosItems.push({
+          sym: item.sym, dir: res.dir, price: item.price, retrace: null,
+          inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + (res.distInvPct || 0) + '%)') : '',
+          eff: res.eff || 0, totalVol24: item.totalVol24
+        });
       }
     }
   });
@@ -2490,6 +2502,10 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const sorter = (a, b) => (b.poiCount - a.poiCount) || (b.eff - a.eff) || (b.totalVol24 - a.totalVol24);
   longPoi.sort(sorter);
   shortPoi.sort(sorter);
+  const pipeSorter = (a, b) => ((b.eff || 0) - (a.eff || 0)) || ((b.totalVol24 || 0) - (a.totalVol24 || 0));
+  waitPoiItems.sort(pipeSorter);
+  waitBosItems.sort(pipeSorter);
+  saveSidebarPipelineV19_(waitPoiItems, waitBosItems);
 
   // Полная Top-Down SMC связка BTC (1W → 1D → 4H → 1H → 15m, всего 5 запросов Bitunix)
   const btcMtf = btcItem ? fetchBtcMtfChainV19_(btcItem.price, cfg) : null;
@@ -3510,6 +3526,84 @@ function openWatchlistSidebarV195() {
   SpreadsheetApp.getUi().showSidebar(html);
 }
 
+function packSidebarPipelineV19_(waitPoiList, waitBosList) {
+  const pack = (arr) => {
+    const out = [];
+    const seen = {};
+    (arr || []).forEach(x => {
+      const s = String(x && x.sym || '').toUpperCase().trim();
+      const d = (x && x.dir === 'SHORT') ? 'S' : (x && x.dir === 'LONG' ? 'L' : '');
+      if (!isUsdtFuturesSymV19_(s) || !d || seen[s]) return;
+      seen[s] = true;
+      out.push({
+        s: s,
+        d: d,
+        p: Number(x.price || 0),
+        r: (x.retrace != null && isFinite(Number(x.retrace))) ? Math.round(Number(x.retrace)) : null,
+        i: String(x.inv || ''),
+        e: Number(x.eff || 0)
+      });
+    });
+    return out.slice(0, 80);
+  };
+  return { wp: pack(waitPoiList), wb: pack(waitBosList) };
+}
+
+function unpackSidebarPipelineV19_(packed) {
+  const unpack = (arr) => {
+    const out = [];
+    (arr || []).forEach(x => {
+      const sym = String(x && x.s || '').toUpperCase().trim();
+      if (!isUsdtFuturesSymV19_(sym)) return;
+      out.push({
+        sym: sym,
+        dir: (x.d === 'S') ? 'SHORT' : 'LONG',
+        price: Number(x.p || 0),
+        retrace: (x.r != null) ? Number(x.r) : null,
+        inv: String(x.i || ''),
+        eff: Number(x.e || 0)
+      });
+    });
+    return out;
+  };
+  return {
+    waitPoi: unpack(packed && packed.wp),
+    waitBos: unpack(packed && packed.wb)
+  };
+}
+
+function saveSidebarPipelineV19_(waitPoiList, waitBosList) {
+  try {
+    const packed = packSidebarPipelineV19_(waitPoiList, waitBosList);
+    cachePutChunkedV19_('SIDEBAR_PIPE_V19_', packed, 14400);
+    // Компактная резервная копия в PropertiesService (строго < 8 КБ)
+    let propObj = { wp: packed.wp.slice(), wb: packed.wb.slice() };
+    let raw = JSON.stringify(propObj);
+    while (raw.length > 8000 && (propObj.wp.length > 0 || propObj.wb.length > 0)) {
+      if (propObj.wp.length >= propObj.wb.length) propObj.wp.pop();
+      else propObj.wb.pop();
+      raw = JSON.stringify(propObj);
+    }
+    PropertiesService.getScriptProperties().setProperty('SIDEBAR_PIPE_V19', raw);
+  } catch (e) {
+    Logger.log('saveSidebarPipelineV19_ err: ' + e);
+  }
+}
+
+function readSidebarPipelineV19_() {
+  try {
+    const cached = cacheGetChunkedV19_('SIDEBAR_PIPE_V19_');
+    if (cached && (Array.isArray(cached.wp) || Array.isArray(cached.wb))) {
+      return unpackSidebarPipelineV19_(cached);
+    }
+    const raw = PropertiesService.getScriptProperties().getProperty('SIDEBAR_PIPE_V19') || '';
+    if (raw) {
+      return unpackSidebarPipelineV19_(JSON.parse(raw));
+    }
+  } catch (e) {}
+  return { waitPoi: [], waitBos: [] };
+}
+
 function getSidebarDataV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const all = [];
@@ -3552,10 +3646,13 @@ function getSidebarDataV195() {
   };
 
   const buckets = readSidebarBucketsV19_();
+  const pipe = readSidebarPipelineV19_();
   return {
     all: all,
     longs: readPoiList(TAB_LONG_POI_V19),
     shorts: readPoiList(TAB_SHORT_POI_V19),
+    waitPoi: pipe.waitPoi,
+    waitBos: pipe.waitBos,
     buckets: buckets,
     watchlist: Object.keys(buckets).filter(k => buckets[k] === 'watch')
   };

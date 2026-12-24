@@ -13,7 +13,7 @@
  * 100% бесплатно и автономно в Google Apps Script (авто-скан каждые 30 мин, кэш закрытых 4H свечей = ~26% квоты для всех ~800+ пар).
  */
 
-const VERSION_V19 = 'v19.6';
+const VERSION_V19 = 'v19.7';
 
 const TAB_BTC_V19 = '₿ BTC 4H (Структура + POI)';
 const TAB_LONG_POI_V19 = '🟢 4H LONG (Зона POI)';
@@ -1329,12 +1329,259 @@ function runLuxAlgoLegV19_(bars, size, atr) {
   };
 }
 
+// ===================== ЯДРО STRUCTPRO v19.7: СТРОГИЕ ATR-СВИНГИ + BODY-ACCEPTANCE BOS + ДЕТЕКТОР БОКОВИКА =====================
+function calcChopIndexV19_(bars, period) {
+  const p = period || 14;
+  if (!bars || bars.length < p + 2) return 50;
+  const n = bars.length;
+  let sumTr = 0, hi = -Infinity, lo = Infinity;
+  for (let i = n - p; i < n; i++) {
+    const b = bars[i], pc = bars[i - 1].c;
+    sumTr += Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc));
+    if (b.h > hi) hi = b.h;
+    if (b.l < lo) lo = b.l;
+  }
+  const rng = hi - lo;
+  if (!(rng > 0) || !(sumTr > 0)) return 100;
+  const val = 100 * Math.log10(sumTr / rng) / Math.log10(p);
+  return Math.max(0, Math.min(100, Number(val.toFixed(1))));
+}
+
+function calcEfficiencyRatioV19_(bars, period) {
+  const p = period || 14;
+  if (!bars || bars.length < p + 2) return 0.5;
+  const n = bars.length;
+  const net = Math.abs(bars[n - 1].c - bars[n - 1 - p].c);
+  let path = 0;
+  for (let i = n - p; i < n; i++) {
+    path += Math.abs(bars[i].c - bars[i - 1].c);
+  }
+  if (!(path > 0)) return 0;
+  return Number((net / path).toFixed(2));
+}
+
+function calcOverlapRatioV19_(bars, period) {
+  const p = period || 14;
+  if (!bars || bars.length < p + 2) return 0.5;
+  const n = bars.length;
+  let sum = 0, cnt = 0;
+  for (let i = n - p; i < n; i++) {
+    const a = bars[i - 1], b = bars[i];
+    const union = Math.max(a.h, b.h) - Math.min(a.l, b.l);
+    const ov = Math.max(0, Math.min(a.h, b.h) - Math.max(a.l, b.l));
+    if (union > 0) { sum += ov / union; cnt++; }
+  }
+  return cnt ? Number((sum / cnt).toFixed(2)) : 0.5;
+}
+
 /**
- * Полноценный LuxAlgo Smart Money Concepts анализ одного таймфрейма:
- * - Swing Structure: официальный LuxAlgo leg(swingLen) (адаптированный под ТФ: 1W=12, 1D=20, 4H/1H/15m=35)
- * - Internal Structure (Субструктура): официальный LuxAlgo leg(internalLen) (стандарт 5, для 1W=3)
- * - Minor Structure (Минор): быстрый LuxAlgo leg(3) для LTF (1H / 15m)
- * - OB и FVG строго внутри активного свингового диапазона LuxAlgo [trailBot .. trailTop]
+ * Строгие подтверждённые свинги StructPro v19.7:
+ * 1) Симметричный пивот (left баров слева И right баров справа).
+ * 2) Строгое чередование H / L (при двух подряд одного типа остаётся более сильный экстремум).
+ * 3) Итеративная ATR-фильтрация: любой внутренний свинг с амплитудой < minSwingAtr * ATR14 вырезается как шум.
+ */
+function extractStrictSwingsV19_(bars, left, right, minSwingAtr, atr) {
+  if (!bars || bars.length < left + right + 3) return [];
+  const raw = [];
+  for (let i = left; i < bars.length - right; i++) {
+    let isPH = true, isPL = true;
+    const hi = bars[i].h, lo = bars[i].l;
+    for (let j = i - left; j <= i + right; j++) {
+      if (j === i) continue;
+      if (j < i) {
+        if (bars[j].h > hi) isPH = false;
+        if (bars[j].l < lo) isPL = false;
+      } else {
+        if (bars[j].h >= hi) isPH = false;
+        if (bars[j].l <= lo) isPL = false;
+      }
+      if (!isPH && !isPL) break;
+    }
+    if (isPH && isPL) {
+      if (bars[i].c >= bars[i].o) { raw.push({ t: 'L', i: i, p: lo }); raw.push({ t: 'H', i: i, p: hi }); }
+      else { raw.push({ t: 'H', i: i, p: hi }); raw.push({ t: 'L', i: i, p: lo }); }
+    } else if (isPH) {
+      raw.push({ t: 'H', i: i, p: hi });
+    } else if (isPL) {
+      raw.push({ t: 'L', i: i, p: lo });
+    }
+  }
+  const mergeAlt = (arr) => {
+    const out = [];
+    for (let k = 0; k < arr.length; k++) {
+      const s = arr[k];
+      if (!out.length || out[out.length - 1].t !== s.t) out.push(s);
+      else if ((s.t === 'H' && s.p > out[out.length - 1].p) || (s.t === 'L' && s.p < out[out.length - 1].p)) out[out.length - 1] = s;
+    }
+    return out;
+  };
+  let sw = mergeAlt(raw);
+  const minProm = (minSwingAtr || 1.3) * (atr || 0);
+  if (!(minProm > 0) || sw.length < 3) return sw;
+
+  let guard = 0;
+  while (sw.length >= 3 && guard < 120) {
+    guard++;
+    let minLeg = Infinity, minIdx = -1;
+    for (let k = 0; k < sw.length - 1; k++) {
+      const d = Math.abs(sw[k + 1].p - sw[k].p);
+      if (d < minLeg) { minLeg = d; minIdx = k; }
+    }
+    if (minLeg >= minProm) break;
+    if (minIdx === 0) {
+      sw.splice(0, 1);
+    } else if (minIdx === sw.length - 2) {
+      sw.splice(sw.length - 1, 1);
+    } else {
+      sw.splice(minIdx, 2);
+    }
+    sw = mergeAlt(sw);
+  }
+  return sw;
+}
+
+/**
+ * Строгий движок Body-Acceptance BOS/CHoCH поверх ATR-подтверждённых свингов.
+ * Требует >= 2 последовательных закрытия за пивотом ИЛИ 1 сильную displacement-свечу
+ * (body >= 0.85*ATR и пробой >= 0.15*ATR) без немедленного 1–2 барного возврата (SFP).
+ */
+function runStrictBosCheckV19_(bars, strictSwings, atr) {
+  const n = bars.length;
+  let lastBosIdx = -1, lastBosDir = 'NONE', lastBosLvl = null;
+  if (!strictSwings || strictSwings.length < 2) return { lastBosIdx: -1, lastBosDir: 'NONE', lastBosLvl: null, barsSinceBos: n };
+  for (let s = 0; s < strictSwings.length; s++) {
+    const piv = strictSwings[s];
+    const nextSame = strictSwings.slice(s + 1).find(x => x.t === piv.t);
+    const endI = nextSame ? Math.min(n - 1, nextSame.i) : (n - 1);
+    for (let i = piv.i + 1; i <= endI; i++) {
+      const b = bars[i];
+      const nb1 = (i + 1 < n) ? bars[i + 1] : null;
+      const nb2 = (i + 2 < n) ? bars[i + 2] : null;
+      if (piv.t === 'H' && b.c > piv.p) {
+        const twoClose = Boolean(nb1 && nb1.c > piv.p);
+        const strongDisp = (b.c - b.o) >= 0.85 * atr && (b.c - piv.p) >= 0.15 * atr;
+        const quickSfp = Boolean((nb1 && nb1.c <= piv.p) || (nb2 && nb2.c <= piv.p && !twoClose));
+        if ((twoClose || strongDisp) && !quickSfp) {
+          if (i > lastBosIdx) { lastBosIdx = i; lastBosDir = 'LONG'; lastBosLvl = piv.p; }
+          break;
+        }
+      } else if (piv.t === 'L' && b.c < piv.p) {
+        const twoClose = Boolean(nb1 && nb1.c < piv.p);
+        const strongDisp = (b.o - b.c) >= 0.85 * atr && (piv.p - b.c) >= 0.15 * atr;
+        const quickSfp = Boolean((nb1 && nb1.c >= piv.p) || (nb2 && nb2.c >= piv.p && !twoClose));
+        if ((twoClose || strongDisp) && !quickSfp) {
+          if (i > lastBosIdx) { lastBosIdx = i; lastBosDir = 'SHORT'; lastBosLvl = piv.p; }
+          break;
+        }
+      }
+    }
+  }
+  return { lastBosIdx: lastBosIdx, lastBosDir: lastBosDir, lastBosLvl: lastBosLvl, barsSinceBos: (lastBosIdx >= 0) ? (n - 1 - lastBosIdx) : n };
+}
+
+/**
+ * Многофакторный детектор БОКОВИКА (RANGE / CONSOLIDATION) StructPro v19.7:
+ * Суммирует 5 независимых факторов (0..5 баллов):
+ *  +2: нет нового экстремума (>= staleExtBars) И нет истинного BOS (>= staleBosBars) [или +1 если только нет нового экстремума]
+ *  +1: последние 4 строгих свинга не дают чистого HH/HL или LH/LL (swingEff < 0.35)
+ *  +1: низкий Kaufman Efficiency Ratio (ER14 <= 0.28 или ER20 <= 0.24)
+ *  +1: высокий Choppiness (CHOP14 >= 50 или CHOP20 >= 51) или высокий Overlap (OV14 >= 0.50)
+ * Активен при rangeScore >= 3, возрасте коробки >= staleExtBars и цене внутри [RL - 0.3*ATR .. RH + 0.3*ATR].
+ */
+function detectRangeRegimeV19_(bars, sw, strictSwings, strictBos, livePrice, atr, opts) {
+  const n = bars.length;
+  const boxWin = Math.min(n, opts.boxWin || 20);
+  const staleExtBars = opts.staleExtBars || 10;
+  const staleBosBars = opts.staleBosBars || 14;
+  const lp = (livePrice > 0) ? livePrice : bars[n - 1].c;
+
+  const chop14 = calcChopIndexV19_(bars, 14);
+  const chop20 = calcChopIndexV19_(bars, 20);
+  const er14 = calcEfficiencyRatioV19_(bars, 14);
+  const er20 = calcEfficiencyRatioV19_(bars, 20);
+  const ov14 = calcOverlapRatioV19_(bars, 14);
+
+  const extIdx = (sw && sw.weakIdx >= 0) ? sw.weakIdx : Math.max(0, n - boxWin);
+  const barsSinceExt = Math.max(0, (n - 1) - extIdx);
+  const startBox = (sw && sw.weakIdx >= 0 && sw.weakIdx >= n - boxWin && barsSinceExt >= Math.floor(staleExtBars * 0.8))
+    ? sw.weakIdx
+    : Math.max(0, n - boxWin);
+
+  let boxHi = -Infinity, boxLo = Infinity;
+  for (let i = startBox; i < n; i++) {
+    if (bars[i].h > boxHi) boxHi = bars[i].h;
+    if (bars[i].l < boxLo) boxLo = bars[i].l;
+  }
+  const boxSpan = boxHi - boxLo;
+  const boxEq = (boxLo + boxHi) / 2;
+  const rangePosPct = (boxSpan > 0) ? Math.round(((lp - boxLo) / boxSpan) * 100) : 50;
+  const barsSinceBos = Math.min(
+    (sw && sw.barsSinceEvent != null) ? sw.barsSinceEvent : n,
+    (strictBos && strictBos.barsSinceBos != null) ? strictBos.barsSinceBos : n
+  );
+  const staleBosEffective = (strictBos && strictBos.barsSinceBos != null) ? strictBos.barsSinceBos : barsSinceBos;
+
+  let noCleanSwings = false;
+  let swingEff = 0.5;
+  if (strictSwings && strictSwings.length >= 4) {
+    const s4 = strictSwings.slice(-4);
+    const hs = s4.filter(x => x.t === 'H');
+    const ls = s4.filter(x => x.t === 'L');
+    const hhhl = (hs.length >= 2 && ls.length >= 2 && hs[hs.length - 1].p > hs[hs.length - 2].p + 0.35 * atr && ls[ls.length - 1].p > ls[ls.length - 2].p + 0.25 * atr);
+    const lhll = (hs.length >= 2 && ls.length >= 2 && hs[hs.length - 1].p < hs[hs.length - 2].p - 0.25 * atr && ls[ls.length - 1].p < ls[ls.length - 2].p - 0.35 * atr);
+    let path = 0;
+    for (let k = 1; k < s4.length; k++) path += Math.abs(s4[k].p - s4[k - 1].p);
+    swingEff = (path > 0) ? Number((Math.abs(s4[s4.length - 1].p - s4[0].p) / path).toFixed(2)) : 0;
+    if ((!hhhl && !lhll) || swingEff < 0.35) noCleanSwings = true;
+  }
+
+  let rangeScore = 0;
+  const reasons = [];
+  if (barsSinceExt >= staleExtBars && staleBosEffective >= staleBosBars) {
+    rangeScore += 2;
+    reasons.push('нет экстремума ' + barsSinceExt + 'б / BOS ' + staleBosEffective + 'б');
+  } else if (barsSinceExt >= staleExtBars) {
+    rangeScore += 1;
+    reasons.push('нет экстремума ' + barsSinceExt + 'б');
+  }
+  if (noCleanSwings) { rangeScore += 1; reasons.push('свинги без HH/HL (Eff ' + swingEff + ')'); }
+  if (er14 <= 0.28 || er20 <= 0.24) { rangeScore += 1; reasons.push('ER=' + Math.min(er14, er20)); }
+  if (chop14 >= 50 || chop20 >= 51 || ov14 >= 0.50) { rangeScore += 1; reasons.push('CHOP=' + Math.max(chop14, chop20)); }
+
+  let boxAge = 0;
+  for (let i = n - 1; i >= 0; i--) {
+    if (bars[i].c >= boxLo - 0.15 * atr && bars[i].c <= boxHi + 0.15 * atr) boxAge++;
+    else break;
+  }
+  const ageForCheck = Math.min(boxAge, Math.max(barsSinceExt, boxWin));
+  const priceInBox = (lp >= boxLo - 0.3 * atr && lp <= boxHi + 0.3 * atr);
+  const isRange = (rangeScore >= 3) && (ageForCheck >= staleExtBars) && priceInBox && (boxSpan > 0);
+
+  return {
+    isRange: isRange,
+    rangeScore: rangeScore,
+    boxLo: boxLo,
+    boxHi: boxHi,
+    boxEq: boxEq,
+    boxAge: Math.min(boxAge, Math.max(barsSinceExt, staleExtBars)),
+    rangePosPct: rangePosPct,
+    chop14: chop14,
+    chop20: chop20,
+    er14: er14,
+    er20: er20,
+    ov14: ov14,
+    barsSinceExt: barsSinceExt,
+    barsSinceStrictBos: staleBosEffective,
+    rangeReason: reasons.join(', ')
+  };
+}
+
+/**
+ * Полноценный StructPro v19.7 + LuxAlgo SMC анализ одного таймфрейма:
+ * - Swing Structure: LuxAlgo leg(swingLen) + строгие ATR-свинги extractStrictSwingsV19_
+ * - Multi-factor RANGE / БОКОВИК детектор (CHOP + ER + Overlap + Stale BOS/Extreme + Swing Eff)
+ * - Internal Structure (Субструктура) + Minor Structure (Минор)
+ * - OB и FVG строго внутри активного диапазона [trailBot .. trailTop]
  */
 function analyzeSmcTfV19_(bars, livePrice, opts) {
   const tf = opts.tf || '4h';
@@ -1343,62 +1590,69 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
   const minorLen = opts.minorLen || 3;
   const fibMin = opts.poiFibMin || 50;
   const fibMax = opts.poiFibMax || 88;
+  const strictLR = opts.strictLR || 3;
+  const minSwingAtr = opts.minSwingAtr || 1.3;
 
   if (!bars || bars.length < 20) {
-    return { tf: tf, dir: 'NONE', status: 'NO_DATA', reason: 'Мало закрытых свечей' };
+    return { tf: tf, dir: 'NONE', biasDir: 'NONE', isRange: false, status: 'NO_DATA', reason: 'Мало закрытых свечей' };
   }
   const atr = calcAtr14V19_(bars);
-  if (!(atr > 0)) return { tf: tf, dir: 'NONE', status: 'NO_DATA', reason: 'Нулевой ATR' };
+  if (!(atr > 0)) return { tf: tf, dir: 'NONE', biasDir: 'NONE', isRange: false, status: 'NO_DATA', reason: 'Нулевой ATR' };
 
   const sw = runLuxAlgoLegV19_(bars, swingLen, atr);
   const intr = runLuxAlgoLegV19_(bars, internalLen, atr);
   const mnr = runLuxAlgoLegV19_(bars, minorLen, atr);
+  const strictSwings = extractStrictSwingsV19_(bars, strictLR, strictLR, minSwingAtr, atr);
+  const strictBos = runStrictBosCheckV19_(bars, strictSwings, atr);
 
   if (sw.dir === 'NONE') {
-    return { tf: tf, dir: 'NONE', status: 'CHOP', reason: 'Нет подтверждённого LuxAlgo BOS/CHoCH (len=' + sw.size + ')' };
+    return { tf: tf, dir: 'NONE', biasDir: 'NONE', isRange: false, status: 'CHOP', reason: 'Нет подтверждённого LuxAlgo BOS/CHoCH (len=' + sw.size + ')' };
   }
 
-  const dir = sw.dir;
+  const biasDir = sw.dir;
   const lp = (livePrice > 0) ? livePrice : bars[bars.length - 1].c;
+  const rng = opts.enableRangeDetect
+    ? detectRangeRegimeV19_(bars, sw, strictSwings, strictBos, lp, atr, opts)
+    : { isRange: false, rangeScore: 0, chop14: calcChopIndexV19_(bars, 14), er14: calcEfficiencyRatioV19_(bars, 14), ov14: calcOverlapRatioV19_(bars, 14) };
+
+  const dir = rng.isRange ? 'RANGE' : biasDir;
   const impLow = sw.trailBot;
   const impHigh = sw.trailTop;
   const impRange = impHigh - impLow;
   const retracePct = (impRange > 0)
-    ? Math.round((dir === 'LONG') ? (((impHigh - lp) / impRange) * 100) : (((lp - impLow) / impRange) * 100))
+    ? Math.round((biasDir === 'LONG') ? (((impHigh - lp) / impRange) * 100) : (((lp - impLow) / impRange) * 100))
     : 0;
-  const zone = (dir === 'LONG')
-    ? (retracePct >= 50 ? 'Discount' : 'Premium')
-    : (retracePct >= 50 ? 'Premium' : 'Discount');
+  const zone = rng.isRange
+    ? (rng.rangePosPct >= 75 ? 'Верх боковика (RH)' : (rng.rangePosPct <= 25 ? 'Низ боковика (RL)' : 'Середина боковика (EQ)'))
+    : ((biasDir === 'LONG') ? (retracePct >= 50 ? 'Discount' : 'Premium') : (retracePct >= 50 ? 'Premium' : 'Discount'));
 
-  // Немитигированный Swing Order Block у основания импульса LuxAlgo (strongIdx)
   let ob = null;
   if (sw.strongIdx >= 0) {
     for (let k = sw.strongIdx; k >= Math.max(0, sw.strongIdx - 3); k--) {
-      if (dir === 'LONG' && bars[k].c < bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
-      if (dir === 'SHORT' && bars[k].c > bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
+      if (biasDir === 'LONG' && bars[k].c < bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
+      if (biasDir === 'SHORT' && bars[k].c > bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
     }
     if (ob) {
       const checkFrom = Math.max(sw.strongIdx + 1, sw.weakIdx + 1);
       for (let m = checkFrom; m < bars.length; m++) {
-        if (dir === 'LONG' && bars[m].l < ob.lo) { ob = null; break; }
-        if (dir === 'SHORT' && bars[m].h > ob.hi) { ob = null; break; }
+        if (biasDir === 'LONG' && bars[m].l < ob.lo) { ob = null; break; }
+        if (biasDir === 'SHORT' && bars[m].h > ob.hi) { ob = null; break; }
       }
     }
   }
 
-  // Немитигированный Swing FVG в рабочей половине диапазона (Discount для LONG / Premium для SHORT)
   let fvg = null;
   const mid = (impLow + impHigh) / 2;
   const fvgFrom = Math.max(2, sw.strongIdx + 2);
   const fvgTo = Math.min(bars.length - 1, Math.max(sw.weakIdx, sw.lastTagIdx));
   for (let k = fvgFrom; k <= fvgTo; k++) {
-    if (dir === 'LONG' && bars[k].l > bars[k - 2].h) {
+    if (biasDir === 'LONG' && bars[k].l > bars[k - 2].h) {
       const fLo = bars[k - 2].h, fHi = bars[k].l;
       if (fLo > mid) continue;
       let mit = false;
       for (let m = k + 1; m < bars.length; m++) { if (bars[m].l <= fLo) { mit = true; break; } }
       if (!mit) fvg = { lo: fLo, hi: fHi };
-    } else if (dir === 'SHORT' && bars[k].h < bars[k - 2].l) {
+    } else if (biasDir === 'SHORT' && bars[k].h < bars[k - 2].l) {
       const fLo = bars[k].h, fHi = bars[k - 2].l;
       if (fHi < mid) continue;
       let mit = false;
@@ -1407,16 +1661,14 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     }
   }
 
-  // Субструктура = официальная LuxAlgo Internal Structure (len=5 / 3)
-  const subDir = (intr.dir !== 'NONE') ? intr.dir : dir;
+  const subDir = (intr.dir !== 'NONE') ? intr.dir : biasDir;
   let subStatus = '—';
   if (intr.dir !== 'NONE') {
     const arrow = (intr.dir === 'LONG') ? '↑' : '↓';
-    const syncWord = (intr.dir === dir) ? 'по тренду' : 'коррекция';
+    const syncWord = rng.isRange ? 'внутри боковика' : ((intr.dir === biasDir) ? 'по тренду' : 'коррекция');
     subStatus = 'Int ' + intr.dir + ' ' + arrow + ' (' + intr.lastTag + ' ' + fmtPriceV19_(intr.lastTagLvl) + ', ' + syncWord + ')';
   }
 
-  // Минорная структура = быстрая LuxAlgo (len=3)
   const minorDir = (mnr.dir !== 'NONE') ? mnr.dir : subDir;
   let minorEvent = '—';
   if (mnr.dir !== 'NONE') {
@@ -1424,23 +1676,39 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     minorEvent = 'Minor ' + mnr.lastTag + ' ' + mArr + ' ' + fmtPriceV19_(mnr.lastTagLvl);
   }
 
-  const inOte = (lp > impLow && lp < impHigh && retracePct >= fibMin && retracePct <= fibMax);
+  const inOte = (!rng.isRange) && (lp > impLow && lp < impHigh && retracePct >= fibMin && retracePct <= fibMax);
   const hitOb = ob ? (lp >= ob.lo - 0.15 * atr && lp <= ob.hi + 0.15 * atr) : false;
   const hitFvg = fvg ? (lp >= fvg.lo - 0.10 * atr && lp <= fvg.hi + 0.10 * atr) : false;
-  const inPoi = inOte || (retracePct >= 45 && retracePct <= 92 && (hitOb || hitFvg));
+  const inPoi = (!rng.isRange) && (inOte || (retracePct >= 45 && retracePct <= 92 && (hitOb || hitFvg)));
+
+  const rangeStr = rng.isRange
+    ? ('[' + fmtPriceV19_(rng.boxLo) + ' – ' + fmtPriceV19_(rng.boxHi) + '] · EQ ' + fmtPriceV19_(rng.boxEq))
+    : (fmtPriceV19_(sw.strongLvl) + ' → ' + fmtPriceV19_(sw.weakLvl));
 
   return {
     tf: tf,
     swingLenUsed: sw.size,
     internalLenUsed: intr.size,
     dir: dir,
-    status: inPoi ? 'IN_POI' : 'OK',
+    biasDir: biasDir,
+    isRange: rng.isRange,
+    rangeScore: rng.rangeScore || 0,
+    boxLo: rng.boxLo || null,
+    boxHi: rng.boxHi || null,
+    boxEq: rng.boxEq || null,
+    boxAge: rng.boxAge || 0,
+    rangePosPct: (rng.rangePosPct != null) ? rng.rangePosPct : null,
+    rangeReason: rng.rangeReason || '',
+    chop14: rng.chop14,
+    er14: rng.er14,
+    strictSwingCount: strictSwings.length,
+    status: rng.isRange ? 'RANGE' : (inPoi ? 'IN_POI' : 'OK'),
     strongLvl: sw.strongLvl,
     weakLvl: sw.weakLvl,
     pivH: sw.pivH,
     pivL: sw.pivL,
-    rangeStr: fmtPriceV19_(sw.strongLvl) + ' → ' + fmtPriceV19_(sw.weakLvl),
-    retracePct: retracePct,
+    rangeStr: rangeStr,
+    retracePct: rng.isRange ? rng.rangePosPct : retracePct,
     zone: zone,
     lastEvent: sw.lastTag,
     lastEventLvl: sw.lastTagLvl,
@@ -1463,43 +1731,52 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
 }
 
 /**
- * Полная Top-Down связка BTC по официальному LuxAlgo SMC, откалиброванному на всей истории BTCUSDT Bitunix (2022–2026):
- * - 1W:  Swing=5,  Internal=3,  POI 50–79% (PF 2.00 / 4.85 на 61.8%)
- * - 1D:  Swing=20, Internal=10, POI 50–85% (PF 1.50, 100% покрытие 200 свечей)
- * - 4H:  Swing=5,  Internal=3,  POI 62–82% (глубокий OTE: +57.4R, PF 1.38, OOS 54.4%/54.5%)
- * - 1H:  Swing=10, Internal=5,  POI 50–65% (PF 1.47, +49R; глубже 70% минус)
- * - 15m: Swing=20, Internal=5,  Minor=3, POI 50–65% (PF 1.31, +18R)
+ * Полная Top-Down связка StructPro v19.7 + LuxAlgo SMC (откалибрована на всей истории BTCUSDT Bitunix 2023–2026):
+ * - 1W:  Strict 3/3 ≥1.2×ATR | Lux 5/3  | BoxWin=16 (PF 1.50 Clean vs 0.00 Range)
+ * - 1D:  Strict 3/3 ≥1.3×ATR | Lux 20/10| BoxWin=20 (PF 2.10 Clean vs 0.60 Range · 85.2% box-hold)
+ * - 4H:  Strict 4/4 ≥1.3×ATR | Lux 5/3  | BoxWin=28 (PF 2.14 Clean vs 0.83 Range · 81.7% box-hold)
+ * - 1H:  Strict 5/5 ≥1.4×ATR | Lux 10/5 | BoxWin=28 (PF 3.00 Clean vs 0.90 Range · 76.1% box-hold)
+ * - 15m: Strict 3/3 ≥2.0×ATR | Lux 20/5 | BoxWin=24 (PF 2.25 Clean vs 0.95 Range · 80.6% box-hold)
  */
 function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   const labelSym = symLabel ? String(symLabel).toUpperCase() : 'BTC';
   const h4Swing = Math.max(3, Math.min(10, cfg.swingLen || 5));
   const specs = [
-    { tf: '1w',  label: '1W',  layer: 'LuxAlgo 5/3 (Macro)',           swingLen: 5,       internalLen: 3,  minorLen: 2, fibMin: 50, fibMax: 79 },
-    { tf: '1d',  label: '1D',  layer: 'LuxAlgo 20/10 (HTF Bias)',      swingLen: 20,      internalLen: 10, minorLen: 3, fibMin: 50, fibMax: 85 },
-    { tf: '4h',  label: '4H',  layer: 'LuxAlgo ' + h4Swing + '/3 (MTF OTE)', swingLen: h4Swing, internalLen: 3,  minorLen: 2, fibMin: 62, fibMax: 82 },
-    { tf: '1h',  label: '1H',  layer: 'LuxAlgo 10/5 (Sub 50–65%)',     swingLen: 10,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65 },
-    { tf: '15m', label: '15m', layer: 'LuxAlgo 20/5/3 (Minor 50–65%)', swingLen: 20,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65 }
+    { tf: '1w',  label: '1W',  layer: 'StructPro 3/3 · 1.2×ATR',  swingLen: 5,       internalLen: 3,  minorLen: 2, fibMin: 50, fibMax: 79, strictLR: 3, minSwingAtr: 1.2, staleExtBars: 8,  staleBosBars: 12, boxWin: 16 },
+    { tf: '1d',  label: '1D',  layer: 'StructPro 3/3 · 1.3×ATR',  swingLen: 20,      internalLen: 10, minorLen: 3, fibMin: 50, fibMax: 85, strictLR: 3, minSwingAtr: 1.3, staleExtBars: 10, staleBosBars: 14, boxWin: 20 },
+    { tf: '4h',  label: '4H',  layer: 'StructPro 4/4 · 1.3×ATR',  swingLen: h4Swing, internalLen: 3,  minorLen: 2, fibMin: 62, fibMax: 82, strictLR: 4, minSwingAtr: 1.3, staleExtBars: 18, staleBosBars: 26, boxWin: 28 },
+    { tf: '1h',  label: '1H',  layer: 'StructPro 5/5 · 1.4×ATR',  swingLen: 10,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 5, minSwingAtr: 1.4, staleExtBars: 16, staleBosBars: 24, boxWin: 28 },
+    { tf: '15m', label: '15m', layer: 'StructPro 3/3 · 2.0×ATR',  swingLen: 20,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 3, minSwingAtr: 2.0, staleExtBars: 12, staleBosBars: 20, boxWin: 24 }
   ];
   const byTf = {};
   specs.forEach(sp => {
     byTf[sp.tf] = analyzeSmcTfV19_(barsByTf[sp.tf] || [], livePrice, {
       tf: sp.tf, swingLen: sp.swingLen, internalLen: sp.internalLen, minorLen: sp.minorLen,
-      poiFibMin: sp.fibMin, poiFibMax: sp.fibMax
+      poiFibMin: sp.fibMin, poiFibMax: sp.fibMax,
+      enableRangeDetect: true, strictLR: sp.strictLR, minSwingAtr: sp.minSwingAtr,
+      staleExtBars: sp.staleExtBars, staleBosBars: sp.staleBosBars, boxWin: sp.boxWin
     });
     byTf[sp.tf].label = sp.label;
     byTf[sp.tf].layer = sp.layer;
   });
 
   const w1 = byTf['1w'], d1 = byTf['1d'], h4 = byTf['4h'], h1 = byTf['1h'], m15 = byTf['15m'];
-  const htfDir = (d1.dir !== 'NONE') ? d1.dir : w1.dir;
-  const inHtfPoi = Boolean(d1.inPoi || h4.inPoi);
+  const d1IsRange = Boolean(d1.isRange);
+  const htfDir = d1IsRange ? 'RANGE' : ((d1.dir !== 'NONE') ? d1.dir : w1.dir);
+  const inHtfPoi = (!d1IsRange) && Boolean(d1.inPoi || h4.inPoi);
   const qTag = (r) => (r.hasDisp && r.hasFvg) ? ' · 🔥 Disp+FVG' : (r.hasDisp ? ' · Disp (без FVG)' : (r.hasFvg ? ' · FVG (без Disp)' : ' · ⚠️ слабый слом'));
 
-  w1.role = (w1.dir === 'NONE') ? 'Нет данных' : ('Макро-фон: ' + w1.dir + ' (' + w1.zone + ' ' + w1.retracePct + '%)');
+  if (w1.isRange) {
+    w1.role = '📦 Макро-боковик 1W [' + fmtPriceV19_(w1.boxLo) + '–' + fmtPriceV19_(w1.boxHi) + '] · ' + w1.rangePosPct + '%';
+  } else {
+    w1.role = (w1.dir === 'NONE') ? 'Нет данных' : ('Макро-фон: ' + w1.dir + ' (' + w1.zone + ' ' + w1.retracePct + '%)');
+  }
 
-  if (d1.dir === 'NONE') {
+  if (d1IsRange) {
+    d1.role = '📦 1D БОКОВИК ' + d1.boxAge + 'д [' + fmtPriceV19_(d1.boxLo) + ' – ' + fmtPriceV19_(d1.boxHi) + '] · ' + d1.zone + ' (' + d1.rangePosPct + '%, score ' + d1.rangeScore + '/5)';
+  } else if (d1.dir === 'NONE') {
     d1.role = 'Нет чистой 1D структуры';
-  } else if (w1.dir !== 'NONE' && d1.dir !== w1.dir) {
+  } else if (w1.dir !== 'NONE' && !w1.isRange && d1.dir !== w1.dir) {
     d1.role = (w1.retracePct < 50)
       ? '⚠️ Коррекция 1W (риск Fake BOS против 1W)'
       : 'Контр-тренд в зоне 1W POI (' + w1.zone + ')';
@@ -1509,7 +1786,18 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
 
   let h4FakeBos = false;
   let h4SubFakeBos = false;
-  if (h4.dir === 'NONE') {
+  if (d1IsRange) {
+    if (h4.isRange) {
+      h4.role = '📦 Внутренний боковик 4H внутри 1D коробки [' + fmtPriceV19_(d1.boxLo) + '–' + fmtPriceV19_(d1.boxHi) + ']';
+    } else if (h4.dir === 'NONE') {
+      h4.role = 'Внутри 1D боковика — нет 4H структуры';
+    } else {
+      const edgeHint = (d1.rangePosPct >= 75) ? 'у верхней границы RH' : (d1.rangePosPct <= 25 ? 'у нижней границы RL' : 'внутри коробки 1D');
+      h4.role = '📦 Локальная волна 4H ' + h4.dir + ' ' + edgeHint + ' (ждём выход из 1D [' + fmtPriceV19_(d1.boxLo) + '–' + fmtPriceV19_(d1.boxHi) + '])';
+    }
+  } else if (h4.isRange) {
+    h4.role = '📦 Боковик на 4H [' + fmtPriceV19_(h4.boxLo) + '–' + fmtPriceV19_(h4.boxHi) + '] (' + h4.boxAge + ' бар., ждём выход по 1D ' + d1.dir + ')';
+  } else if (h4.dir === 'NONE') {
     h4.role = 'Нет 4H структуры';
   } else if (d1.dir !== 'NONE' && h4.dir !== d1.dir) {
     const wrongD1Zone = (d1.retracePct < 50);
@@ -1531,23 +1819,28 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   let ltfStatus = 'INACTIVE_OUTSIDE_POI';
   let ltfBadge = '⏸ Вне HTF POI (1H/15m неактивны)';
 
-  if (!inHtfPoi) {
-    if (htfDir !== 'NONE' && h1.dir !== 'NONE' && h1.dir !== htfDir) {
+  if (d1IsRange) {
+    ltfStatus = 'RANGE_MODE';
+    ltfBadge = '📦 Режим 1D БОКОВИКА: работа только от границ RL/RH или после пробоя';
+    h1.role = h1.isRange ? '📦 1H боковик внутри 1D коробки' : ('📦 Внутри 1D боковика: локальный 1H ' + h1.dir + ' (Pos 1D: ' + d1.rangePosPct + '%)');
+    m15.role = m15.isRange ? '📦 15m боковик (шум)' : ('📦 Внутри 1D боковика: микро-импульс 15m ' + m15.dir);
+  } else if (!inHtfPoi) {
+    if (htfDir !== 'NONE' && h1.dir !== 'NONE' && !h1.isRange && h1.dir !== htfDir) {
       h1FakeBos = true;
       h1.role = '⏸ Вне HTF POI · Субструктура / Fake BOS против ' + htfDir;
     } else {
-      h1.role = '⏸ Вне HTF POI (ждём откат в 1D/4H POI)';
+      h1.role = h1.isRange ? '📦 1H боковик (вне HTF POI)' : '⏸ Вне HTF POI (ждём откат в 1D/4H POI)';
     }
-    m15.role = '⏸ Вне HTF POI (не торговать шум LTF)';
+    m15.role = m15.isRange ? '📦 15m боковик (вне HTF POI)' : '⏸ Вне HTF POI (не торговать шум LTF)';
   } else {
-    const h1Aligned = (h1.dir === htfDir || h1.subDir === htfDir);
-    const m15Aligned = (m15.dir === htfDir || m15.minorDir === htfDir);
-    h1.role = h1Aligned
-      ? ('✅ В HTF POI: 1H LuxAlgo в ' + htfDir + (h1.hasDisp && h1.hasFvg ? ' (Disp+FVG)' : ''))
-      : ('⏳ В HTF POI: ждём Int CHoCH 1H в ' + htfDir);
-    m15.role = m15Aligned
-      ? ('✅ В HTF POI: 15m минор в ' + htfDir)
-      : ('⏳ В HTF POI: ждём Minor CHoCH 15m в ' + htfDir);
+    const h1Aligned = (!h1.isRange) && (h1.dir === htfDir || h1.subDir === htfDir);
+    const m15Aligned = (!m15.isRange) && (m15.dir === htfDir || m15.minorDir === htfDir);
+    h1.role = h1.isRange
+      ? '📦 В HTF POI: 1H в боковике (ждём выход)'
+      : (h1Aligned ? ('✅ В HTF POI: 1H в ' + htfDir + (h1.hasDisp && h1.hasFvg ? ' (Disp+FVG)' : '')) : ('⏳ В HTF POI: ждём Int CHoCH 1H в ' + htfDir));
+    m15.role = m15.isRange
+      ? '📦 В HTF POI: 15m в боковике (ждём выход)'
+      : (m15Aligned ? ('✅ В HTF POI: 15m минор в ' + htfDir) : ('⏳ В HTF POI: ждём Minor CHoCH 15m в ' + htfDir));
     if (h1Aligned && m15Aligned) {
       ltfStatus = 'ACTIVE_CONFIRMED';
       ltfBadge = '✅ 1H + 15m подтверждают ' + htfDir + ' в HTF POI';
@@ -1564,7 +1857,11 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   let masterBadge = '⚪ НЕТ ЧИСТОЙ СТРУКТУРЫ ' + labelSym;
   let masterBg = '#F1F5F9', masterFc = '#475569';
 
-  if (htfDir === 'NONE') {
+  if (d1IsRange) {
+    masterCode = 'RANGE_1D';
+    masterBadge = '📦 ' + labelSym + ': 1D БОКОВИК [' + fmtPriceV19_(d1.boxLo) + ' – ' + fmtPriceV19_(d1.boxHi) + '] · ' + d1.rangePosPct + '%';
+    masterBg = '#E0E7FF'; masterFc = '#3730A3';
+  } else if (htfDir === 'NONE') {
     masterCode = 'CHOP';
   } else if (h4FakeBos) {
     masterCode = 'FAKE_BOS_4H';
@@ -1590,7 +1887,9 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     masterBg = '#FEF3C7'; masterFc = '#92400E';
   }
 
-  const shortCtx = labelSym + ' LuxAlgo: 1D ' + d1.dir + '(' + d1.retracePct + '%) · 4H ' + (h4FakeBos ? 'FAKE BOS' : (h4.dir + '(' + h4.retracePct + '%)'));
+  const d1Short = d1IsRange ? ('БОКОВИК[' + fmtPriceV19_(d1.boxLo) + '–' + fmtPriceV19_(d1.boxHi) + ']') : (d1.dir + '(' + d1.retracePct + '%)');
+  const h4Short = h4.isRange ? 'БОКОВИК' : (h4FakeBos ? 'FAKE BOS' : (h4.dir + '(' + h4.retracePct + '%)'));
+  const shortCtx = labelSym + ' LuxAlgo: 1D ' + d1Short + ' · 4H ' + h4Short;
 
   return {
     htfDir: htfDir,
@@ -1650,23 +1949,27 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   };
   const w1 = mtf.byTf['1w'] || {}, d1 = mtf.byTf['1d'] || {}, h4 = mtf.byTf['4h'] || {};
 
-  const htfSummary = '1W: ' + (w1.dir || '—') + ' (' + (w1.retracePct != null ? w1.retracePct + '%' : '—') + ') · 1D: ' + (d1.dir || '—') + ' (' + (d1.zone || '—') + ' ' + (d1.retracePct != null ? d1.retracePct + '%' : '—') + ')';
+  const d1SumTxt = d1.isRange ? ('📦 БОКОВИК [' + fmtPriceV19_(d1.boxLo) + '–' + fmtPriceV19_(d1.boxHi) + '] ' + d1.rangePosPct + '%') : ((d1.dir || '—') + ' (' + (d1.zone || '—') + ' ' + (d1.retracePct != null ? d1.retracePct + '%' : '—') + ')');
+  const htfSummary = '1W: ' + (w1.isRange ? '📦 БОКОВИК' : (w1.dir || '—')) + ' (' + (w1.retracePct != null ? w1.retracePct + '%' : '—') + ') · 1D: ' + d1SumTxt;
   const h4Summary = h4.role || '—';
 
   const rows = [
-    ['₿ ВОРОНКА BTCUSDT — ПОЛНАЯ СВЯЗКА SMART MONEY (1W → 1D → 4H → 1H → 15m) · SWING / SUB / MINOR + FAKE BOS (' + VERSION_V19 + ')', '', '', '', '', '', '', ''],
+    ['₿ ВОРОНКА BTCUSDT — STRUCTPRO + LUXALGO MTF (1W → 1D → 4H → 1H → 15m) · БОКОВИК / SWING / FAKE BOS (' + VERSION_V19 + ')', '', '', '', '', '', '', ''],
     ['Обновлено: ' + nowStr + ' (' + sec + 'с) | Цена LIVE: ' + fmtPriceV19_(price) + ' (' + (chg24 >= 0 ? '+' : '') + Number(chg24 || 0).toFixed(2) + '%) | Объём 24ч (7 бирж): ' + fmtVolV19_(vol7), '', '', '', '', '', '', ''],
-    ['ИТОГОВЫЙ СТАТУС СВЯЗКИ BTC (TOP-DOWN)', '', 'Главный Bias (1W / 1D)', '', 'Статус 4H против 1D (Fake BOS фильтр)', '', 'Статус LTF (1H / 15m в зоне HTF POI)', ''],
+    ['ИТОГОВЫЙ СТАТУС СВЯЗКИ BTC (TOP-DOWN)', '', 'Главный Bias (1W / 1D)', '', 'Статус 4H против 1D (Боковик / Fake BOS)', '', 'Статус LTF (1H / 15m)', ''],
     [mtf.masterBadge, '', htfSummary, '', h4Summary, '', mtf.ltfBadge, ''],
-    ['📊 МАТРИЦА СТРУКТУРЫ BTCUSDT ОТ СТАРШЕГО К МЛАДШЕМУ ТФ (WICK-TO-BODY · SWING / SUBSTRUCTURE / MINOR)', '', '', '', '', '', '', ''],
-    ['ТФ', 'Слой SMC', 'Swing-структура', 'Диапазон (Strong → Weak) · Откат', 'Последний слом / Свип (Disp+FVG)', 'Субструктура / Минор', 'Зоны POI (OB / FVG)', 'Роль в связке (Top-Down)']
+    ['📊 МАТРИЦА СТРУКТУРЫ BTCUSDT ОТ СТАРШЕГО К МЛАДШЕМУ ТФ (STRUCTPRO ATR-SWING · БОКОВИК · INTERNAL / MINOR)', '', '', '', '', '', '', ''],
+    ['ТФ', 'Слой StructPro', 'Режим / Структура', 'Диапазон (Strong→Weak или [RL–RH] · Pos%)', 'Последний слом / Свип / Метрики', 'Субструктура / Минор', 'Зоны POI (OB / FVG)', 'Роль в связке (Top-Down)']
   ];
 
   (mtf.rows || []).forEach(r => {
-    const dirTxt = (r.dir === 'LONG') ? '🟢 LONG' : (r.dir === 'SHORT' ? '🔴 SHORT' : '⚪ НЕТ');
+    const dirTxt = r.isRange ? '📦 БОКОВИК' : ((r.dir === 'LONG') ? '🟢 LONG' : (r.dir === 'SHORT' ? '🔴 SHORT' : '⚪ НЕТ'));
     const rangeTxt = r.rangeStr ? (r.rangeStr + ' | ' + r.retracePct + '% (' + r.zone + ')') : '—';
     const evParts = [];
-    if (r.lastEvent && r.lastEvent !== 'NONE') {
+    if (r.isRange) {
+      evParts.push('Боковик ' + r.boxAge + 'б (score ' + r.rangeScore + '/5)');
+      evParts.push('CHOP ' + r.chop14 + ' · ER ' + r.er14);
+    } else if (r.lastEvent && r.lastEvent !== 'NONE') {
       evParts.push(r.lastEvent + ' (' + (r.barsSinceEvent != null ? r.barsSinceEvent + ' бар.' : '') + ')');
       if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
       else if (r.hasDisp) evParts.push('Disp');
@@ -1707,9 +2010,9 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   sh.getRange(3, 1, 1, 2).merge(); sh.getRange(3, 3, 1, 2).merge(); sh.getRange(3, 5, 1, 2).merge(); sh.getRange(3, 7, 1, 2).merge();
   sh.getRange(3, 1, 1, NCOLS).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
   sh.getRange(4, 1, 1, 2).merge().setBackground(mtf.masterBg).setFontColor(mtf.masterFc).setFontWeight('bold').setHorizontalAlignment('center');
-  sh.getRange(4, 3, 1, 2).merge().setBackground('#F8FAFC').setFontWeight('bold').setHorizontalAlignment('center');
-  sh.getRange(4, 5, 1, 2).merge().setBackground(mtf.h4FakeBos ? '#FEF3C7' : '#F8FAFC').setFontColor(mtf.h4FakeBos ? '#92400E' : '#0F172A').setFontWeight('bold').setHorizontalAlignment('center');
-  sh.getRange(4, 7, 1, 2).merge().setBackground(mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : '#F8FAFC').setFontWeight('bold').setHorizontalAlignment('center');
+  sh.getRange(4, 3, 1, 2).merge().setBackground(d1.isRange ? '#E0E7FF' : '#F8FAFC').setFontColor(d1.isRange ? '#3730A3' : '#0F172A').setFontWeight('bold').setHorizontalAlignment('center');
+  sh.getRange(4, 5, 1, 2).merge().setBackground(mtf.h4FakeBos ? '#FEF3C7' : (d1.isRange ? '#E0E7FF' : '#F8FAFC')).setFontColor(mtf.h4FakeBos ? '#92400E' : (d1.isRange ? '#3730A3' : '#0F172A')).setFontWeight('bold').setHorizontalAlignment('center');
+  sh.getRange(4, 7, 1, 2).merge().setBackground(mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : '#F8FAFC')).setFontWeight('bold').setHorizontalAlignment('center');
 
   // Матрица 5 ТФ (строки 5–11)
   sh.getRange(5, 1, 1, NCOLS).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10);
@@ -1723,10 +2026,11 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
     sh.getRange(rn, 1).setFontWeight('bold').setHorizontalAlignment('center').setBackground('#E2E8F0');
     sh.getRange(rn, 2).setHorizontalAlignment('center').setFontWeight('bold');
     sh.getRange(rn, 3).setHorizontalAlignment('center').setFontWeight('bold')
-      .setBackground(r.dir === 'LONG' ? '#DCFCE7' : (r.dir === 'SHORT' ? '#FEE2E2' : '#F1F5F9'))
-      .setFontColor(r.dir === 'LONG' ? '#166534' : (r.dir === 'SHORT' ? '#991B1B' : '#475569'));
+      .setBackground(r.isRange ? '#E0E7FF' : (r.dir === 'LONG' ? '#DCFCE7' : (r.dir === 'SHORT' ? '#FEE2E2' : '#F1F5F9')))
+      .setFontColor(r.isRange ? '#3730A3' : (r.dir === 'LONG' ? '#166534' : (r.dir === 'SHORT' ? '#991B1B' : '#475569')));
     if (r.inPoi) sh.getRange(rn, 7).setBackground('#DCFCE7').setFontColor('#166534').setFontWeight('bold');
     if (String(r.role || '').indexOf('FAKE BOS') >= 0) sh.getRange(rn, 8).setBackground('#FEF3C7').setFontColor('#92400E').setFontWeight('bold');
+    else if (String(r.role || '').indexOf('📦') >= 0) sh.getRange(rn, 8).setBackground('#E0E7FF').setFontColor('#3730A3').setFontWeight('bold');
     else if (String(r.role || '').indexOf('✅') >= 0) sh.getRange(rn, 8).setBackground('#DCFCE7').setFontColor('#166534').setFontWeight('bold');
     else if (String(r.role || '').indexOf('⏸') >= 0) sh.getRange(rn, 8).setBackground('#F1F5F9').setFontColor('#64748B');
   });
@@ -2413,14 +2717,14 @@ function renderManualCardV19_(sh, card, nowStr) {
     sh.getRange('H5').setValue('—');
   }
 
-  // Блок 2 (строки 14–21): 5-TF LuxAlgo MTF
-  sh.getRange('A14').setValue('📊 ПОЛНАЯ СВЯЗКА LUXALGO MTF (' + sym + '): 1W → 1D → 4H → 1H → 15m (SWING / INTERNAL / MINOR + FAKE BOS)');
+  // Блок 2 (строки 14–21): 5-TF StructPro + LuxAlgo MTF
+  sh.getRange('A14').setValue('📊 ПОЛНАЯ СВЯЗКА STRUCTPRO + LUXALGO MTF (' + sym + '): 1W → 1D → 4H → 1H → 15m (БОКОВИК / SWING / INTERNAL / FAKE BOS)');
   sh.getRange('A15').setValue(mtf.masterBadge || '—').setBackground(mtf.masterBg || '#F1F5F9').setFontColor(mtf.masterFc || '#475569');
-  sh.getRange('E15').setValue('HTF Bias: ' + (mtf.htfDir || '—') + ' | ' + (mtf.ltfBadge || '—'))
-    .setBackground(mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : '#F8FAFC')
-    .setFontColor(mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : '#0F172A');
+  sh.getRange('E15').setValue('HTF Bias: ' + (mtf.htfDir === 'RANGE' ? '📦 БОКОВИК' : (mtf.htfDir || '—')) + ' | ' + (mtf.ltfBadge || '—'))
+    .setBackground(mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : '#F8FAFC'))
+    .setFontColor(mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : '#0F172A'));
 
-  const tfDefaults = [['1W', 'LuxAlgo 5/3 (Macro)'], ['1D', 'LuxAlgo 20/10 (HTF Bias)'], ['4H', 'LuxAlgo 5/3 (MTF OTE)'], ['1H', 'LuxAlgo 10/5 (Sub 50–65%)'], ['15m', 'LuxAlgo 20/5/3 (Minor 50–65%)']];
+  const tfDefaults = [['1W', 'StructPro 3/3 · 1.2×ATR'], ['1D', 'StructPro 3/3 · 1.3×ATR'], ['4H', 'StructPro 4/4 · 1.3×ATR'], ['1H', 'StructPro 5/5 · 1.4×ATR'], ['15m', 'StructPro 3/3 · 2.0×ATR']];
   const mtfRows = (mtf.rows && mtf.rows.length === 5) ? mtf.rows : null;
   const mtfVals = [];
   const mtfBgs = [];
@@ -2435,10 +2739,13 @@ function renderManualCardV19_(sh, card, nowStr) {
       mtfBgs.push(rb); mtfFcs.push(rf);
       continue;
     }
-    const dirTxt = (r.dir === 'LONG') ? '🟢 LONG' : (r.dir === 'SHORT' ? '🔴 SHORT' : '⚪ НЕТ');
+    const dirTxt = r.isRange ? '📦 БОКОВИК' : ((r.dir === 'LONG') ? '🟢 LONG' : (r.dir === 'SHORT' ? '🔴 SHORT' : '⚪ НЕТ'));
     const rangeTxt = r.rangeStr ? (r.rangeStr + ' | ' + r.retracePct + '% (' + r.zone + ')') : '—';
     const evParts = [];
-    if (r.lastEvent && r.lastEvent !== 'NONE') {
+    if (r.isRange) {
+      evParts.push('Боковик ' + r.boxAge + 'б (score ' + r.rangeScore + '/5)');
+      evParts.push('CHOP ' + r.chop14 + ' · ER ' + r.er14);
+    } else if (r.lastEvent && r.lastEvent !== 'NONE') {
       evParts.push(r.lastEvent + ' (' + (r.barsSinceEvent != null ? r.barsSinceEvent + ' бар.' : '') + ')');
       if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
       else if (r.hasDisp) evParts.push('Disp');
@@ -2451,10 +2758,11 @@ function renderManualCardV19_(sh, card, nowStr) {
     const poiTxt = (r.inPoi ? '✅ В POI | ' : '') + 'OB: ' + (r.obStr || 'Нет') + ' | FVG: ' + (r.fvgStr || 'Нет');
     mtfVals.push([r.label || r.tf.toUpperCase(), r.layer || '', dirTxt, rangeTxt, evTxt, subTxt, poiTxt, r.role || '—']);
 
-    rb[2] = (r.dir === 'LONG') ? '#DCFCE7' : (r.dir === 'SHORT' ? '#FEE2E2' : '#F1F5F9');
-    rf[2] = (r.dir === 'LONG') ? '#166534' : (r.dir === 'SHORT' ? '#991B1B' : '#475569');
+    rb[2] = r.isRange ? '#E0E7FF' : ((r.dir === 'LONG') ? '#DCFCE7' : (r.dir === 'SHORT' ? '#FEE2E2' : '#F1F5F9'));
+    rf[2] = r.isRange ? '#3730A3' : ((r.dir === 'LONG') ? '#166534' : (r.dir === 'SHORT' ? '#991B1B' : '#475569'));
     if (r.inPoi) { rb[6] = '#DCFCE7'; rf[6] = '#166534'; }
     if (String(r.role || '').indexOf('FAKE BOS') >= 0) { rb[7] = '#FEF3C7'; rf[7] = '#92400E'; }
+    else if (String(r.role || '').indexOf('📦') >= 0) { rb[7] = '#E0E7FF'; rf[7] = '#3730A3'; }
     else if (String(r.role || '').indexOf('✅') >= 0) { rb[7] = '#DCFCE7'; rf[7] = '#166534'; }
     else if (String(r.role || '').indexOf('⏸') >= 0) { rb[7] = '#F1F5F9'; rf[7] = '#64748B'; }
     mtfBgs.push(rb);

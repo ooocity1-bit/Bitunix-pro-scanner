@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 28;
+const TOTAL = 30;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -323,9 +323,9 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
 
 // Тест 24 (SanchoDT Fake BOS + LuxAlgo MTF): 1D SHORT в Discount (<50%) + 4H сломалась в LONG -> FAKE_BOS_4H
 {
-  const w1Bars = buildBarsFromPivots([100, 75, 88, 50, 62, 58], 18, 0.5);
-  const d1Bars = buildBarsFromPivots([100, 75, 88, 50, 62, 58], 26, 0.5);
-  const h4Bars = buildBarsFromPivots([50, 56, 52, 60, 56, 63, 58], 38, 0.2);
+  const w1Bars = buildBarsFromPivots([100, 75, 88, 50], 18, 0.5).concat(buildBarsFromPivots([50, 58], 3, 0.5));
+  const d1Bars = buildBarsFromPivots([100, 75, 88, 50], 26, 0.5).concat(buildBarsFromPivots([50, 58], 4, 0.5));
+  const h4Bars = buildBarsFromPivots([50, 56, 52, 60, 56, 63, 58], 10, 0.2);
   const mtf = ctx.buildBtcMtfChainV19_({ '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h4Bars, '15m': h4Bars }, 58, cfg);
   assert.strictEqual(mtf.byTf['1d'].dir, 'SHORT');
   assert.strictEqual(mtf.byTf['4h'].dir, 'LONG');
@@ -336,14 +336,15 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
 
 // Тест 25 (LTF Gating + LuxAlgo MTF): Вне HTF POI -> LTF неактивен; внутри HTF POI с синхронным 1H/15m -> FULL_SYNC_POI
 {
-  const w1Bars = buildBarsFromPivots([100, 125, 112, 160, 152], 18, 0.5);
-  const d1Bars = buildBarsFromPivots([100, 125, 112, 160, 152], 26, 0.5);
-  const h4Bars = buildBarsFromPivots([100, 125, 112, 160, 152], 38, 0.5);
-  const h1Bars = buildBarsFromPivots([120, 132, 125, 140, 134, 136], 38, 0.3);
-  const mtfOut = ctx.buildBtcMtfChainV19_({ '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h1Bars, '15m': h1Bars }, 154, cfg);
+  const w1Bars = buildBarsFromPivots([100, 125, 112, 160], 18, 0.5).concat(buildBarsFromPivots([160, 152], 3, 0.5));
+  const d1Bars = buildBarsFromPivots([100, 125, 112, 160], 26, 0.5).concat(buildBarsFromPivots([160, 152], 4, 0.5));
+  const h4Bars = buildBarsFromPivots([100, 125, 112, 160], 14, 0.5).concat(buildBarsFromPivots([160, 152], 4, 0.5));
+  const h1Bars = buildBarsFromPivots([120, 132, 125, 140], 14, 0.3).concat(buildBarsFromPivots([140, 136], 3, 0.3));
+  const m15Bars = buildBarsFromPivots([120, 132, 125, 140], 22, 0.3).concat(buildBarsFromPivots([140, 136], 3, 0.3));
+  const mtfOut = ctx.buildBtcMtfChainV19_({ '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h1Bars, '15m': m15Bars }, 154, cfg);
   assert.strictEqual(mtfOut.inHtfPoi, false);
   assert.strictEqual(mtfOut.ltfStatus, 'INACTIVE_OUTSIDE_POI');
-  const mtfIn = ctx.buildBtcMtfChainV19_({ '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h1Bars, '15m': h1Bars }, 130, cfg);
+  const mtfIn = ctx.buildBtcMtfChainV19_({ '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h1Bars, '15m': m15Bars }, 130, cfg);
   assert.strictEqual(mtfIn.inHtfPoi, true);
   assert.strictEqual(mtfIn.ltfStatus, 'ACTIVE_CONFIRMED');
   assert.strictEqual(mtfIn.masterCode, 'FULL_SYNC_POI');
@@ -388,6 +389,31 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(cardErr.hasLink, false, 'Для не-USDT тикера не должно быть ссылки на Bitunix');
   assert.strictEqual(cardErr.cardRows[0].val, '❌ ТОЛЬКО USDT-ФЬЮЧЕРСЫ');
   pass('Manual single-instrument deep-dive card + 5-TF LuxAlgo MTF verified:', cardOk.cardRows[0].val);
+}
+
+// Тест 29 (StructPro v19.7): Детектор 1D БОКОВИКА после импульсного падения (аналог живого BTCUSDT Dec 2026)
+{
+  const downLeg = buildBarsFromPivots([87000, 62000, 72000, 40800], 22, 500);
+  const boxPts = [40800, 51100, 46500, 48700, 42500, 47400, 44400, 49500, 47000];
+  const boxLeg = buildBarsFromPivots(boxPts, 3, 400);
+  const d1Bars = downLeg.concat(boxLeg);
+  const w1Bars = buildBarsFromPivots([87000, 65000, 76000, 40800], 8, 800);
+  const h4Bars = buildBarsFromPivots([42500, 46500, 43800, 47500, 44400, 49500, 47800], 6, 200);
+  const mtf = ctx.buildBtcMtfChainV19_({ '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h4Bars, '15m': h4Bars }, 48200, cfg, 'BTC');
+  assert.strictEqual(mtf.byTf['1d'].isRange, true, '1D обязан определяться как БОКОВИК (RANGE), получено: ' + JSON.stringify(mtf.byTf['1d']));
+  assert.strictEqual(mtf.masterCode, 'RANGE_1D', 'Мастер-статус обязан быть RANGE_1D, получено: ' + mtf.masterCode);
+  assert(mtf.masterBadge.includes('1D БОКОВИК'), 'Бейдж обязан содержать 1D БОКОВИК: ' + mtf.masterBadge);
+  assert.strictEqual(mtf.h4FakeBos, false, 'При 1D БОКОВИКЕ 4H не должен ложно помечаться как FAKE BOS!');
+  pass('StructPro v19.7 1D RANGE (БОКОВИК) detection + Top-Down propagation:', mtf.masterBadge);
+}
+
+// Тест 30 (StructPro v19.7): ATR-фильтр свингов отсекает мелкий шум < 1.3×ATR
+{
+  const noisy = buildBarsFromPivots([100, 120, 118.5, 119.8, 118.2, 119.5, 105, 130], 5, 0.5);
+  const atr = ctx.calcAtr14V19_(noisy);
+  const sw = ctx.extractStrictSwingsV19_(noisy, 3, 3, 1.3, atr);
+  assert(sw.length >= 2 && sw.length <= 5, 'Шумовые микро-свинги < 1.3×ATR должны отсеиваться, осталось: ' + sw.length);
+  pass('StructPro v19.7 ATR-prominence swing pruning verified (swings=' + sw.length + ')');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

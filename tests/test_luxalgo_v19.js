@@ -1,5 +1,5 @@
 /**
- * Автоматические юнит-тесты ядра Bitunix 4H LuxAlgo Structure + POI (v19.3+)
+ * Автоматические юнит-тесты ядра Bitunix 4H LuxAlgo Structure + POI (v19.4+)
  * Запуск: node tests/test_luxalgo_v19.js
  */
 const fs = require('fs');
@@ -11,7 +11,7 @@ const codePath = path.join(__dirname, '..', 'apps_script', 'Код.js');
 const code = fs.readFileSync(codePath, 'utf8');
 
 // 1. Статические инварианты (защита от регрессий)
-assert(!code.includes('V191') && !code.includes('V192'), 'Обнаружены устаревшие ссылки на V191/V192!');
+assert(!code.includes('V191') && !code.includes('V192') && !code.includes('V193'), 'Обнаружены устаревшие ссылки на V191/V192/V193!');
 const baLines = code.split('\n').filter(l => l.includes('breakApart'));
 for (const line of baLines) {
   assert(line.includes('getMaxColumns()'), 'Запрещён частичный breakApart без getMaxColumns(): ' + line);
@@ -21,7 +21,7 @@ assert(code.includes('safeClearSheetV19_'), 'Отсутствует безопа
 const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
-const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 38, poiFibMax: 88 };
+const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
 
 function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const bars = [];
@@ -38,24 +38,24 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   return bars;
 }
 
-// Тест 1: Чистая 4H LONG структура (5 симметричных свингов + BOS телом) + цена в POI
+// Тест 1: Чистая 4H LONG структура (5 свингов, последний = H) + свежий откат в Discount (50–88%)
 {
   const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 162], 10, 0.8);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 155, cfg);
   assert.strictEqual(res.status, 'IN_POI', 'Ожидался IN_POI для чистого LONG, получено: ' + JSON.stringify(res));
   assert.strictEqual(res.dir, 'LONG');
-  assert(res.eff >= 0.35, 'Eff должен быть >= 0.35');
-  console.log('PASS [1/6] Clean LONG in POI:', res.poiLabel, 'Eff=' + res.eff);
+  assert(res.eff >= 0.35 && res.retracePct >= 50);
+  console.log('PASS [1/7] Clean LONG in Discount POI:', res.poiLabel, 'Eff=' + res.eff);
 }
 
-// Тест 2: Чистая 4H SHORT структура (5 симметричных свингов + BOS телом) + цена в POI
+// Тест 2: Чистая 4H SHORT структура (5 свингов, последний = L) + свежий откат в Premium (50–88%)
 {
   const bars = buildBarsFromPivots([200, 175, 188, 150, 168, 115, 138], 10, 0.8);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 145, cfg);
   assert.strictEqual(res.status, 'IN_POI', 'Ожидался IN_POI для чистого SHORT, получено: ' + JSON.stringify(res));
   assert.strictEqual(res.dir, 'SHORT');
-  assert(res.eff >= 0.35, 'Eff должен быть >= 0.35');
-  console.log('PASS [2/6] Clean SHORT in POI:', res.poiLabel, 'Eff=' + res.eff);
+  assert(res.eff >= 0.35 && res.retracePct >= 50);
+  console.log('PASS [2/7] Clean SHORT in Premium POI:', res.poiLabel, 'Eff=' + res.eff);
 }
 
 // Тест 3: Слом защищённого HL -> BROKEN
@@ -63,7 +63,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 162], 10, 0.8);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 125, cfg);
   assert.strictEqual(res.status, 'BROKEN', 'Ожидался BROKEN при пробое HL, получено: ' + JSON.stringify(res));
-  console.log('PASS [3/6] Broken HL rejected:', res.reason);
+  console.log('PASS [3/7] Broken HL rejected:', res.reason);
 }
 
 // Тест 4: Запил / боковик -> CHOP (отсеивается)
@@ -71,23 +71,32 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const bars = buildBarsFromPivots([100, 110, 101, 109, 102, 108, 101], 8, 0.6);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 105, cfg);
   assert(res.status === 'CHOP' || res.status === 'NO_STRUCT', 'Запил должен отсеиваться, получено: ' + JSON.stringify(res));
-  console.log('PASS [4/6] Chop/Sideways rejected:', res.status, res.reason);
+  console.log('PASS [4/7] Chop/Sideways rejected:', res.status, res.reason);
 }
 
-// Тест 5: Двойная вершина (как LINKUSDT 8.084 -> 8.113, +0.36%) -> CHOP (отсеивается!)
+// Тест 5: Двойная вершина (как LINKUSDT 8.084 -> 8.113, +0.36%) -> CHOP
 {
   const bars = buildBarsFromPivots([6.7, 7.2, 6.8, 8.08, 7.47, 8.11, 7.75], 10, 0.03);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 7.77, cfg);
   assert.strictEqual(res.status, 'CHOP', 'Двойная вершина должна отсеиваться как CHOP, получено: ' + JSON.stringify(res));
-  console.log('PASS [5/6] Double-top fake HH rejected:', res.reason);
+  console.log('PASS [5/7] Double-top fake HH rejected:', res.reason);
 }
 
-// Тест 6: Мелкий откат 20% (вне Fib 38–88%) НЕ должен попадать в IN_POI
+// Тест 6: Мелкий откат 40% (ниже 50% Premium/Discount) НЕ попадает в IN_POI
 {
-  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 175], 10, 0.8);
-  const res = ctx.analyze4hLuxAlgoV19_(bars, 175, cfg);
-  assert.strictEqual(res.status, 'STRUCT_WAIT_POI', 'На откате < 38% должен быть STRUCT_WAIT_POI, получено: ' + JSON.stringify(res));
-  console.log('PASS [6/6] Shallow 20% pullback stays WAIT_POI:', res.poiLabel);
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 168], 10, 0.8);
+  const res = ctx.analyze4hLuxAlgoV19_(bars, 164, cfg);
+  assert.strictEqual(res.status, 'STRUCT_WAIT_POI', 'На откате < 50% должен быть STRUCT_WAIT_POI, получено: ' + JSON.stringify(res));
+  console.log('PASS [6/7] Shallow <50% pullback stays WAIT_POI:', res.poiLabel);
 }
 
-console.log('ALL 6 TESTS PASSED!');
+// Тест 7: Регрессия CLOUSDT (SHORT с высоким Eff, но 5-й свинг уже H — отбой от POI уже прошёл) -> STRUCT_WAIT_BOS + свежий invLvl
+{
+  const bars = buildBarsFromPivots([0.060, 0.080, 0.045, 0.055, 0.032, 0.044, 0.039], 10, 0.0005);
+  const res = ctx.analyze4hLuxAlgoV19_(bars, 0.040, cfg);
+  assert.strictEqual(res.status, 'STRUCT_WAIT_BOS', 'Отработанный отбой (sw[4]=H в SHORT) должен давать STRUCT_WAIT_BOS, получено: ' + JSON.stringify(res));
+  assert(res.invLvl < 0.046, 'Инвалидация должна быть свежим LH (~0.0445), а не старым 0.055! Получено: ' + res.invLvl);
+  console.log('PASS [7/7] CLOUSDT post-bounce rejected from IN_POI:', res.status, 'freshInv=' + res.invLvl.toFixed(5));
+}
+
+console.log('ALL 7 TESTS PASSED!');

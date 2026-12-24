@@ -1,5 +1,5 @@
 /**
- * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.3
+ * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.4
  * (ВОРОНКА BTC + 4H LONG POI + 4H SHORT POI + ПРОВЕРКА ВХОДА · 0 СИГНАЛОВ · ANTI-CHOP)
  *
  * Что оставлено в таблице (6 рабочих вкладок, всё лишнее удаляется автоматически):
@@ -13,7 +13,7 @@
  * 100% бесплатно и автономно в Google Apps Script (авто-скан каждые 30 мин, ~62% бесплатной квоты, без ПК и GitHub).
  */
 
-const VERSION_V19 = 'v19.3';
+const VERSION_V19 = 'v19.4';
 
 const TAB_BTC_V19 = '₿ BTC 4H (Структура + POI)';
 const TAB_LONG_POI_V19 = '🟢 4H LONG (Зона POI)';
@@ -53,15 +53,15 @@ const TRADFI_SET_V19 = {
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🧭 Структура 4H LuxAlgo ' + VERSION_V19)
-    .addItem('🚀 Запустить v19.3 (очистить лишнее + BTC + скан 4H POI + авто 30 мин)', 'setupAndRunV193')
-    .addItem('🔄 Сканировать BTC + 4H структуру (POI) сейчас', 'scan4hPoiMenuV193')
+    .addItem('🚀 Запустить v19.4 (очистить лишнее + BTC + скан 4H POI + авто 30 мин)', 'setupAndRunV194')
+    .addItem('🔄 Сканировать BTC + 4H структуру (POI) сейчас', 'scan4hPoiMenuV194')
     .addSeparator()
-    .addItem('🎯 Проверить МОИ ВХОДЫ сейчас', 'checkManualEntriesMenuV193')
-    .addItem('🗑 Очистить список входов', 'clearManualEntriesMenuV193')
+    .addItem('🎯 Проверить МОИ ВХОДЫ сейчас', 'checkManualEntriesMenuV194')
+    .addItem('🗑 Очистить список входов', 'clearManualEntriesMenuV194')
     .addSeparator()
-    .addItem('📡 Обновить РЫНОК LIVE (все пары + 7 бирж)', 'refreshLiveMarketMenuV193')
-    .addItem('⚙️ Сбросить НАСТРОЙКИ по умолчанию', 'resetSettingsMenuV193')
-    .addItem('⏹ Остановить авто-скан (30 мин)', 'stopAllTriggersV193')
+    .addItem('📡 Обновить РЫНОК LIVE (все пары + 7 бирж)', 'refreshLiveMarketMenuV194')
+    .addItem('⚙️ Сбросить НАСТРОЙКИ по умолчанию', 'resetSettingsMenuV194')
+    .addItem('⏹ Остановить авто-скан (30 мин)', 'stopAllTriggersV194')
     .addToUi();
 }
 
@@ -196,31 +196,34 @@ function ensureSettingsTabV19_(ss, forceReset) {
       try {
         const a4 = String(sh.getRange('A4').getValue() || '');
         if (a4.indexOf('Длина свинга LuxAlgo') >= 0) {
-          savedVals = sh.getRange('B4:B11').getValues().map(r => r[0]);
+          const nSaved = sh.getLastRow() >= 12 ? 9 : 8;
+          savedVals = sh.getRange(4, 2, nSaved, 1).getValues().map(r => r[0]);
         }
       } catch (e) {}
     }
 
-    safeClearSheetV19_(sh, 11, 3);
+    safeClearSheetV19_(sh, 12, 3);
     const rows = [
       ['⚙️ НАСТРОЙКИ СКАНЕРА 4H LUXALGO STRUCTURE + POI + BTC (' + VERSION_V19 + ')', '', ''],
       ['Меняй числа/переключатели в жёлтой колонке B — следующий скан сразу применит новые правила.', '', ''],
       ['Параметр', 'Значение', 'Пояснение и допустимый диапазон'],
       ['1. Длина свинга LuxAlgo (4H)', 5, 'Симметричный пивот LuxAlgo = 5 свечей слева и справа (от 3 до 12) на закрытых 4H свечах.'],
-      ['2. Мин. объём 24ч (7 бирж, $)', 500000, 'Отсекает неликвид (<$500K/24ч). Поставь 0, чтобы видеть все пары без фильтра объёма.'],
+      ['2. Мин. объём 24ч (7 бирж, $)', 500000, 'Суммарный объём по 7 биржам. Поставь 0, чтобы отключить.'],
       ['3. Мин. чистота структуры (Anti-Chop)', 0.35, 'Направленность 5 свингов (0.20–0.65). Стандарт 0.35 жёстко отсеивает запилы, клинья и боковики.'],
-      ['4. Зона POI Fib — мин. откат (%)', 38, 'Начало зоны интереса (от 20% до 70%). Стандарт: 38% (Fib 0.382) или 50% / 62% (OTE).'],
-      ['5. Зона POI Fib — макс. откат (%)', 88, 'Граница зоны интереса перед инвалидацией HL/LH (от 50% до 95%). Стандарт: 88% (Fib 0.886).'],
+      ['4. Зона POI Fib — мин. откат (%)', 50, 'Начало зоны интереса Premium/Discount (от 38% до 70%). Стандарт: 50% (равновесие) или 62% (OTE).'],
+      ['5. Зона POI Fib — макс. откат (%)', 88, 'Граница зоны интереса перед инвалидацией HL/LH (от 60% до 95%). Стандарт: 88% (Fib 0.886).'],
       ['6. Кол-во пар для авто-скана (топ по объёму)', 250, 'Сколько ликвидных OPEN USDT-пар сканировать каждые 30 мин (30–350; 250 = 62% бесплатной квоты).'],
       ['7. Уведомления на почту при появлении в POI', 'НЕТ', 'ДА = слать письмо, когда новая пара (или BTC) с чистой 4H структурой заходит в зону POI.'],
-      ['8. Email для уведомлений (пусто = твоя почта)', '', 'Оставь пустым для отправки на твой Gmail или укажи другой адрес.']
+      ['8. Email для уведомлений (пусто = твоя почта)', '', 'Оставь пустым для отправки на твой Gmail или укажи другой адрес.'],
+      ['9. Мин. объём 24ч на самом Bitunix ($)', 1000000, 'Отсекает тонкий неликвид на Bitunix (<$1M), даже если на другой бирже разовый выброс объёма.']
     ];
 
-    if (savedVals && savedVals.length === 8) {
-      for (let i = 0; i < 8; i++) {
+    if (savedVals && savedVals.length >= 8) {
+      for (let i = 0; i < Math.min(savedVals.length, 9); i++) {
         if (savedVals[i] !== '' && savedVals[i] !== null && savedVals[i] !== undefined) {
-          // При апгрейде с v19.2 поднимаем старый дефолт minEff=0.25 до нового строгого 0.35
+          // Авто-апгрейд старых дефолтов v19.2/v19.3 до строгих v19.4
           if (i === 2 && Number(savedVals[i]) === 0.25) continue;
+          if (i === 3 && Number(savedVals[i]) === 38) continue;
           rows[i + 3][1] = savedVals[i];
         }
       }
@@ -234,24 +237,26 @@ function ensureSettingsTabV19_(ss, forceReset) {
     sh.getRange(1, 1, 1, 3).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11);
     sh.getRange(2, 1, 1, 3).merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold').setFontSize(9.5);
     sh.getRange(3, 1, 1, 3).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange(4, 1, 8, 1).setBackground('#F8FAFC').setFontWeight('bold');
-    sh.getRange(4, 2, 8, 1).setBackground('#FEF08A').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange(4, 3, 8, 1).setBackground('#FFFFFF').setFontColor('#475569').setFontSize(9.5);
+    sh.getRange(4, 1, 9, 1).setBackground('#F8FAFC').setFontWeight('bold');
+    sh.getRange(4, 2, 9, 1).setBackground('#FEF08A').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(4, 3, 9, 1).setBackground('#FFFFFF').setFontColor('#475569').setFontSize(9.5);
 
     sh.getRange('B4').setNumberFormat('0');
     sh.getRange('B5').setNumberFormat('$#,##0');
     sh.getRange('B6').setNumberFormat('0.00');
     sh.getRange('B7:B8').setNumberFormat('0"%"');
     sh.getRange('B9').setNumberFormat('#,##0');
+    sh.getRange('B12').setNumberFormat('$#,##0');
 
-    // Жёсткая валидация всех 7 управляющих параметров
+    // Жёсткая валидация всех управляющих параметров
     sh.getRange('B4').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(3, 12).setAllowInvalid(false).build());
     sh.getRange('B5').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberGreaterThanOrEqualTo(0).setAllowInvalid(false).build());
     sh.getRange('B6').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(0.20, 0.65).setAllowInvalid(false).build());
-    sh.getRange('B7').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(20, 70).setAllowInvalid(false).build());
-    sh.getRange('B8').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(50, 95).setAllowInvalid(false).build());
+    sh.getRange('B7').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(38, 70).setAllowInvalid(false).build());
+    sh.getRange('B8').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(60, 95).setAllowInvalid(false).build());
     sh.getRange('B9').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(30, 350).setAllowInvalid(false).build());
     sh.getRange('B10').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['ДА', 'НЕТ'], true).setAllowInvalid(false).build());
+    sh.getRange('B12').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberGreaterThanOrEqualTo(0).setAllowInvalid(false).build());
 
     sh.setColumnWidth(1, 340);
     sh.setColumnWidth(2, 160);
@@ -259,7 +264,7 @@ function ensureSettingsTabV19_(ss, forceReset) {
     sh.setRowHeight(1, 30);
     sh.setRowHeight(2, 26);
     sh.setRowHeight(3, 28);
-    sh.setRowHeights(4, 8, 28);
+    sh.setRowHeights(4, 9, 28);
     sh.setFrozenRows(3);
     try {
       const maxC = sh.getMaxColumns();
@@ -273,13 +278,13 @@ function ensureSettingsTabV19_(ss, forceReset) {
 
 function readSettingsV19_(ss) {
   const sh = ensureSettingsTabV19_(ss, false);
-  const v = sh.getRange('B4:B11').getValues().map(r => r[0]);
+  const v = sh.getRange('B4:B12').getValues().map(r => r[0]);
   const num = (x, d) => (x !== '' && x !== null && !isNaN(Number(x))) ? Number(x) : d;
   const yes = x => {
     const s = String(x || '').trim().toUpperCase();
     return s === 'ДА' || s === 'YES' || s === 'TRUE' || s === '1';
   };
-  const fibMin = Math.max(20, Math.min(70, num(v[3], 38)));
+  const fibMin = Math.max(38, Math.min(70, num(v[3], 50)));
   const fibMax = Math.max(fibMin + 10, Math.min(95, num(v[4], 88)));
   return {
     swingLen: Math.max(3, Math.min(12, Math.round(num(v[0], 5)))),
@@ -289,7 +294,8 @@ function readSettingsV19_(ss) {
     poiFibMax: fibMax,
     maxScanPairs: Math.max(30, Math.min(350, Math.round(num(v[5], 250)))),
     emailEnabled: yes(v[6]),
-    emailTo: String(v[7] || '').trim()
+    emailTo: String(v[7] || '').trim(),
+    minBitunixVol24: Math.max(0, num(v[8], 1000000))
   };
 }
 
@@ -626,21 +632,48 @@ function analyze4hLuxAlgoV19_(bars, livePrice, cfg) {
     return { status: 'CHOP', dir: dir, reason: 'Низкая чистота тренда (Eff ' + eff.toFixed(2) + ' < ' + minEff + ')', chain: chainStr, eff: Number(eff.toFixed(2)) };
   }
 
-  // 4. Последний импульс и уровень инвалидации (HL / LH)
-  let impLow, impHigh, impStartIdx, impEndIdx, invLvl;
-  if (dir === 'LONG') {
-    if (sw[4].t === 'H') {
-      impLow = sw[3].p; impHigh = sw[4].p; impStartIdx = sw[3].i; impEndIdx = sw[4].i; invLvl = sw[3].p;
-    } else {
-      impLow = sw[2].p; impHigh = sw[3].p; impStartIdx = sw[2].i; impEndIdx = sw[3].i; invLvl = sw[2].p;
+  // 4. Проверка свежести подхода к POI: 5-й свинг должен быть вершиной импульса (H для LONG, L для SHORT).
+  // Если 5-й свинг уже L (в LONG) или H (в SHORT) — отбой от POI уже произошёл, ждём новый BOS.
+  const isFreshImpulse = (dir === 'LONG') ? (sw[4].t === 'H') : (sw[4].t === 'L');
+  if (!isFreshImpulse) {
+    const freshInv = sw[4].p;
+    for (let k = sw[4].i + 1; k < bars.length; k++) {
+      if (dir === 'LONG' && bars[k].c < freshInv) {
+        return { status: 'BROKEN', dir: dir, reason: 'Слом свежего HL (' + fmtPriceV19_(freshInv) + ') на закрытии 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: freshInv };
+      }
+      if (dir === 'SHORT' && bars[k].c > freshInv) {
+        return { status: 'BROKEN', dir: dir, reason: 'Слом свежего LH (' + fmtPriceV19_(freshInv) + ') на закрытии 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: freshInv };
+      }
     }
-  } else {
-    if (sw[4].t === 'L') {
-      impHigh = sw[3].p; impLow = sw[4].p; impStartIdx = sw[3].i; impEndIdx = sw[4].i; invLvl = sw[3].p;
-    } else {
-      impHigh = sw[2].p; impLow = sw[3].p; impStartIdx = sw[2].i; impEndIdx = sw[3].i; invLvl = sw[2].p;
+    if ((dir === 'LONG' && livePrice <= freshInv) || (dir === 'SHORT' && livePrice >= freshInv)) {
+      return { status: 'BROKEN', dir: dir, reason: 'Цена пробила свежую инвалидацию ' + fmtPriceV19_(freshInv), chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: freshInv };
     }
+    const distFresh = Math.abs((livePrice - freshInv) / livePrice) * 100;
+    return {
+      status: 'STRUCT_WAIT_BOS',
+      dir: dir,
+      inPoi: false,
+      poiLabel: 'Откат отработан (ждём новый BOS)',
+      poiCount: 0,
+      retracePct: null,
+      impBoundsStr: fmtPriceV19_(sw[2].p) + ' → ' + fmtPriceV19_(sw[3].p),
+      invLvl: freshInv,
+      distInvPct: Number(distFresh.toFixed(2)),
+      eff: Number(eff.toFixed(2)),
+      chain: chainStr,
+      oteZoneStr: '—',
+      obZoneStr: '—',
+      fvgZoneStr: '—',
+      hitOte: false, hitOb: false, hitFvg: false,
+      reason: 'Чистая 4H структура, но отбой от ' + sw[4].t + ':' + fmtPriceV19_(freshInv) + ' уже сформирован — ждём новый BOS'
+    };
   }
+
+  // Свежий последний импульс (HL -> HH для LONG, LH -> LL для SHORT)
+  const impStartIdx = sw[3].i, impEndIdx = sw[4].i;
+  const invLvl = sw[3].p;
+  const impLow = (dir === 'LONG') ? sw[3].p : sw[4].p;
+  const impHigh = (dir === 'LONG') ? sw[4].p : sw[3].p;
 
   const impRange = impHigh - impLow;
   if (impRange < 2.0 * atr) {
@@ -660,8 +693,8 @@ function analyze4hLuxAlgoV19_(bars, livePrice, cfg) {
     return { status: 'BROKEN', dir: dir, reason: 'Цена пробила инвалидацию ' + fmtPriceV19_(invLvl), chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: invLvl };
   }
 
-  // 5. Расчёт всех 3 зон POI (с точными ценами)
-  const fibMin = cfg.poiFibMin || 38;
+  // 5. Расчёт всех 3 зон POI (строго в Premium/Discount, по умолчанию 50–88%)
+  const fibMin = cfg.poiFibMin || 50;
   const fibMax = cfg.poiFibMax || 88;
   const retracePct = (dir === 'LONG')
     ? ((impHigh - livePrice) / impRange) * 100
@@ -671,7 +704,7 @@ function analyze4hLuxAlgoV19_(bars, livePrice, cfg) {
   const oteHi = (dir === 'LONG') ? (impHigh - impRange * (fibMin / 100)) : (impLow + impRange * (fibMax / 100));
   const oteZoneStr = fmtPriceV19_(oteLo) + ' – ' + fmtPriceV19_(oteHi);
 
-  // 5B. Истинный 4H Order Block у основания импульса (сначала [impStartIdx .. impStartIdx-3], затем impStartIdx+1)
+  // 5B. Истинный 4H Order Block у основания импульса
   let obBar = null;
   for (let k = impStartIdx; k >= Math.max(0, impStartIdx - 3); k--) {
     if (dir === 'LONG' && bars[k].c < bars[k].o) { obBar = bars[k]; break; }
@@ -683,7 +716,7 @@ function analyze4hLuxAlgoV19_(bars, livePrice, cfg) {
   }
   const obZoneStr = obBar ? (fmtPriceV19_(obBar.l) + ' – ' + fmtPriceV19_(obBar.h)) : 'Нет';
 
-  // 5C. Немитигированный 4H FVG внутри импульса (берём ближайший к livePrice)
+  // 5C. Немитигированный 4H FVG внутри импульса
   let bestFvg = null;
   for (let k = Math.max(2, impStartIdx + 2); k <= Math.min(bars.length - 1, impEndIdx); k++) {
     if (dir === 'LONG' && bars[k].l > bars[k - 2].h) {
@@ -704,14 +737,15 @@ function analyze4hLuxAlgoV19_(bars, livePrice, cfg) {
   }
   const fvgZoneStr = bestFvg ? (fmtPriceV19_(bestFvg.lo) + ' – ' + fmtPriceV19_(bestFvg.hi)) : 'Нет';
 
-  // Проверка попадания live-цены в POI (СТРОГО внутри рабочей глубины отката fibMin..fibMax%)
+  // Проверка попадания live-цены в POI (СТРОГО внутри Premium/Discount fibMin..fibMax%)
   const poiTags = [];
   const inPullbackZone = (livePrice > impLow && livePrice < impHigh && retracePct >= fibMin && retracePct <= fibMax);
   let hitOte = false, hitOb = false, hitFvg = false;
 
   if (inPullbackZone) {
     hitOte = true;
-    poiTags.push('OTE/Fib ' + Math.round(retracePct) + '%');
+    const zoneName = (dir === 'LONG') ? 'Discount' : 'Premium';
+    poiTags.push('Fib ' + Math.round(retracePct) + '% (' + zoneName + ')');
     if (obBar) {
       const tol = 0.15 * atr;
       if (livePrice >= obBar.l - tol && livePrice <= obBar.h + tol) {
@@ -732,12 +766,15 @@ function analyze4hLuxAlgoV19_(bars, livePrice, cfg) {
   const impBoundsStr = (dir === 'LONG')
     ? (fmtPriceV19_(impLow) + ' → ' + fmtPriceV19_(impHigh))
     : (fmtPriceV19_(impHigh) + ' → ' + fmtPriceV19_(impLow));
+  const poiLabelStr = poiTags.length
+    ? ((poiTags.length >= 2 ? '🔥 ' : '') + poiTags.join(' + '))
+    : ('Вне POI (откат ' + Math.round(retracePct) + '%)');
 
   return {
     status: poiTags.length ? 'IN_POI' : 'STRUCT_WAIT_POI',
     dir: dir,
     inPoi: poiTags.length > 0,
-    poiLabel: poiTags.length ? poiTags.join(' + ') : ('Вне POI (откат ' + Math.round(retracePct) + '%)'),
+    poiLabel: poiLabelStr,
     poiCount: poiTags.length,
     retracePct: Math.round(retracePct),
     impLow: impLow,
@@ -753,7 +790,7 @@ function analyze4hLuxAlgoV19_(bars, livePrice, cfg) {
     hitOte: hitOte,
     hitOb: hitOb,
     hitFvg: hitFvg,
-    reason: poiTags.length ? ('В зоне POI: ' + poiTags.join(' + ')) : ('Чистая 4H структура, ждём откат в POI (' + fibMin + '–' + fibMax + '%)')
+    reason: poiTags.length ? ('В зоне POI: ' + poiLabelStr) : ('Чистая 4H структура, ждём откат в POI (' + fibMin + '–' + fibMax + '%)')
   };
 }
 
@@ -774,8 +811,10 @@ function renderBtcTabV19_(ss, btcItem, btcRes, cfg, nowStr, sec) {
     statusBadge = (btcRes.dir === 'LONG' ? '🟢 BTC В ЗОНЕ POI (ЧИСТАЯ 4H LONG)' : '🔴 BTC В ЗОНЕ POI (ЧИСТАЯ 4H SHORT)');
     stBg = (btcRes.dir === 'LONG') ? '#DCFCE7' : '#FEE2E2';
     stFc = (btcRes.dir === 'LONG') ? '#166534' : '#991B1B';
-  } else if (btcRes.status === 'STRUCT_WAIT_POI') {
-    statusBadge = (btcRes.dir === 'LONG' ? '⏳ BTC 4H LONG — ЖДЁМ ОТКАТ В POI' : '⏳ BTC 4H SHORT — ЖДЁМ ОТКАТ В POI');
+  } else if (btcRes.status === 'STRUCT_WAIT_POI' || btcRes.status === 'STRUCT_WAIT_BOS') {
+    statusBadge = (btcRes.status === 'STRUCT_WAIT_BOS')
+      ? ('⏳ BTC 4H ' + btcRes.dir + ' — ОТБОЙ ОТ POI, ЖДЁМ BOS')
+      : (btcRes.dir === 'LONG' ? '⏳ BTC 4H LONG — ЖДЁМ ОТКАТ В POI' : '⏳ BTC 4H SHORT — ЖДЁМ ОТКАТ В POI');
     stBg = '#FEF3C7'; stFc = '#92400E';
   } else if (btcRes.status === 'BROKEN') {
     statusBadge = '❌ СЛОМ 4H СТРУКТУРЫ BTC';
@@ -987,7 +1026,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt) {
     const totalVol24 = t.qv + extSum;
     const obj = { sym: t.sym, mkt: t.mkt, price: t.last, chgPct: t.chgPct, qv: t.qv, totalVol24: totalVol24 };
     if (t.sym === 'BTCUSDT') btcItem = obj;
-    if (totalVol24 < cfg.minVol24 && t.sym !== 'BTCUSDT') return;
+    if (t.sym !== 'BTCUSDT' && (totalVol24 < cfg.minVol24 || t.qv < cfg.minBitunixVol24)) return;
     candidates.push(obj);
   });
 
@@ -1026,10 +1065,11 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt) {
           btcRes = res;
           if (res.status === 'IN_POI') btcCtxText = 'BTC 4H: ' + res.dir + ' (' + res.poiLabel + ', Eff ' + res.eff + ')';
           else if (res.status === 'STRUCT_WAIT_POI') btcCtxText = 'BTC 4H: ' + res.dir + ' (вне POI, откат ' + res.retracePct + '%)';
+          else if (res.status === 'STRUCT_WAIT_BOS') btcCtxText = 'BTC 4H: ' + res.dir + ' (ждём новый BOS)';
           else btcCtxText = 'BTC 4H: Запил / Нет 5 свингов';
         }
 
-        if (res.status === 'IN_POI' && item.totalVol24 >= cfg.minVol24) {
+        if (res.status === 'IN_POI' && item.totalVol24 >= cfg.minVol24 && item.qv >= cfg.minBitunixVol24) {
           const rowObj = Object.assign({ sym: item.sym, mkt: item.mkt, price: item.price, totalVol24: item.totalVol24 }, res);
           if (res.dir === 'LONG') longPoi.push(rowObj);
           else if (res.dir === 'SHORT') shortPoi.push(rowObj);
@@ -1216,6 +1256,7 @@ function evaluateSingleManualV19_(sym, dir, cfg, extMap, btcCtxCache) {
         const bRes = analyze4hLuxAlgoV19_(bBars, btcP, cfg);
         if (bRes.status === 'IN_POI') btcCtxCache.text = 'BTC 4H: ' + bRes.dir + ' (' + bRes.poiLabel + ')';
         else if (bRes.status === 'STRUCT_WAIT_POI') btcCtxCache.text = 'BTC 4H: ' + bRes.dir + ' (откат ' + bRes.retracePct + '%)';
+        else if (bRes.status === 'STRUCT_WAIT_BOS') btcCtxCache.text = 'BTC 4H: ' + bRes.dir + ' (ждём новый BOS)';
         else btcCtxCache.text = 'BTC 4H: Запил / Нет 5 свингов';
       } else {
         btcCtxCache.text = 'BTC 4H: —';
@@ -1262,10 +1303,10 @@ function evaluateSingleManualV19_(sym, dir, cfg, extMap, btcCtxCache) {
   if (a.status === 'IN_POI' && a.dir === dir) {
     verdict = '✅ В ЗОНЕ POI (ЧИСТАЯ 4H)';
     vBg = '#DCFCE7'; vFc = '#166534';
-  } else if (a.status === 'STRUCT_WAIT_POI' && a.dir === dir) {
-    verdict = '⏳ СТРУКТУРА ЕСТЬ, ЖДИ POI';
+  } else if ((a.status === 'STRUCT_WAIT_POI' || a.status === 'STRUCT_WAIT_BOS') && a.dir === dir) {
+    verdict = (a.status === 'STRUCT_WAIT_BOS') ? '⏳ ОТБОЙ ОТ POI, ЖДИ BOS' : '⏳ СТРУКТУРА ЕСТЬ, ЖДИ POI';
     vBg = '#FEF3C7'; vFc = '#92400E';
-  } else if ((a.status === 'IN_POI' || a.status === 'STRUCT_WAIT_POI') && a.dir !== dir) {
+  } else if ((a.status === 'IN_POI' || a.status === 'STRUCT_WAIT_POI' || a.status === 'STRUCT_WAIT_BOS') && a.dir !== dir) {
     verdict = '❌ ПРОТИВ 4H (СТРУКТУРА ' + a.dir + ')';
     vBg = '#FEE2E2'; vFc = '#991B1B';
   } else if (a.status === 'BROKEN') {
@@ -1473,16 +1514,16 @@ function cleanupAndOrderTabsV19_(ss) {
   return removed;
 }
 
-function setupAndRunV193() {
+function setupAndRunV194() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ss.toast('Удаляю лишние вкладки, настраиваю BTC + 4H POI (v19.3) и запускаю скан...', '🚀 Запуск ' + VERSION_V19, 10);
+  ss.toast('Удаляю лишние вкладки, настраиваю BTC + 4H POI (v19.4) и запускаю скан...', '🚀 Запуск ' + VERSION_V19, 10);
 
   // Удаляем ВСЕ старые триггеры
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
 
-  // Чистые триггеры v19.3: авто-скан каждые 30 мин + авто-проверка при правке 🎯 ПРОВЕРКА ВХОДА
-  ScriptApp.newTrigger('tickScan4hPoi30mV193').timeBased().everyMinutes(30).create();
-  ScriptApp.newTrigger('onEditV193').forSpreadsheet(ss).onEdit().create();
+  // Чистые триггеры v19.4: авто-скан каждые 30 мин + авто-проверка при правке 🎯 ПРОВЕРКА ВХОДА
+  ScriptApp.newTrigger('tickScan4hPoi30mV194').timeBased().everyMinutes(30).create();
+  ScriptApp.newTrigger('onEditV194').forSpreadsheet(ss).onEdit().create();
 
   const removed = cleanupAndOrderTabsV19_(ss);
   const res = run4hPoiScanV19_(ss, true, true);
@@ -1503,14 +1544,14 @@ function setupAndRunV193() {
   );
 }
 
-function scan4hPoiMenuV193() {
+function scan4hPoiMenuV194() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ss.toast('Сканирую BTC + 4H структуру LuxAlgo (5 симметричных свингов + BOS телом) + POI...', '🔄 Скан 4H POI', 8);
+  ss.toast('Сканирую BTC + чистую 4H структуру LuxAlgo + свежий вход в POI (50–88%)...', '🔄 Скан 4H POI', 8);
   const res = run4hPoiScanV19_(ss, false, true);
   ss.toast('Готово за ' + res.sec + 'с! 🟢 LONG POI: ' + res.longCount + ' · 🔴 SHORT POI: ' + res.shortCount + ' (проверено ' + res.scanned + ' пар).', '✅ Скан 4H завершён', 8);
 }
 
-function refreshLiveMarketMenuV193() {
+function refreshLiveMarketMenuV194() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ss.toast('Обновляю все OPEN пары Bitunix + объём 7 бирж...', '📡 РЫНОК LIVE', 6);
   const tickers = fetchBitunixTickersV19_();
@@ -1519,13 +1560,13 @@ function refreshLiveMarketMenuV193() {
   ss.toast('Обновлено ' + res.count + ' OPEN пар (внешних бирж: ' + ext.okCount + '/6).', '✅ РЫНОК LIVE готов', 6);
 }
 
-function resetSettingsMenuV193() {
+function resetSettingsMenuV194() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSettingsTabV19_(ss, true);
   ss.toast('Вкладка ⚙️ НАСТРОЙКИ сброшена к проверенным значениям по умолчанию.', '✅ Готово', 5);
 }
 
-function checkManualEntriesMenuV193() {
+function checkManualEntriesMenuV194() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ensureManualTabV19_(ss, false);
   ss.setActiveSheet(sh);
@@ -1555,7 +1596,7 @@ function checkManualEntriesMenuV193() {
   ss.toast('Проверено инструментов: ' + checked + '.', '✅ ПРОВЕРКА ВХОДА', 5);
 }
 
-function clearManualEntriesMenuV193() {
+function clearManualEntriesMenuV194() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ensureManualTabV19_(ss, false);
   sh.getRange(MANUAL_FIRST_ROW_V19, 1, MANUAL_MAX_ROWS_V19, 2).clearContent().setBackground('#FEF9C3');
@@ -1563,26 +1604,26 @@ function clearManualEntriesMenuV193() {
   ss.toast('Список очищен.', '🗑 Готово', 4);
 }
 
-function stopAllTriggersV193() {
+function stopAllTriggersV194() {
   let n = 0;
   ScriptApp.getProjectTriggers().forEach(t => { ScriptApp.deleteTrigger(t); n++; });
   SpreadsheetApp.getUi().alert('Все авто-триггеры остановлены (удалено: ' + n + ').');
 }
 
-function tickScan4hPoi30mV193() {
+function tickScan4hPoi30mV194() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return;
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     run4hPoiScanV19_(ss, false, false);
   } catch (e) {
-    Logger.log('tickScan4hPoi30mV193 err: ' + e);
+    Logger.log('tickScan4hPoi30mV194 err: ' + e);
   } finally {
     try { lock.releaseLock(); } catch (le) {}
   }
 }
 
-function onEditV193(e) {
+function onEditV194(e) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(12000)) return;
   try {
@@ -1595,7 +1636,7 @@ function onEditV193(e) {
       handleManualEditV19_(sh, row);
     }
   } catch (err) {
-    Logger.log('onEditV193 err: ' + err);
+    Logger.log('onEditV194 err: ' + err);
   } finally {
     try { lock.releaseLock(); } catch (le) {}
   }

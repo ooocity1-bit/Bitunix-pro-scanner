@@ -675,7 +675,7 @@ function extractUtcDayRefFromBarsV19_(bars, nowMs) {
   for (let i = bars.length - 1; i >= 0; i--) {
     const b = bars[i];
     if (b.ts < today00Utc) {
-      if ((today00Utc - b.ts) <= 86400000 && b.c > 0) return b.c;
+      if ((today00Utc - b.ts) <= 7 * 86400000 && b.c > 0) return b.c;
       break;
     }
   }
@@ -2414,7 +2414,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const nowMs = Date.now();
   const cur4hOpen = Math.floor(nowMs / (240 * 60000)) * (240 * 60000);
   const today00Utc = Math.floor(nowMs / 86400000) * 86400000;
-  const cacheKey = 'STR4H_V195S_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 100) + '_' + cfg.poiFibMin + '_';
+  const cacheKey = 'STR4H_V198U_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 100) + '_' + cfg.poiFibMin + '_';
   const utcRefKey = 'UTC_DAY_REF_V19_' + today00Utc + '_';
   let cachedStates = (!forceKlines) ? (cacheGetChunkedV19_(cacheKey) || {}) : {};
   let utcRefMap = cacheGetChunkedV19_(utcRefKey) || {};
@@ -2427,10 +2427,12 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const toFetch = [];
   const fromCache = [];
   scanList.forEach(item => {
-    if (cachedStates[item.sym]) {
+    const cSt = cachedStates[item.sym];
+    const hasUtc = Boolean(utcRefMap[item.sym] > 0 || (cSt && cSt.utcRef > 0));
+    if (cSt && hasUtc) {
       fromCache.push(item);
-      if (!utcRefMap[item.sym] && cachedStates[item.sym].utcRef > 0) {
-        utcRefMap[item.sym] = cachedStates[item.sym].utcRef;
+      if (!utcRefMap[item.sym] && cSt.utcRef > 0) {
+        utcRefMap[item.sym] = cSt.utcRef;
       }
     } else {
       toFetch.push(item);
@@ -3699,6 +3701,39 @@ function getSidebarDataV195() {
     }
   }
 
+  // Подтягиваем реальные LIVE-цены напрямую с Bitunix (1 быстрый запрос) и считаем % строго от 00:00 UTC
+  let livePriceMap = null;
+  try {
+    const rLive = UrlFetchApp.fetch('https://fapi.bitunix.com/api/v1/futures/market/tickers', { muteHttpExceptions: true });
+    if (rLive && rLive.getResponseCode() === 200) {
+      const jLive = JSON.parse(rLive.getContentText());
+      if ((jLive.code === undefined || Number(jLive.code) === 0) && Array.isArray(jLive.data)) {
+        livePriceMap = {};
+        for (let i = 0; i < jLive.data.length; i++) {
+          const t = jLive.data[i];
+          const s = String(t.symbol || '').toUpperCase();
+          if (!isUsdtFuturesSymV19_(s)) continue;
+          const lp = Number(t.lastPrice || t.last || t.markPrice || 0);
+          if (lp > 0) livePriceMap[s] = lp;
+        }
+      }
+    }
+  } catch (le) {}
+
+  const today00Utc = Math.floor(Date.now() / 86400000) * 86400000;
+  const utcRefMap = cacheGetChunkedV19_('UTC_DAY_REF_V19_' + today00Utc + '_') || {};
+  let utcSyncedCount = 0;
+  for (let i = 0; i < all.length; i++) {
+    const item = all[i];
+    if (livePriceMap && livePriceMap[item.sym] > 0) {
+      item.price = livePriceMap[item.sym];
+    }
+    if (utcRefMap[item.sym] > 0 && item.price > 0) {
+      item.chg = Number(calcUtcDayChgPctV19_(item.price, utcRefMap[item.sym], item.chg).toFixed(2));
+      utcSyncedCount++;
+    }
+  }
+
   const readPoiList = (tabName) => {
     const out = [];
     const sh = ss.getSheetByName(tabName);
@@ -3710,7 +3745,7 @@ function getSidebarDataV195() {
       if (!isUsdtFuturesSymV19_(sym)) continue;
       out.push({
         sym: sym,
-        price: Number(r[2] || 0),
+        price: (livePriceMap && livePriceMap[sym] > 0) ? livePriceMap[sym] : Number(r[2] || 0),
         poiLabel: String(r[3] || ''),
         retrace: Number(r[4] || 0),
         inv: String(r[6] || ''),
@@ -3729,7 +3764,9 @@ function getSidebarDataV195() {
     waitPoi: pipe.waitPoi,
     waitBos: pipe.waitBos,
     buckets: buckets,
-    watchlist: Object.keys(buckets).filter(k => buckets[k] === 'watch')
+    watchlist: Object.keys(buckets).filter(k => buckets[k] === 'watch'),
+    livePricesOk: Boolean(livePriceMap),
+    utcSyncedCount: utcSyncedCount
   };
 }
 

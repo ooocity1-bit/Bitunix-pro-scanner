@@ -179,12 +179,12 @@
     /* Заголовок колонок */
     .col-hdr {
       display: grid;
-      grid-template-columns: 22px 1fr 56px 56px;
+      grid-template-columns: 18px 1fr 62px 50px 44px;
       align-items: center;
-      padding: 4px 8px;
+      padding: 4px 7px;
       border-bottom: 1px solid var(--border);
       color: var(--muted);
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 600;
       background: var(--bg);
     }
@@ -211,9 +211,9 @@
 
     .row {
       display: grid;
-      grid-template-columns: 22px 1fr 56px 56px;
+      grid-template-columns: 18px 1fr 62px 50px 44px;
       align-items: center;
-      padding: 6px 8px;
+      padding: 5px 7px;
       border-bottom: 1px solid rgba(42, 46, 57, 0.45);
       cursor: pointer;
       transition: background 0.08s;
@@ -280,11 +280,21 @@
     .mini-tag.wb { background: var(--amber-bg); color: #fcd34d; }
     .mini-tag.wp { background: rgba(148, 163, 184, 0.22); color: #cbd5e1; }
 
+    .price-cell {
+      text-align: right;
+      font-weight: 600;
+      color: #e2e5ec;
+      font-variant-numeric: tabular-nums;
+      font-size: 10.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     .chg-cell {
       text-align: right;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
-      font-size: 11px;
+      font-size: 10.5px;
     }
     .chg-cell.pos { color: var(--green); }
     .chg-cell.neg { color: var(--red); }
@@ -292,7 +302,7 @@
       text-align: right;
       color: #b2b5be;
       font-variant-numeric: tabular-nums;
-      font-size: 10.5px;
+      font-size: 10px;
     }
 
     .empty-state {
@@ -513,8 +523,9 @@
 
     <div class="col-hdr">
       <span title="Клик по флажку: Посмотреть → Лонг → Шорт → Убрать">⚑</span>
-      <span class="sort-btn" data-sort="sym">Инструмент</span>
-      <span class="sort-btn right" data-sort="chg" title="Изм. % от закрытия дневного бара 00:00 UTC (как в TradingView)">Изм. %</span>
+      <span class="sort-btn" data-sort="sym">Тикер</span>
+      <span class="sort-btn right" data-sort="price" title="Реальная LIVE-цена Bitunix">Цена</span>
+      <span class="sort-btn right" data-sort="chg" title="Изм. % от закрытия дневного бара 00:00 UTC (как в TradingView)">Изм.%</span>
       <span class="sort-btn right active" data-sort="vol">Объём</span>
     </div>
 
@@ -793,6 +804,7 @@
       const dir = state.sortDir;
       arr.sort((a, b) => {
         if (state.sortBy === 'sym') return a.sym.localeCompare(b.sym) * dir;
+        if (state.sortBy === 'price') return ((a.price || 0) - (b.price || 0)) * dir;
         if (state.sortBy === 'chg') return ((a.chg || 0) - (b.chg || 0)) * dir;
         return ((a.vol || 0) - (b.vol || 0)) * dir;
       });
@@ -861,6 +873,7 @@
         row.innerHTML =
           '<button class="' + flagCls + '" data-cycle="' + item.sym + '" title="' + flagTitle + '">⚑</button>' +
           '<div class="sym-cell"><span class="' + dotCls + '"></span><span class="sym-name">' + item.sym + '</span>' + tagHtml + '</div>' +
+          '<div class="price-cell">' + fmtPrice(item.price) + '</div>' +
           '<div class="' + chgCls + '">' + chgStr + '</div>' +
           '<div class="vol-cell">' + fmtVol(item.vol) + '</div>';
 

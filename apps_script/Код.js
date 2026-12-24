@@ -1681,6 +1681,29 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
   const hitFvg = fvg ? (lp >= fvg.lo - 0.10 * atr && lp <= fvg.hi + 0.10 * atr) : false;
   const inPoi = (!rng.isRange) && (inOte || (retracePct >= 45 && retracePct <= 92 && (hitOb || hitFvg)));
 
+  const freshBosMax = opts.freshBosBars || 3;
+  let isFreshBos = false;
+  let freshBosDir = null;
+  let freshBosLvl = null;
+  let freshBosAgo = null;
+  if (!rng.isRange) {
+    const candSw = (sw.lastTag === 'BOS' && sw.barsSinceEvent != null && sw.barsSinceEvent <= freshBosMax)
+      ? { ago: sw.barsSinceEvent, lvl: sw.lastTagLvl, dir: biasDir }
+      : null;
+    const candStrict = (strictBos && strictBos.lastBosIdx >= 0 && strictBos.barsSinceBos <= freshBosMax && strictBos.lastBosDir === biasDir)
+      ? { ago: strictBos.barsSinceBos, lvl: strictBos.lastBosLvl, dir: strictBos.lastBosDir }
+      : null;
+    let bestFresh = null;
+    if (candSw && candStrict) bestFresh = (candSw.ago <= candStrict.ago) ? candSw : candStrict;
+    else bestFresh = candSw || candStrict;
+    if (bestFresh) {
+      isFreshBos = true;
+      freshBosDir = bestFresh.dir;
+      freshBosLvl = bestFresh.lvl;
+      freshBosAgo = bestFresh.ago;
+    }
+  }
+
   const rangeStr = rng.isRange
     ? ('[' + fmtPriceV19_(rng.boxLo) + ' – ' + fmtPriceV19_(rng.boxHi) + '] · EQ ' + fmtPriceV19_(rng.boxEq))
     : (fmtPriceV19_(sw.strongLvl) + ' → ' + fmtPriceV19_(sw.weakLvl));
@@ -1713,6 +1736,11 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     lastEvent: sw.lastTag,
     lastEventLvl: sw.lastTagLvl,
     barsSinceEvent: sw.barsSinceEvent,
+    isFreshBos: isFreshBos,
+    freshBosDir: freshBosDir,
+    freshBosLvl: freshBosLvl,
+    freshBosAgo: freshBosAgo,
+    freshBosMaxBars: freshBosMax,
     hasDisp: sw.hasDisp,
     hasFvg: sw.hasFvg,
     sweep: sw.sweep || intr.sweep || null,
@@ -1742,11 +1770,11 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   const labelSym = symLabel ? String(symLabel).toUpperCase() : 'BTC';
   const h4Swing = Math.max(3, Math.min(10, cfg.swingLen || 5));
   const specs = [
-    { tf: '1w',  label: '1W',  layer: 'StructPro 3/3 · 1.2×ATR',  swingLen: 5,       internalLen: 3,  minorLen: 2, fibMin: 50, fibMax: 79, strictLR: 3, minSwingAtr: 1.2, staleExtBars: 8,  staleBosBars: 12, boxWin: 16 },
-    { tf: '1d',  label: '1D',  layer: 'StructPro 3/3 · 1.3×ATR',  swingLen: 20,      internalLen: 10, minorLen: 3, fibMin: 50, fibMax: 85, strictLR: 3, minSwingAtr: 1.3, staleExtBars: 10, staleBosBars: 14, boxWin: 20 },
-    { tf: '4h',  label: '4H',  layer: 'StructPro 4/4 · 1.3×ATR',  swingLen: h4Swing, internalLen: 3,  minorLen: 2, fibMin: 62, fibMax: 82, strictLR: 4, minSwingAtr: 1.3, staleExtBars: 18, staleBosBars: 26, boxWin: 28 },
-    { tf: '1h',  label: '1H',  layer: 'StructPro 5/5 · 1.4×ATR',  swingLen: 10,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 5, minSwingAtr: 1.4, staleExtBars: 16, staleBosBars: 24, boxWin: 28 },
-    { tf: '15m', label: '15m', layer: 'StructPro 3/3 · 2.0×ATR',  swingLen: 20,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 3, minSwingAtr: 2.0, staleExtBars: 12, staleBosBars: 20, boxWin: 24 }
+    { tf: '1w',  label: '1W',  layer: 'StructPro 3/3 · 1.2×ATR',  swingLen: 5,       internalLen: 3,  minorLen: 2, fibMin: 50, fibMax: 79, strictLR: 3, minSwingAtr: 1.2, staleExtBars: 8,  staleBosBars: 12, boxWin: 16, freshBosBars: 2 },
+    { tf: '1d',  label: '1D',  layer: 'StructPro 3/3 · 1.3×ATR',  swingLen: 20,      internalLen: 10, minorLen: 3, fibMin: 50, fibMax: 85, strictLR: 3, minSwingAtr: 1.3, staleExtBars: 10, staleBosBars: 14, boxWin: 20, freshBosBars: 2 },
+    { tf: '4h',  label: '4H',  layer: 'StructPro 4/4 · 1.3×ATR',  swingLen: h4Swing, internalLen: 3,  minorLen: 2, fibMin: 62, fibMax: 82, strictLR: 4, minSwingAtr: 1.3, staleExtBars: 18, staleBosBars: 26, boxWin: 28, freshBosBars: 3 },
+    { tf: '1h',  label: '1H',  layer: 'StructPro 5/5 · 1.4×ATR',  swingLen: 10,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 5, minSwingAtr: 1.4, staleExtBars: 16, staleBosBars: 24, boxWin: 28, freshBosBars: 3 },
+    { tf: '15m', label: '15m', layer: 'StructPro 3/3 · 2.0×ATR',  swingLen: 20,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictLR: 3, minSwingAtr: 2.0, staleExtBars: 12, staleBosBars: 20, boxWin: 24, freshBosBars: 4 }
   ];
   const byTf = {};
   specs.forEach(sp => {
@@ -1754,7 +1782,8 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
       tf: sp.tf, swingLen: sp.swingLen, internalLen: sp.internalLen, minorLen: sp.minorLen,
       poiFibMin: sp.fibMin, poiFibMax: sp.fibMax,
       enableRangeDetect: true, strictLR: sp.strictLR, minSwingAtr: sp.minSwingAtr,
-      staleExtBars: sp.staleExtBars, staleBosBars: sp.staleBosBars, boxWin: sp.boxWin
+      staleExtBars: sp.staleExtBars, staleBosBars: sp.staleBosBars, boxWin: sp.boxWin,
+      freshBosBars: sp.freshBosBars
     });
     byTf[sp.tf].label = sp.label;
     byTf[sp.tf].layer = sp.layer;
@@ -1890,6 +1919,10 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   const d1Short = d1IsRange ? ('БОКОВИК[' + fmtPriceV19_(d1.boxLo) + '–' + fmtPriceV19_(d1.boxHi) + ']') : (d1.dir + '(' + d1.retracePct + '%)');
   const h4Short = h4.isRange ? 'БОКОВИК' : (h4FakeBos ? 'FAKE BOS' : (h4.dir + '(' + h4.retracePct + '%)'));
   const shortCtx = labelSym + ' LuxAlgo: 1D ' + d1Short + ' · 4H ' + h4Short;
+  const freshBosTfs = [w1, d1, h4, h1, m15].filter(r => r.isFreshBos);
+  const freshBosBadge = freshBosTfs.length
+    ? ('🔥 Свежий BOS: ' + freshBosTfs.map(r => r.label + ' ' + (r.freshBosDir === 'LONG' ? '↑' : '↓') + ' @ ' + fmtPriceV19_(r.freshBosLvl)).join(', '))
+    : '';
 
   return {
     htfDir: htfDir,
@@ -1904,6 +1937,8 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     masterBg: masterBg,
     masterFc: masterFc,
     shortCtx: shortCtx,
+    freshBosTfs: freshBosTfs,
+    freshBosBadge: freshBosBadge,
     rows: [w1, d1, h4, h1, m15],
     byTf: byTf
   };
@@ -1969,8 +2004,15 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
     if (r.isRange) {
       evParts.push('Боковик ' + r.boxAge + 'б (score ' + r.rangeScore + '/5)');
       evParts.push('CHOP ' + r.chop14 + ' · ER ' + r.er14);
+    } else if (r.isFreshBos) {
+      const agoTxt = (r.freshBosAgo === 0) ? 'только что!' : (r.freshBosAgo + ' бар. назад');
+      evParts.push('🔥 НОВЫЙ BOS ' + (r.freshBosDir === 'LONG' ? '↑' : '↓') + ' @ ' + fmtPriceV19_(r.freshBosLvl) + ' (' + agoTxt + ')');
+      if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
+      else if (r.hasDisp) evParts.push('Disp');
+      else if (r.hasFvg) evParts.push('FVG');
     } else if (r.lastEvent && r.lastEvent !== 'NONE') {
-      evParts.push(r.lastEvent + ' (' + (r.barsSinceEvent != null ? r.barsSinceEvent + ' бар.' : '') + ')');
+      const lvlStr = r.lastEventLvl ? (' @ ' + fmtPriceV19_(r.lastEventLvl)) : '';
+      evParts.push(r.lastEvent + lvlStr + ' (' + (r.barsSinceEvent != null ? r.barsSinceEvent + ' бар.' : '') + ')');
       if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
       else if (r.hasDisp) evParts.push('Disp');
       else if (r.hasFvg) evParts.push('FVG');
@@ -2028,6 +2070,12 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
     sh.getRange(rn, 3).setHorizontalAlignment('center').setFontWeight('bold')
       .setBackground(r.isRange ? '#E0E7FF' : (r.dir === 'LONG' ? '#DCFCE7' : (r.dir === 'SHORT' ? '#FEE2E2' : '#F1F5F9')))
       .setFontColor(r.isRange ? '#3730A3' : (r.dir === 'LONG' ? '#166534' : (r.dir === 'SHORT' ? '#991B1B' : '#475569')));
+    if (r.isFreshBos) {
+      sh.getRange(rn, 5)
+        .setBackground(r.freshBosDir === 'LONG' ? '#86EFAC' : '#FCA5A5')
+        .setFontColor(r.freshBosDir === 'LONG' ? '#14532D' : '#7F1D1D')
+        .setFontWeight('bold');
+    }
     if (r.inPoi) sh.getRange(rn, 7).setBackground('#DCFCE7').setFontColor('#166534').setFontWeight('bold');
     if (String(r.role || '').indexOf('FAKE BOS') >= 0) sh.getRange(rn, 8).setBackground('#FEF3C7').setFontColor('#92400E').setFontWeight('bold');
     else if (String(r.role || '').indexOf('📦') >= 0) sh.getRange(rn, 8).setBackground('#E0E7FF').setFontColor('#3730A3').setFontWeight('bold');
@@ -2720,23 +2768,26 @@ function renderManualCardV19_(sh, card, nowStr) {
   // Блок 2 (строки 14–21): 5-TF StructPro + LuxAlgo MTF
   sh.getRange('A14').setValue('📊 ПОЛНАЯ СВЯЗКА STRUCTPRO + LUXALGO MTF (' + sym + '): 1W → 1D → 4H → 1H → 15m (БОКОВИК / SWING / INTERNAL / FAKE BOS)');
   sh.getRange('A15').setValue(mtf.masterBadge || '—').setBackground(mtf.masterBg || '#F1F5F9').setFontColor(mtf.masterFc || '#475569');
-  sh.getRange('E15').setValue('HTF Bias: ' + (mtf.htfDir === 'RANGE' ? '📦 БОКОВИК' : (mtf.htfDir || '—')) + ' | ' + (mtf.ltfBadge || '—'))
-    .setBackground(mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : '#F8FAFC'))
-    .setFontColor(mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : '#0F172A'));
+  const e15Text = 'HTF Bias: ' + (mtf.htfDir === 'RANGE' ? '📦 БОКОВИК' : (mtf.htfDir || '—')) + ' | ' + (mtf.ltfBadge || '—') + (mtf.freshBosBadge ? (' | ' + mtf.freshBosBadge) : '');
+  const e15Bg = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : (mtf.freshBosBadge ? '#FEF08A' : '#F8FAFC'));
+  const e15Fc = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : (mtf.freshBosBadge ? '#854D0E' : '#0F172A'));
+  sh.getRange('E15').setValue(e15Text).setBackground(e15Bg).setFontColor(e15Fc);
 
   const tfDefaults = [['1W', 'StructPro 3/3 · 1.2×ATR'], ['1D', 'StructPro 3/3 · 1.3×ATR'], ['4H', 'StructPro 4/4 · 1.3×ATR'], ['1H', 'StructPro 5/5 · 1.4×ATR'], ['15m', 'StructPro 3/3 · 2.0×ATR']];
   const mtfRows = (mtf.rows && mtf.rows.length === 5) ? mtf.rows : null;
   const mtfVals = [];
   const mtfBgs = [];
   const mtfFcs = [];
+  const mtfWeights = [];
   for (let idx = 0; idx < 5; idx++) {
     const r = mtfRows ? mtfRows[idx] : null;
     const rowBg = (idx % 2 === 1) ? '#F8FAFC' : '#FFFFFF';
     const rb = [ '#E2E8F0', rowBg, '#F1F5F9', rowBg, rowBg, rowBg, rowBg, rowBg ];
     const rf = [ '#0F172A', '#0F172A', '#475569', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A' ];
+    const rw = [ 'bold', 'bold', 'bold', 'normal', 'normal', 'normal', 'normal', 'normal' ];
     if (!r) {
       mtfVals.push([tfDefaults[idx][0], tfDefaults[idx][1], '—', '—', '—', '—', '—', '—']);
-      mtfBgs.push(rb); mtfFcs.push(rf);
+      mtfBgs.push(rb); mtfFcs.push(rf); mtfWeights.push(rw);
       continue;
     }
     const dirTxt = r.isRange ? '📦 БОКОВИК' : ((r.dir === 'LONG') ? '🟢 LONG' : (r.dir === 'SHORT' ? '🔴 SHORT' : '⚪ НЕТ'));
@@ -2745,8 +2796,15 @@ function renderManualCardV19_(sh, card, nowStr) {
     if (r.isRange) {
       evParts.push('Боковик ' + r.boxAge + 'б (score ' + r.rangeScore + '/5)');
       evParts.push('CHOP ' + r.chop14 + ' · ER ' + r.er14);
+    } else if (r.isFreshBos) {
+      const agoTxt = (r.freshBosAgo === 0) ? 'только что!' : (r.freshBosAgo + ' бар. назад');
+      evParts.push('🔥 НОВЫЙ BOS ' + (r.freshBosDir === 'LONG' ? '↑' : '↓') + ' @ ' + fmtPriceV19_(r.freshBosLvl) + ' (' + agoTxt + ')');
+      if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
+      else if (r.hasDisp) evParts.push('Disp');
+      else if (r.hasFvg) evParts.push('FVG');
     } else if (r.lastEvent && r.lastEvent !== 'NONE') {
-      evParts.push(r.lastEvent + ' (' + (r.barsSinceEvent != null ? r.barsSinceEvent + ' бар.' : '') + ')');
+      const lvlStr = r.lastEventLvl ? (' @ ' + fmtPriceV19_(r.lastEventLvl)) : '';
+      evParts.push(r.lastEvent + lvlStr + ' (' + (r.barsSinceEvent != null ? r.barsSinceEvent + ' бар.' : '') + ')');
       if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
       else if (r.hasDisp) evParts.push('Disp');
       else if (r.hasFvg) evParts.push('FVG');
@@ -2760,15 +2818,21 @@ function renderManualCardV19_(sh, card, nowStr) {
 
     rb[2] = r.isRange ? '#E0E7FF' : ((r.dir === 'LONG') ? '#DCFCE7' : (r.dir === 'SHORT' ? '#FEE2E2' : '#F1F5F9'));
     rf[2] = r.isRange ? '#3730A3' : ((r.dir === 'LONG') ? '#166534' : (r.dir === 'SHORT' ? '#991B1B' : '#475569'));
-    if (r.inPoi) { rb[6] = '#DCFCE7'; rf[6] = '#166534'; }
-    if (String(r.role || '').indexOf('FAKE BOS') >= 0) { rb[7] = '#FEF3C7'; rf[7] = '#92400E'; }
-    else if (String(r.role || '').indexOf('📦') >= 0) { rb[7] = '#E0E7FF'; rf[7] = '#3730A3'; }
-    else if (String(r.role || '').indexOf('✅') >= 0) { rb[7] = '#DCFCE7'; rf[7] = '#166534'; }
+    if (r.isFreshBos) {
+      rb[4] = (r.freshBosDir === 'LONG') ? '#86EFAC' : '#FCA5A5';
+      rf[4] = (r.freshBosDir === 'LONG') ? '#14532D' : '#7F1D1D';
+      rw[4] = 'bold';
+    }
+    if (r.inPoi) { rb[6] = '#DCFCE7'; rf[6] = '#166534'; rw[6] = 'bold'; }
+    if (String(r.role || '').indexOf('FAKE BOS') >= 0) { rb[7] = '#FEF3C7'; rf[7] = '#92400E'; rw[7] = 'bold'; }
+    else if (String(r.role || '').indexOf('📦') >= 0) { rb[7] = '#E0E7FF'; rf[7] = '#3730A3'; rw[7] = 'bold'; }
+    else if (String(r.role || '').indexOf('✅') >= 0) { rb[7] = '#DCFCE7'; rf[7] = '#166534'; rw[7] = 'bold'; }
     else if (String(r.role || '').indexOf('⏸') >= 0) { rb[7] = '#F1F5F9'; rf[7] = '#64748B'; }
     mtfBgs.push(rb);
     mtfFcs.push(rf);
+    mtfWeights.push(rw);
   }
-  sh.getRange(17, 1, 5, MANUAL_COLS_V19).setValues(mtfVals).setBackgrounds(mtfBgs).setFontColors(mtfFcs);
+  sh.getRange(17, 1, 5, MANUAL_COLS_V19).setValues(mtfVals).setBackgrounds(mtfBgs).setFontColors(mtfFcs).setFontWeights(mtfWeights);
 }
 
 function runManualCheckV19_(ss, sh, silent) {

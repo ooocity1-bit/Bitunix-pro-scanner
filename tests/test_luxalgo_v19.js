@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 30;
+const TOTAL = 31;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -414,6 +414,22 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const sw = ctx.extractStrictSwingsV19_(noisy, 3, 3, 1.3, atr);
   assert(sw.length >= 2 && sw.length <= 5, 'Шумовые микро-свинги < 1.3×ATR должны отсеиваться, осталось: ' + sw.length);
   pass('StructPro v19.7 ATR-prominence swing pruning verified (swings=' + sw.length + ')');
+}
+
+// Тест 31 (Свежий BOS по каждому ТФ отдельно): свежий BOS на 4H подсвечивается со своим уровнем, старый BOS и боковик — нет
+{
+  const freshH4 = buildBarsFromPivots([100, 125, 112, 150, 134, 154], 8, 0.5);
+  const oldH4 = buildBarsFromPivots([100, 125, 112, 150, 134, 154], 8, 0.5)
+    .concat(buildBarsFromPivots([154, 146, 152, 145], 4, 0.4));
+  const w1 = buildBarsFromPivots([100, 125, 112, 160], 18, 0.5).concat(buildBarsFromPivots([160, 152], 3, 0.5));
+  const d1 = buildBarsFromPivots([100, 125, 112, 160], 26, 0.5).concat(buildBarsFromPivots([160, 152], 4, 0.5));
+  const mtfFresh = ctx.buildBtcMtfChainV19_({ '1w': w1, '1d': d1, '4h': freshH4, '1h': oldH4, '15m': oldH4 }, 153, cfg, 'ETHUSDT');
+  assert.strictEqual(mtfFresh.byTf['4h'].isFreshBos, true, 'Свежий BOS на 4H должен подсвечиваться: ' + JSON.stringify(mtfFresh.byTf['4h']));
+  assert.strictEqual(mtfFresh.byTf['4h'].freshBosDir, 'LONG');
+  assert(mtfFresh.byTf['4h'].freshBosLvl > 0 && mtfFresh.byTf['4h'].freshBosAgo <= 3, 'Уровень и возраст свежего BOS на 4H должны быть корректны');
+  assert.strictEqual(mtfFresh.byTf['1h'].isFreshBos, false, 'Устаревший BOS на 1H не должен помечаться как свежий');
+  assert(mtfFresh.freshBosBadge.includes('4H ↑ @'), 'Сводный бейдж должен содержать 4H ↑ @ уровень: ' + mtfFresh.freshBosBadge);
+  pass('Per-TF fresh BOS detection & badge verified:', mtfFresh.freshBosBadge);
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

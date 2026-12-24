@@ -1,34 +1,18 @@
-name: Bitunix PRO v25.3 Auto-Scanner (24/7)
+name: Bitunix Legacy Scanner (DISABLED — v19.2 runs in Google Apps Script)
 
+# Автозапуск (cron каждые 15 мин) отключён, так как v19.2 работает полностью
+# автономно в Google Apps Script (каждые 30 мин, 6 чистых вкладок 4H LuxAlgo + POI + BTC)
+# и старый scanner_v148.py больше не должен перезаписывать таблицу.
 on:
-  schedule:
-    # Запуск каждые 15 минут 24/7
-    - cron: '*/15 * * * *'
-  workflow_dispatch: # Кнопка ручного запуска в любое время
+  workflow_dispatch:
 
 concurrency:
   group: bitunix-pro-scanner
   cancel-in-progress: false
 
 jobs:
-  scan:
+  disabled_notice:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install requests
-        run: pip install requests
-
-      - name: Run Bitunix PRO v25.3 Scanner & Push to Google Sheet
-        env:
-          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
-          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
-          COINALYZE_API_KEY: ${{ secrets.COINALYZE_API_KEY }}
-        run: python scanner_v148.py
+      - name: Legacy workflow disabled
+        run: echo "v19.2 runs autonomously in Google Apps Script every 30 min. Legacy scanner_v148.py disabled."

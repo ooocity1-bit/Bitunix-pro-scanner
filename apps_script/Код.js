@@ -1,5 +1,5 @@
 /**
- * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.1
+ * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.2
  * (ВОРОНКА BTC + 4H LONG POI + 4H SHORT POI + ПРОВЕРКА ВХОДА · 0 СИГНАЛОВ · ANTI-CHOP)
  *
  * Что оставлено в таблице (6 рабочих вкладок, всё лишнее удаляется автоматически):
@@ -13,7 +13,7 @@
  * 100% бесплатно и автономно в Google Apps Script (авто-скан каждые 30 мин, ~62% бесплатной квоты, без ПК и GitHub).
  */
 
-const VERSION_V19 = 'v19.1';
+const VERSION_V19 = 'v19.2';
 
 const TAB_BTC_V19 = '₿ BTC 4H (Структура + POI)';
 const TAB_LONG_POI_V19 = '🟢 4H LONG (Зона POI)';
@@ -53,15 +53,15 @@ const TRADFI_SET_V19 = {
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🧭 Структура 4H LuxAlgo ' + VERSION_V19)
-    .addItem('🚀 Запустить v19.1 (очистить лишнее + BTC + скан 4H POI + авто 30 мин)', 'setupAndRunV191')
-    .addItem('🔄 Сканировать BTC + 4H структуру (POI) сейчас', 'scan4hPoiMenuV191')
+    .addItem('🚀 Запустить v19.2 (очистить лишнее + BTC + скан 4H POI + авто 30 мин)', 'setupAndRunV192')
+    .addItem('🔄 Сканировать BTC + 4H структуру (POI) сейчас', 'scan4hPoiMenuV192')
     .addSeparator()
-    .addItem('🎯 Проверить МОИ ВХОДЫ сейчас', 'checkManualEntriesMenuV191')
-    .addItem('🗑 Очистить список входов', 'clearManualEntriesMenuV191')
+    .addItem('🎯 Проверить МОИ ВХОДЫ сейчас', 'checkManualEntriesMenuV192')
+    .addItem('🗑 Очистить список входов', 'clearManualEntriesMenuV192')
     .addSeparator()
-    .addItem('📡 Обновить РЫНОК LIVE (все пары + 7 бирж)', 'refreshLiveMarketMenuV191')
-    .addItem('⚙️ Сбросить НАСТРОЙКИ по умолчанию', 'resetSettingsMenuV191')
-    .addItem('⏹ Остановить авто-скан (30 мин)', 'stopAllTriggersV191')
+    .addItem('📡 Обновить РЫНОК LIVE (все пары + 7 бирж)', 'refreshLiveMarketMenuV192')
+    .addItem('⚙️ Сбросить НАСТРОЙКИ по умолчанию', 'resetSettingsMenuV192')
+    .addItem('⏹ Остановить авто-скан (30 мин)', 'stopAllTriggersV192')
     .addToUi();
 }
 
@@ -167,6 +167,21 @@ function cacheGetChunkedV19_(prefix) {
   }
 }
 
+function safeClearSheetV19_(sh, minRows, minCols) {
+  try { if (sh.getFilter()) sh.getFilter().remove(); } catch (e) {}
+  sh.clear();
+  try {
+    sh.getRange(1, 1, Math.max(1, sh.getMaxRows()), Math.max(1, sh.getMaxColumns())).clearDataValidations();
+  } catch (e) {}
+  try { sh.clearConditionalFormatRules(); } catch (e) {}
+  if (minCols && sh.getMaxColumns() < minCols) {
+    sh.insertColumnsAfter(sh.getMaxColumns(), minCols - sh.getMaxColumns());
+  }
+  if (minRows && sh.getMaxRows() < minRows) {
+    sh.insertRowsAfter(sh.getMaxRows(), minRows - sh.getMaxRows());
+  }
+}
+
 
 // ===================== НАСТРОЙКИ (⚙️ НАСТРОЙКИ) =====================
 function ensureSettingsTabV19_(ss, forceReset) {
@@ -175,7 +190,7 @@ function ensureSettingsTabV19_(ss, forceReset) {
   if (!sh) sh = ss.insertSheet(TAB_SETTINGS_V19);
 
   if (needInit) {
-    // Сохраняем пользовательские значения при обновлении с v19.0 -> v19.1 (если не запрошен сброс)
+    // Сохраняем пользовательские значения при обновлении версии (если не запрошен сброс)
     let savedVals = null;
     if (!forceReset && sh.getLastRow() >= 11) {
       try {
@@ -186,7 +201,7 @@ function ensureSettingsTabV19_(ss, forceReset) {
       } catch (e) {}
     }
 
-    sh.clear();
+    safeClearSheetV19_(sh, 11, 3);
     const rows = [
       ['⚙️ НАСТРОЙКИ СКАНЕРА 4H LUXALGO STRUCTURE + POI + BTC (' + VERSION_V19 + ')', '', ''],
       ['Меняй числа/переключатели в жёлтой колонке B — следующий скан сразу применит новые правила.', '', ''],
@@ -699,7 +714,7 @@ function analyze4hLuxAlgoV19_(bars, livePrice, cfg) {
 function renderBtcTabV19_(ss, btcItem, btcRes, cfg, nowStr, sec) {
   let sh = ss.getSheetByName(TAB_BTC_V19);
   if (!sh) sh = ss.insertSheet(TAB_BTC_V19, 0);
-  sh.clear();
+  safeClearSheetV19_(sh, 12, 4);
 
   const price = btcItem ? btcItem.price : 0;
   const chg24 = btcItem ? btcItem.chgPct : 0;
@@ -784,8 +799,7 @@ function ensurePoiTabV19_(ss, tabName, isLong) {
   if (!sh) sh = ss.insertSheet(tabName);
 
   if (needInit) {
-    if (sh.getFilter()) sh.getFilter().remove();
-    sh.clear();
+    safeClearSheetV19_(sh, 6, POI_COLS_V19);
     const title = isLong
       ? '🟢 4H LONG (ЗОНА POI) — ТОЛЬКО ЧИСТАЯ СТРУКТУРА LUXALGO (5 СВИНГОВ HH/HL) + ANTI-CHOP'
       : '🔴 4H SHORT (ЗОНА POI) — ТОЛЬКО ЧИСТАЯ СТРУКТУРА LUXALGO (5 СВИНГОВ LH/LL) + ANTI-CHOP';
@@ -832,7 +846,7 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText) {
 
   const prevLast = sh.getLastRow();
   if (prevLast >= 4) {
-    sh.getRange(4, 1, prevLast - 3, POI_COLS_V19).breakApart().clear();
+    sh.getRange(4, 1, prevLast - 3, sh.getMaxColumns()).breakApart().clear();
   }
 
   if (!items.length) {
@@ -1046,19 +1060,22 @@ function notifyNewPoiEmailV19_(ss, cfg, longPoi, shortPoi, nowStr, btcCtxText) {
 function ensureManualTabV19_(ss, forceStyle) {
   let sh = ss.getSheetByName(TAB_MANUAL_V19);
   const isNew = !sh;
-  const migratingFromOld = (!isNew) && (String(sh.getRange('C4').getValue() || '').indexOf('ВЕРДИКТ') < 0);
+  const migratingFromOld = (!isNew) && (String(sh.getRange('C4').getValue() || '').indexOf('ВЕРДИКТ') < 0 || String(sh.getRange('A1').getValue() || '').indexOf(VERSION_V19) < 0);
   const needInit = isNew || forceStyle || migratingFromOld;
   if (!sh) sh = ss.insertSheet(TAB_MANUAL_V19);
 
   if (needInit) {
-    // При миграции со старой версии чистим старые колонки C..P, сохраняя введённые пользователем тикеры (A:B)
-    if (migratingFromOld && sh.getLastRow() >= MANUAL_FIRST_ROW_V19) {
-      const oldLastC = Math.max(sh.getLastColumn(), MANUAL_COLS_V19);
-      sh.getRange(MANUAL_FIRST_ROW_V19, 3, Math.min(MANUAL_MAX_ROWS_V19, sh.getLastRow() - MANUAL_FIRST_ROW_V19 + 1), oldLastC - 2).clearContent();
+    // Сохраняем введённые пользователем тикеры и направления (A5:B34) до полной очистки листа
+    let savedInputs = null;
+    if (!isNew && sh.getLastRow() >= MANUAL_FIRST_ROW_V19 && sh.getMaxColumns() >= 2) {
+      try {
+        const nRows = Math.min(MANUAL_MAX_ROWS_V19, sh.getLastRow() - MANUAL_FIRST_ROW_V19 + 1);
+        const rawAB = sh.getRange(MANUAL_FIRST_ROW_V19, 1, nRows, 2).getValues();
+        if (rawAB.some(r => String(r[0] || '').trim() !== '')) savedInputs = rawAB;
+      } catch (e) {}
     }
 
-    const maxC = Math.max(sh.getMaxColumns(), MANUAL_COLS_V19);
-    sh.getRange(1, 1, 4, Math.min(maxC, MANUAL_COLS_V19)).breakApart();
+    safeClearSheetV19_(sh, MANUAL_LAST_ROW_V19, MANUAL_COLS_V19);
     const hdr = [
       ['🎯 РУЧНАЯ ПРОВЕРКА ИНСТРУМЕНТА (' + VERSION_V19 + ') — 4H СТРУКТУРА LUXALGO (5 СВИНГОВ) + ЗОНА POI + ANTI-CHOP', '', '', '', '', '', '', '', '', '', '', ''],
       ['Вбей тикер (A) и выбери LONG / SHORT (B) — таблица за ~1.5 сек проверит чистую 4H структуру, запил, зону POI и контекст BTC.', '', '', '', '', '', '', '', '', '', '', ''],
@@ -1111,6 +1128,10 @@ function ensureManualTabV19_(ss, forceStyle) {
     sh.setRowHeight(4, 30);
     sh.setRowHeights(MANUAL_FIRST_ROW_V19, MANUAL_MAX_ROWS_V19, 38);
     sh.setFrozenRows(4);
+
+    if (savedInputs && savedInputs.length) {
+      sh.getRange(MANUAL_FIRST_ROW_V19, 1, savedInputs.length, 2).setValues(savedInputs);
+    }
 
     try {
       const maxC2 = sh.getMaxColumns();
@@ -1266,8 +1287,7 @@ function ensureLiveTabV19_(ss, forceStyle) {
   if (!sh) sh = ss.insertSheet(TAB_LIVE_V19);
 
   if (needInit) {
-    if (sh.getFilter()) sh.getFilter().remove();
-    sh.getRange(1, 1, 3, Math.min(sh.getMaxColumns(), LIVE_COLS_V19)).breakApart();
+    safeClearSheetV19_(sh, 4, LIVE_COLS_V19);
     const hdr = [
       ['📡 РЫНОК BITUNIX LIVE — ВСЕ OPEN ПАРЫ + РЕАЛЬНЫЙ ОБЪЁМ 24Ч (7 БИРЖ: Bitunix, OKX, Gate, Bitget, MEXC, KuCoin, Hyperliquid)', '', '', '', '', '', '', '', '', '', ''],
       ['Загрузка...', '', '', '', '', '', '', '', '', '', ''],
@@ -1371,12 +1391,8 @@ function writeLiveMarketSheetV19_(ss, tickers, ext, forceStyle) {
 
 // ===================== УПРАВЛЕНИЕ ВКЛАДКАМИ, ТРИГГЕРАМИ И КОМАНДАМИ МЕНЮ =====================
 function cleanupAndOrderTabsV19_(ss) {
+  // 1. Гарантируем наличие вкладки BTC, затем СРАЗУ удаляем все лишние старые вкладки
   if (!ss.getSheetByName(TAB_BTC_V19)) ss.insertSheet(TAB_BTC_V19, 0);
-  ensurePoiTabV19_(ss, TAB_LONG_POI_V19, true);
-  ensurePoiTabV19_(ss, TAB_SHORT_POI_V19, false);
-  ensureManualTabV19_(ss, false);
-  ensureLiveTabV19_(ss, false);
-  ensureSettingsTabV19_(ss, false);
 
   let removed = 0;
   ss.getSheets().forEach(sh => {
@@ -1385,6 +1401,14 @@ function cleanupAndOrderTabsV19_(ss) {
     }
   });
 
+  // 2. Инициализируем ровно 6 нужных вкладок (без конфликта объединённых ячеек)
+  ensurePoiTabV19_(ss, TAB_LONG_POI_V19, true);
+  ensurePoiTabV19_(ss, TAB_SHORT_POI_V19, false);
+  ensureManualTabV19_(ss, false);
+  ensureLiveTabV19_(ss, false);
+  ensureSettingsTabV19_(ss, false);
+
+  // 3. Выставляем строгий порядок вкладок
   let pos = 1;
   KEEP_TABS_V19.forEach(name => {
     const sh = ss.getSheetByName(name);
@@ -1401,16 +1425,16 @@ function cleanupAndOrderTabsV19_(ss) {
   return removed;
 }
 
-function setupAndRunV191() {
+function setupAndRunV192() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ss.toast('Очищаю лишние вкладки, настраиваю BTC + 4H POI и запускаю скан...', '🚀 Запуск ' + VERSION_V19, 10);
+  ss.toast('Удаляю лишние вкладки, настраиваю BTC + 4H POI и запускаю скан...', '🚀 Запуск ' + VERSION_V19, 10);
 
-  // Удаляем ВСЕ старые триггеры (1м, 15м GitHub и т.д.)
+  // Удаляем ВСЕ старые триггеры
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
 
-  // Чистые триггеры v19.1: авто-скан каждые 30 мин + авто-проверка при правке 🎯 ПРОВЕРКА ВХОДА
-  ScriptApp.newTrigger('tickScan4hPoi30mV191').timeBased().everyMinutes(30).create();
-  ScriptApp.newTrigger('onEditV191').forSpreadsheet(ss).onEdit().create();
+  // Чистые триггеры v19.2: авто-скан каждые 30 мин + авто-проверка при правке 🎯 ПРОВЕРКА ВХОДА
+  ScriptApp.newTrigger('tickScan4hPoi30mV192').timeBased().everyMinutes(30).create();
+  ScriptApp.newTrigger('onEditV192').forSpreadsheet(ss).onEdit().create();
 
   const removed = cleanupAndOrderTabsV19_(ss);
   const res = run4hPoiScanV19_(ss, true, true);
@@ -1431,14 +1455,14 @@ function setupAndRunV191() {
   );
 }
 
-function scan4hPoiMenuV191() {
+function scan4hPoiMenuV192() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ss.toast('Сканирую BTC + 4H структуру LuxAlgo (5 свингов) + зоны POI...', '🔄 Скан 4H POI', 8);
   const res = run4hPoiScanV19_(ss, false, true);
   ss.toast('Готово за ' + res.sec + 'с! 🟢 LONG POI: ' + res.longCount + ' · 🔴 SHORT POI: ' + res.shortCount + ' (проверено ' + res.scanned + ' пар).', '✅ Скан 4H завершён', 8);
 }
 
-function refreshLiveMarketMenuV191() {
+function refreshLiveMarketMenuV192() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ss.toast('Обновляю все OPEN пары Bitunix + объём 7 бирж...', '📡 РЫНОК LIVE', 6);
   const tickers = fetchBitunixTickersV19_();
@@ -1447,13 +1471,13 @@ function refreshLiveMarketMenuV191() {
   ss.toast('Обновлено ' + res.count + ' OPEN пар (внешних бирж: ' + ext.okCount + '/6).', '✅ РЫНОК LIVE готов', 6);
 }
 
-function resetSettingsMenuV191() {
+function resetSettingsMenuV192() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSettingsTabV19_(ss, true);
   ss.toast('Вкладка ⚙️ НАСТРОЙКИ сброшена к проверенным значениям по умолчанию.', '✅ Готово', 5);
 }
 
-function checkManualEntriesMenuV191() {
+function checkManualEntriesMenuV192() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ensureManualTabV19_(ss, false);
   ss.setActiveSheet(sh);
@@ -1483,7 +1507,7 @@ function checkManualEntriesMenuV191() {
   ss.toast('Проверено инструментов: ' + checked + '.', '✅ ПРОВЕРКА ВХОДА', 5);
 }
 
-function clearManualEntriesMenuV191() {
+function clearManualEntriesMenuV192() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ensureManualTabV19_(ss, false);
   sh.getRange(MANUAL_FIRST_ROW_V19, 1, MANUAL_MAX_ROWS_V19, 2).clearContent().setBackground('#FEF9C3');
@@ -1491,26 +1515,26 @@ function clearManualEntriesMenuV191() {
   ss.toast('Список очищен.', '🗑 Готово', 4);
 }
 
-function stopAllTriggersV191() {
+function stopAllTriggersV192() {
   let n = 0;
   ScriptApp.getProjectTriggers().forEach(t => { ScriptApp.deleteTrigger(t); n++; });
   SpreadsheetApp.getUi().alert('Все авто-триггеры остановлены (удалено: ' + n + ').');
 }
 
-function tickScan4hPoi30mV191() {
+function tickScan4hPoi30mV192() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return;
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     run4hPoiScanV19_(ss, false, false);
   } catch (e) {
-    Logger.log('tickScan4hPoi30mV191 err: ' + e);
+    Logger.log('tickScan4hPoi30mV192 err: ' + e);
   } finally {
     try { lock.releaseLock(); } catch (le) {}
   }
 }
 
-function onEditV191(e) {
+function onEditV192(e) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(12000)) return;
   try {
@@ -1523,7 +1547,7 @@ function onEditV191(e) {
       handleManualEditV19_(sh, row);
     }
   } catch (err) {
-    Logger.log('onEditV191 err: ' + err);
+    Logger.log('onEditV192 err: ' + err);
   } finally {
     try { lock.releaseLock(); } catch (le) {}
   }

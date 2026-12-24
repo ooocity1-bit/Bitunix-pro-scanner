@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 27;
+const TOTAL = 28;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -367,6 +367,27 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(p.body.includes('NEWCOINUSDT') && p.body.includes('OLDCOINUSDT'), 'Некорректное тело письма листинга');
   assert.strictEqual(ctx.buildListingEmailPayloadV19_({ changed: false, listed: [], delisted: [] }, '2026-12-24 03:20', ''), null);
   pass('Email Listing/Delisting alert payload verified:', p.subject);
+}
+
+// Тест 28 (Карточка ПРОВЕРКА ВХОДА): 9-строчная 4H карточка + 5-TF LuxAlgo MTF с именем выбранного инструмента + проверка против тренда / ошибки
+{
+  const h4Bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 162], 10, 0.8);
+  const w1Bars = buildBarsFromPivots([100, 125, 112, 160, 152], 18, 0.5);
+  const d1Bars = buildBarsFromPivots([100, 125, 112, 160, 152], 26, 0.5);
+  const h1Bars = buildBarsFromPivots([120, 132, 125, 140, 134, 136], 38, 0.3);
+  const barsByTf = { '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h1Bars, '15m': h1Bars };
+  const cardOk = ctx.buildManualCardDataV19_('ETHUSDT', 'LONG', { price: 155, chgPct: 2.45, bv24: 50000000 }, barsByTf, cfg, {}, 'BTC LuxAlgo: 1D LONG', null);
+  assert.strictEqual(cardOk.cardRows.length, 9, 'В карточке должно быть ровно 9 диагностических строк');
+  assert(cardOk.cardRows[0].val.includes('В ЗОНЕ POI') && cardOk.cardRows[0].valBg === '#DCFCE7', 'Ожидался зелёный статус В ЗОНЕ POI: ' + JSON.stringify(cardOk.cardRows[0]));
+  assert.strictEqual(cardOk.cardRows[5].valBg, '#FEF3C7', 'Строка инвалидации должна быть подсвечена жёлтым #FEF3C7');
+  assert.strictEqual(cardOk.mtf.rows.length, 5, 'Матрица MTF должна содержать 5 таймфреймов (1W→15m)');
+  assert(cardOk.mtf.shortCtx.startsWith('ETHUSDT LuxAlgo:'), 'MTF должен использовать тикер инструмента, а не BTC: ' + cardOk.mtf.shortCtx);
+  const cardOpp = ctx.buildManualCardDataV19_('ETHUSDT', 'SHORT', { price: 155, chgPct: 2.45, bv24: 50000000 }, barsByTf, cfg, {}, 'BTC LuxAlgo: 1D LONG', null);
+  assert(cardOpp.cardRows[0].val.includes('ПРОТИВ 4H'), 'При выборе SHORT против 4H LONG должен быть статус ПРОТИВ 4H: ' + cardOpp.cardRows[0].val);
+  const cardErr = ctx.buildManualCardDataV19_('BTCUSDC', 'LONG', null, null, cfg, {}, 'BTC LuxAlgo: —', { verdict: '❌ ТОЛЬКО USDT-ФЬЮЧЕРСЫ', vBg: '#FEE2E2', vFc: '#991B1B', reason: 'Только USDT' });
+  assert.strictEqual(cardErr.hasLink, false, 'Для не-USDT тикера не должно быть ссылки на Bitunix');
+  assert.strictEqual(cardErr.cardRows[0].val, '❌ ТОЛЬКО USDT-ФЬЮЧЕРСЫ');
+  pass('Manual single-instrument deep-dive card + 5-TF LuxAlgo MTF verified:', cardOk.cardRows[0].val);
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

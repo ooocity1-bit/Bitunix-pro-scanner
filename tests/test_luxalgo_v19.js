@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 35;
+const TOTAL = 36;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -501,6 +501,38 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   m = ctx.setSidebarBucketMapV19_(m, 'ETHUSDT', 'none');
   assert.strictEqual(m.ETHUSDT, undefined);
   pass('Sidebar multi-bucket move (Long / Short / Watch / Clear) & strict *USDT guard work');
+}
+
+// 36. Расширенная зона 4H OB/FVG (45–92%) в воронках + счётчики ожидания POI/BOS в A2
+{
+  const st = {
+    st: 'ACTIVE', dir: 'LONG', eff: 0.52, atr: 2.0, chain: 'L:100 → H:140 → L:120 → H:200',
+    impLow: 100, impHigh: 200, invLvl: 100,
+    obLo: 108, obHi: 112, fvgLo: 151, fvgHi: 155
+  };
+  // 90% откат (вне 50–88%, но в 45–92%) с касанием 4H OB -> попадает в IN_POI
+  const hitObDeep = ctx.evaluateLivePoiFromStateV19_(st, 110, cfg);
+  assert.strictEqual(hitObDeep.status, 'IN_POI');
+  assert(hitObDeep.poiLabel.includes('4H OB'), 'Ожидали 4H OB на 90% откате: ' + hitObDeep.poiLabel);
+
+  // 47% откат (вне 50–88%, но в 45–92%) с касанием 4H FVG -> попадает в IN_POI
+  const hitFvgShallow = ctx.evaluateLivePoiFromStateV19_(st, 153, cfg);
+  assert.strictEqual(hitFvgShallow.status, 'IN_POI');
+  assert(hitFvgShallow.poiLabel.includes('4H FVG'), 'Ожидали 4H FVG на 47% откате: ' + hitFvgShallow.poiLabel);
+
+  // 90% откат БЕЗ OB/FVG -> остаётся вне IN_POI
+  const stNoOb = Object.assign({}, st, { obLo: null, obHi: null, fvgLo: null, fvgHi: null });
+  const missNoOb = ctx.evaluateLivePoiFromStateV19_(stNoOb, 110, cfg);
+  assert.strictEqual(missNoOb.status, 'STRUCT_WAIT_POI');
+
+  // 95% откат (>92%) даже рядом с OB -> НЕ попадает в IN_POI
+  const stVeryDeep = Object.assign({}, st, { obLo: 103, obHi: 106 });
+  const miss95 = ctx.evaluateLivePoiFromStateV19_(stVeryDeep, 105, cfg);
+  assert.strictEqual(miss95.status, 'STRUCT_WAIT_POI');
+
+  // Проверяем наличие счётчиков «ждут POI / ждут BOS» в коде шапки A2
+  assert(code.includes('ждут POI ') && code.includes('ждут BOS '), 'Нет счётчиков ожидания POI/BOS в A2');
+  pass('Extended 4H OB/FVG zone (45–92%) & A2 wait-POI/wait-BOS pipeline counters verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

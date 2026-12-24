@@ -1071,12 +1071,15 @@ function evaluateLivePoiFromStateV19_(state, livePrice, cfg) {
 
   const poiTags = [];
   const inPullbackZone = (livePrice > impLow && livePrice < impHigh && retracePct >= fibMin && retracePct <= fibMax);
+  const inExtPoiZone = (livePrice > impLow && livePrice < impHigh && retracePct >= Math.min(45, fibMin) && retracePct <= Math.max(92, fibMax));
   let hitOte = false;
 
   if (inPullbackZone) {
     hitOte = true;
     const zoneName = (dir === 'LONG') ? 'Discount' : 'Premium';
     poiTags.push('Fib ' + Math.round(retracePct) + '% (' + zoneName + ')');
+  }
+  if (inExtPoiZone) {
     if (hitOb) poiTags.push('4H OB');
     if (hitFvg) poiTags.push('4H FVG');
   }
@@ -2447,6 +2450,8 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
 
   const longPoi = [];
   const shortPoi = [];
+  let longWaitPoi = 0, longWaitBos = 0;
+  let shortWaitPoi = 0, shortWaitBos = 0;
   let btcRes = { status: 'NO_DATA', reason: 'Нет данных BTCUSDT' };
   let btcCtxText = 'BTC 4H: —';
   let scannedOk = 0;
@@ -2466,10 +2471,19 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
       else btcCtxText = 'BTC 4H: Запил / Нет 5 свингов';
     }
 
-    if (res.status === 'IN_POI' && item.totalVol24 >= cfg.minVol24 && item.qv >= cfg.minBitunixVol24) {
-      const rowObj = Object.assign({ sym: item.sym, mkt: item.mkt, price: item.price, totalVol24: item.totalVol24 }, res);
-      if (res.dir === 'LONG') longPoi.push(rowObj);
-      else if (res.dir === 'SHORT') shortPoi.push(rowObj);
+    const volOk = (item.totalVol24 >= cfg.minVol24 && item.qv >= cfg.minBitunixVol24);
+    if (volOk) {
+      if (res.status === 'IN_POI') {
+        const rowObj = Object.assign({ sym: item.sym, mkt: item.mkt, price: item.price, totalVol24: item.totalVol24 }, res);
+        if (res.dir === 'LONG') longPoi.push(rowObj);
+        else if (res.dir === 'SHORT') shortPoi.push(rowObj);
+      } else if (res.status === 'STRUCT_WAIT_POI') {
+        if (res.dir === 'LONG') longWaitPoi++;
+        else if (res.dir === 'SHORT') shortWaitPoi++;
+      } else if (res.status === 'STRUCT_WAIT_BOS') {
+        if (res.dir === 'LONG') longWaitBos++;
+        else if (res.dir === 'SHORT') shortWaitBos++;
+      }
     }
   });
 
@@ -2486,11 +2500,11 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
 
   const sec = ((Date.now() - t0) / 1000).toFixed(1);
   const metaCommon = ' | ' + btcCtxText + ' | Проверено 4H: ' + scannedOk + ' из ' + liveInfo.count + ' OPEN (API:' + fetchedOk + '/кэш:' + fromCache.length + ')' +
-    ' | Lux=' + cfg.swingLen + ', Anti-Chop≥' + cfg.minEff + ', Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% | ' + nowStr + ' (' + sec + 'с)';
+    ' | Lux=' + cfg.swingLen + ', Anti-Chop≥' + cfg.minEff + ', Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%) | ' + nowStr + ' (' + sec + 'с)';
 
   renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec);
-  renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + metaCommon);
-  renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + metaCommon);
+  renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (в 4H структуре: ждут POI ' + longWaitPoi + ' · ждут BOS ' + longWaitBos + ')' + metaCommon);
+  renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (в 4H структуре: ждут POI ' + shortWaitPoi + ' · ждут BOS ' + shortWaitBos + ')' + metaCommon);
 
   if (cfg.emailEnabled) {
     if (longPoi.length || shortPoi.length) {

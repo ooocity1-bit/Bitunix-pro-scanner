@@ -2271,20 +2271,20 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     }
   }
 
-  // 2) Подтверждённые Swing High / Swing Low
+  // 2) Подтверждённые Swing High / Swing Low (приоритет выше PDH/PDL)
   for (let i = 0; i < highs.length; i++) {
-    pools.push({ side: 'BSL', kind: 'Swing H', lvl: highs[i].p, confirmIdx: highs[i].i + pivotLR, priority: 1 });
+    pools.push({ side: 'BSL', kind: 'Swing H', lvl: highs[i].p, confirmIdx: highs[i].i + pivotLR, priority: 2 });
   }
   for (let i = 0; i < lows.length; i++) {
-    pools.push({ side: 'SSL', kind: 'Swing L', lvl: lows[i].p, confirmIdx: lows[i].i + pivotLR, priority: 1 });
+    pools.push({ side: 'SSL', kind: 'Swing L', lvl: lows[i].p, confirmIdx: lows[i].i + pivotLR, priority: 2 });
   }
 
   // 3) PDH / PDL на 1D: позавчерашний — только для проверки снятия вчерашней свечой; вчерашний закрытый — актуальные PDH/PDL магниты на сегодня
   if (includePrevBar && n >= 2) {
-    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 2].h, confirmIdx: n - 2, priority: 2, forSweepOnly: true });
-    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 2].l, confirmIdx: n - 2, priority: 2, forSweepOnly: true });
-    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 1].h, confirmIdx: n - 1, priority: 2 });
-    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 1].l, confirmIdx: n - 1, priority: 2 });
+    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 2].h, confirmIdx: n - 2, priority: 1, forSweepOnly: true });
+    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 2].l, confirmIdx: n - 2, priority: 1, forSweepOnly: true });
+    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 1].h, confirmIdx: n - 1, priority: 1 });
+    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 1].l, confirmIdx: n - 1, priority: 1 });
   }
 
   const validSweeps = [];
@@ -2295,6 +2295,8 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     const pool = pools[pIdx];
     const lvl = pool.lvl;
     if (!(lvl > 0)) continue;
+    const isPdPool = (pool.kind === 'PDH' || pool.kind === 'PDL');
+    const minPierce = Math.max(0.0005 * lvl, 0.05 * atr);
     const startIdx = pool.confirmIdx + 1;
     let consecBeyond = 0;
     let broken = false;
@@ -2305,6 +2307,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     for (let j = startIdx; j < n; j++) {
       const b = bars[j];
       const nb = (j + 1 < n) ? bars[j + 1] : null;
+      const barRange = Math.max(b.h - b.l, 1e-12);
 
       if (pool.side === 'BSL') {
         if (b.c > lvl) { consecBeyond++; everClosedBeyond = true; }
@@ -2316,13 +2319,20 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
         }
         if (!everSwept) {
           if (b.h > lvl && b.c <= lvl) {
-            everSwept = true;
-            lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: b.h, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
+            const pierceOk = (b.h - lvl) >= minPierce;
+            const wickOk = !isPdPool || ((b.h - Math.max(b.o, b.c)) / barRange >= 0.30);
+            if (pierceOk && wickOk) {
+              everSwept = true;
+              lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: b.h, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
+            }
           } else if (b.c > lvl && nb && nb.c <= lvl) {
-            everSwept = true;
-            lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: Math.max(b.h, nb.h), sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
-            consecBeyond = 0;
-            j++;
+            const sweepExt = Math.max(b.h, nb.h);
+            if ((sweepExt - lvl) >= minPierce) {
+              everSwept = true;
+              lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: sweepExt, sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
+              consecBeyond = 0;
+              j++;
+            }
           }
         }
       } else {
@@ -2335,13 +2345,20 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
         }
         if (!everSwept) {
           if (b.l < lvl && b.c >= lvl) {
-            everSwept = true;
-            lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: b.l, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
+            const pierceOk = (lvl - b.l) >= minPierce;
+            const wickOk = !isPdPool || ((Math.min(b.o, b.c) - b.l) / barRange >= 0.30);
+            if (pierceOk && wickOk) {
+              everSwept = true;
+              lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: b.l, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
+            }
           } else if (b.c < lvl && nb && nb.c >= lvl) {
-            everSwept = true;
-            lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: Math.min(b.l, nb.l), sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
-            consecBeyond = 0;
-            j++;
+            const sweepExt = Math.min(b.l, nb.l);
+            if ((lvl - sweepExt) >= minPierce) {
+              everSwept = true;
+              lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: sweepExt, sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
+              consecBeyond = 0;
+              j++;
+            }
           }
         }
       }

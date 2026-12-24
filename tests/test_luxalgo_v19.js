@@ -775,7 +775,14 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(rBrokenEqh.swept, true, 'Свип Swing H #2 должен определиться');
   assert.strictEqual(rBrokenEqh.sweep.kind, 'Swing H', 'Пробитый ранее максимум не должен образовывать ложный EQH: ' + JSON.stringify(rBrokenEqh.sweep));
 
-  pass('1D & 4H Liquidity Pools (BSL/SSL, EQH/EQL, PDH/PDL), Sweeps vs true breakouts, edge cases, and card rows verified');
+  // 7) Микро-прокол (< 0.05% и < 0.05×ATR) НЕ должен считаться снятием ликвидности
+  const microPierceBars = d1Bars.slice(0, 10).concat([
+    mkBar(102.0, 103.5, 99.98, 101.8, 10) // прокол всего 0.02 ниже 100.0 (< 0.05% и < 0.05×ATR)
+  ]);
+  const rMicro = ctx.analyzeLiquidityTfV19_(microPierceBars, 102.0, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
+  assert.strictEqual(rMicro.swept, false, 'Микро-прокол (<0.05% / <0.05×ATR) должен отсеиваться как тиковый шум: ' + JSON.stringify(rMicro.sweep));
+
+  pass('1D & 4H Liquidity Pools (BSL/SSL, EQH/EQL, PDH/PDL), Sweeps vs true breakouts, noise filters, and card rows verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

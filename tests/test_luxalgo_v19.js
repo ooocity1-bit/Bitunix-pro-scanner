@@ -10,7 +10,7 @@ const assert = require('assert');
 const codePath = path.join(__dirname, '..', 'apps_script', 'Код.js');
 const code = fs.readFileSync(codePath, 'utf8');
 
-// 1. Статические инварианты (защита от регрессий)
+// Статические инварианты (защита от регрессий)
 assert(!code.includes('V191') && !code.includes('V192') && !code.includes('V193') && !code.includes('V194'), 'Обнаружены устаревшие ссылки на V191–V194!');
 const baLines = code.split('\n').filter(l => l.includes('breakApart'));
 for (const line of baLines) {
@@ -22,6 +22,12 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
+const TOTAL = 18;
+let passed = 0;
+function pass(msg, ...rest) {
+  passed++;
+  console.log(`PASS [${passed}/${TOTAL}] ${msg}`, ...rest);
+}
 
 function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const bars = [];
@@ -45,7 +51,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(res.status, 'IN_POI', 'Ожидался IN_POI для чистого LONG, получено: ' + JSON.stringify(res));
   assert.strictEqual(res.dir, 'LONG');
   assert(res.eff >= 0.35 && res.retracePct >= 50);
-  console.log('PASS [1/7] Clean LONG in Discount POI:', res.poiLabel, 'Eff=' + res.eff);
+  pass('Clean LONG in Discount POI:', res.poiLabel, 'Eff=' + res.eff);
 }
 
 // Тест 2: Чистая 4H SHORT структура (5 свингов, последний = L) + свежий откат в Premium (50–88%)
@@ -55,7 +61,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(res.status, 'IN_POI', 'Ожидался IN_POI для чистого SHORT, получено: ' + JSON.stringify(res));
   assert.strictEqual(res.dir, 'SHORT');
   assert(res.eff >= 0.35 && res.retracePct >= 50);
-  console.log('PASS [2/7] Clean SHORT in Premium POI:', res.poiLabel, 'Eff=' + res.eff);
+  pass('Clean SHORT in Premium POI:', res.poiLabel, 'Eff=' + res.eff);
 }
 
 // Тест 3: Слом защищённого HL -> BROKEN
@@ -63,7 +69,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 162], 10, 0.8);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 125, cfg);
   assert.strictEqual(res.status, 'BROKEN', 'Ожидался BROKEN при пробое HL, получено: ' + JSON.stringify(res));
-  console.log('PASS [3/7] Broken HL rejected:', res.reason);
+  pass('Broken HL rejected:', res.reason);
 }
 
 // Тест 4: Запил / боковик -> CHOP (отсеивается)
@@ -71,7 +77,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const bars = buildBarsFromPivots([100, 110, 101, 109, 102, 108, 101], 8, 0.6);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 105, cfg);
   assert(res.status === 'CHOP' || res.status === 'NO_STRUCT', 'Запил должен отсеиваться, получено: ' + JSON.stringify(res));
-  console.log('PASS [4/7] Chop/Sideways rejected:', res.status, res.reason);
+  pass('Chop/Sideways rejected:', res.status, res.reason);
 }
 
 // Тест 5: Двойная вершина (как LINKUSDT 8.084 -> 8.113, +0.36%) -> CHOP
@@ -79,7 +85,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const bars = buildBarsFromPivots([6.7, 7.2, 6.8, 8.08, 7.47, 8.11, 7.75], 10, 0.03);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 7.77, cfg);
   assert.strictEqual(res.status, 'CHOP', 'Двойная вершина должна отсеиваться как CHOP, получено: ' + JSON.stringify(res));
-  console.log('PASS [5/7] Double-top fake HH rejected:', res.reason);
+  pass('Double-top fake HH rejected:', res.reason);
 }
 
 // Тест 6: Мелкий откат 40% (ниже 50% Premium/Discount) НЕ попадает в IN_POI
@@ -87,7 +93,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 168], 10, 0.8);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 164, cfg);
   assert.strictEqual(res.status, 'STRUCT_WAIT_POI', 'На откате < 50% должен быть STRUCT_WAIT_POI, получено: ' + JSON.stringify(res));
-  console.log('PASS [6/7] Shallow <50% pullback stays WAIT_POI:', res.poiLabel);
+  pass('Shallow <50% pullback stays WAIT_POI:', res.poiLabel);
 }
 
 // Тест 7: Регрессия CLOUSDT (SHORT с высоким Eff, но 5-й свинг уже H — отбой от POI уже прошёл) -> STRUCT_WAIT_BOS + свежий invLvl
@@ -96,10 +102,10 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const res = ctx.analyze4hLuxAlgoV19_(bars, 0.040, cfg);
   assert.strictEqual(res.status, 'STRUCT_WAIT_BOS', 'Отработанный отбой (sw[4]=H в SHORT) должен давать STRUCT_WAIT_BOS, получено: ' + JSON.stringify(res));
   assert(res.invLvl < 0.046, 'Инвалидация должна быть свежим LH (~0.0445), а не старым 0.055! Получено: ' + res.invLvl);
-  console.log('PASS [7/9] CLOUSDT post-bounce rejected from IN_POI:', res.status, 'freshInv=' + res.invLvl.toFixed(5));
+  pass('CLOUSDT post-bounce rejected from IN_POI:', res.status, 'freshInv=' + res.invLvl.toFixed(5));
 }
 
-// Тест 8: Кэш закрытых 4H свечей + мгновенная перепроверка livePrice (сначала вне POI -> потом в POI -> потом слом)
+// Тест 8: Кэш закрытых 4H свечей + мгновенная перепроверка livePrice (вне POI -> в POI -> слом)
 {
   const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 168], 10, 0.8);
   const state = ctx.extract4hStructureStateV19_(bars, cfg);
@@ -110,7 +116,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(r1.status, 'STRUCT_WAIT_POI');
   assert.strictEqual(r2.status, 'IN_POI');
   assert.strictEqual(r3.status, 'BROKEN');
-  console.log('PASS [8/9] 4H cached state live re-eval:', r1.status, '->', r2.status, '->', r3.status);
+  pass('4H cached state live re-eval:', r1.status, '->', r2.status, '->', r3.status);
 }
 
 // Тест 9: Трекер листинга и делистинга OPEN пар Bitunix
@@ -120,7 +126,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const diff = ctx.computeListingDiffV19_(prev, curr);
   assert.strictEqual(diff.listed.join(','), 'NEW1USDT,NEW2USDT');
   assert.strictEqual(diff.delisted.join(','), 'OLD1USDT');
-  console.log('PASS [9/10] Listing/Delisting diff:', '+' + diff.listed.join(','), '-' + diff.delisted.join(','));
+  pass('Listing/Delisting diff:', '+' + diff.listed.join(','), '-' + diff.delisted.join(','));
 }
 
 // Тест 10: Строго USDT-фьючерсы Bitunix (USDC и Coin-M полностью исключены, DIAUSDT = Крипто)
@@ -131,7 +137,117 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(ctx.isUsdtFuturesSymV19_('SOXLUSDC'), false);
   assert.strictEqual(ctx.isUsdtFuturesSymV19_('ETHUSD'), false);
   assert.strictEqual(ctx.isTradfiV19_('DIAUSDT'), false, 'DIAUSDT ($0.19) — это крипто-токен, не TradFi!');
-  console.log('PASS [10/10] Strict USDT-only futures filter + DIAUSDT crypto check');
+  pass('Strict USDT-only futures filter + DIAUSDT crypto check');
 }
 
-console.log('ALL 10 TESTS PASSED!');
+// Тест 11 (C4): Прокол инвалидации HL тенью закрытой 4H свечи (даже если close выше HL) -> BROKEN
+{
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 162], 10, 0.8);
+  const last = bars[bars.length - 1];
+  bars.push({ ts: last.ts + 4 * 3600 * 1000, o: 160, h: 163, l: 130.0, c: 155 });
+  const res = ctx.analyze4hLuxAlgoV19_(bars, 156, cfg);
+  assert.strictEqual(res.status, 'BROKEN', 'Тень закрытой 4H ниже HL должна давать BROKEN, получено: ' + JSON.stringify(res));
+  pass('C4: Closed-bar wick invalidation triggers BROKEN:', res.reason);
+}
+
+// Тест 12 (H1): Продолжение импульса в хвосте + чистый лейбл при новом экстремуме
+{
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 178], 10, 0.8);
+  const last = bars[bars.length - 1];
+  bars.push({ ts: last.ts + 4 * 3600 * 1000, o: 178, h: 200, l: 177, c: 196 });
+  bars.push({ ts: last.ts + 8 * 3600 * 1000, o: 196, h: 197, l: 192, c: 194 });
+  const st = ctx.extract4hStructureStateV19_(bars, cfg);
+  assert.strictEqual(st.st, 'ACTIVE');
+  assert(st.impHigh >= 200, 'impHigh должен расшириться до хвоста (200), получено: ' + st.impHigh);
+  const resNewHigh = ctx.evaluateLivePoiFromStateV19_(st, 205, cfg);
+  assert.strictEqual(resNewHigh.status, 'STRUCT_WAIT_POI');
+  assert(resNewHigh.poiLabel.includes('Новый экстремум'), 'Ожидался лейбл Новый экстремум, получено: ' + resNewHigh.poiLabel);
+  pass('H1: Tail impulse extension (impHigh=' + st.impHigh + ') & clean new-high label');
+}
+
+// Тест 13 (H1): Отработанный отбой от POI в хвосте (>= 1.5*ATR) -> WAIT_BOS
+{
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 152], 10, 0.8);
+  const last = bars[bars.length - 1];
+  bars.push({ ts: last.ts + 4 * 3600 * 1000, o: 152, h: 168, l: 151, c: 166 });
+  bars.push({ ts: last.ts + 8 * 3600 * 1000, o: 166, h: 174, l: 165, c: 173 });
+  const res = ctx.analyze4hLuxAlgoV19_(bars, 155, cfg);
+  assert.strictEqual(res.status, 'STRUCT_WAIT_BOS', 'После отбоя от POI >=1.5 ATR в хвосте должен быть STRUCT_WAIT_BOS, получено: ' + JSON.stringify(res));
+  pass('H1: Tail post-POI bounce triggers STRUCT_WAIT_BOS:', res.poiLabel);
+}
+
+// Тест 14 (H2): Body BOS закрытием на свече СРАЗУ ПОСЛЕ вершины свинга
+{
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 168, 148], 10, 0.8);
+  let peakIdx = -1, peakH = -Infinity;
+  for (let i = 0; i < bars.length; i++) {
+    if (bars[i].h > peakH) { peakH = bars[i].h; peakIdx = i; }
+  }
+  // До вершины пивота HH (peakIdx) закрытия <= 150.0 (ниже пред. H 150.80), а свеча СРАЗУ ПОСЛЕ пика закрывается выше 150.80
+  for (let i = peakIdx - 9; i <= peakIdx; i++) {
+    bars[i].c = Math.min(bars[i].c, 150.0);
+    bars[i].o = Math.min(bars[i].o, 149.0);
+    if (i < peakIdx) bars[i].h = Math.min(bars[i].h, 150.5);
+  }
+  bars[peakIdx + 1] = { ts: bars[peakIdx + 1].ts, o: 152.0, h: 156.0, l: 151.5, c: 155.0 };
+  const res = ctx.analyze4hLuxAlgoV19_(bars, 147, cfg);
+  assert.strictEqual(res.status, 'IN_POI', 'Body BOS сразу после пика должен приниматься, получено: ' + JSON.stringify(res));
+  pass('H2: Body BOS on bar after swing peak accepted:', res.poiLabel);
+}
+
+// Тест 15 (H3): Глубокий откат > 88% (вне IN_POI) + митигация FVG тенью
+{
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 162], 10, 0.8);
+  const resDeep = ctx.analyze4hLuxAlgoV19_(bars, 134, cfg); // ~95% откат, выше HL 131.2
+  assert.strictEqual(resDeep.status, 'STRUCT_WAIT_POI', 'Откат > 88% не должен попадать в IN_POI: ' + JSON.stringify(resDeep));
+  assert(resDeep.poiLabel.includes('Глубокий откат'), 'Ожидался лейбл Глубокий откат, получено: ' + resDeep.poiLabel);
+  pass('H3: Deep >88% pullback stays outside IN_POI with clear label:', resDeep.poiLabel);
+}
+
+// Тест 16 (C2 + M2): parse4hClosedBarsV19_ отклоняет API code !== 0 и отфильтровывает битые свечи low=0
+{
+  let threw = false;
+  try {
+    ctx.parse4hClosedBarsV19_(JSON.stringify({ code: 10003, data: null, msg: 'Rate limit' }));
+  } catch (e) {
+    threw = true;
+  }
+  assert.strictEqual(threw, true, 'parse4hClosedBarsV19_ обязан бросать ошибку при code !== 0!');
+  const okJson = JSON.stringify({
+    code: 0,
+    data: [
+      { time: 1700000000000, open: 100, high: 105, low: 0, close: 102 },
+      { time: 1700014400000, open: 102, high: 108, low: 101, close: 106 }
+    ]
+  });
+  const parsed = ctx.parse4hClosedBarsV19_(okJson);
+  assert.strictEqual(parsed.length, 1, 'Битая свеча с low=0 должна быть отброшена');
+  assert.strictEqual(parsed[0].l, 101);
+  pass('C2+M2: parse4hClosedBarsV19_ throws on code!=0 and drops low=0 candles');
+}
+
+// Тест 17 (H4 + H5): Множители 100000/1M/kDOGS, защита от коллизий цен (BB $13.2 vs $0.0035), новые TradFi
+{
+  assert.strictEqual(ctx.stripMultBaseV19_('1MBABYDOGE'), 'BABYDOGE');
+  assert.strictEqual(ctx.stripMultBaseV19_('100000PEPE'), 'PEPE');
+  assert.strictEqual(ctx.stripMultBaseV19_('KDOGS'), 'DOGS');
+  assert.strictEqual(ctx.isPriceCompatibleV19_(0.0035, 13.20), false, 'OKX BB stock ($13.20) не должен склеиваться с Bitunix BBUSDT ($0.0035)');
+  assert.strictEqual(ctx.isPriceCompatibleV19_(0.000008, 0.008), true, '1000x множитель должен проходить проверку совместимости цен');
+  assert.strictEqual(ctx.isTradfiV19_('RBLXUSDT'), true);
+  assert.strictEqual(ctx.isTradfiV19_('IBITUSDT'), true);
+  const volCheck = ctx.calcExtVolMapV19_('BBUSDT', 'Крипто', 0.0035, { BB: { okx: { v: 50000000, p: 13.2 }, gate: { v: 2000000, p: 0.00351 } } });
+  assert.strictEqual(volCheck.sum, 2000000, 'Коллизия OKX BB должна быть отфильтрована, а Gate оставлен');
+  pass('H4+H5: Multipliers, price-collision guard (BB), and TradFi set verified');
+}
+
+// Тест 18 (M1): Строгая валидация тикера и сохранение стейблов *USD -> *USDUSDT
+{
+  assert.strictEqual(ctx.isUsdtFuturesSymV19_('BTC?X=1USDT'), false);
+  assert.strictEqual(ctx.normalizeSymV19_('FDUSD'), 'FDUSDUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('eth/usdt'), 'ETHUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('RLUSD', { RLUSDUSDT: true }), 'RLUSDUSDT');
+  pass('M1: Strict symbol regex & *USD stablecoin normalization verified');
+}
+
+assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');
+console.log(`ALL ${TOTAL} TESTS PASSED!`);

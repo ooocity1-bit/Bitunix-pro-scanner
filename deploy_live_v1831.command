@@ -2,10 +2,19 @@
 set -e
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")/apps_script" && pwd)"
-cd "$SCRIPT_DIR"
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT_DIR"
 
-echo "=== Деплой Bitunix 4H LuxAlgo Structure + POI + BTC v19.2 (0 сигналов, 6 чистых вкладок) ==="
+echo "=== Деплой Bitunix 4H LuxAlgo Structure + POI + BTC v19.2 (GitHub + Google Таблица) ==="
+
+echo "☁️ 1/2 Отправляю актуальный код v19.2 и отключение старого cron на GitHub (origin/main)..."
+if git push origin main; then
+  echo "✅ GitHub (main) обновлён! Старый 15-мин cron отключён."
+else
+  echo "⚠️ Не удалось автоматически запушить на GitHub (проверь вход в git/GitHub), продолжаю заливку в Google Таблицу..."
+fi
+
+cd "$ROOT_DIR/apps_script"
 
 if ! command -v clasp >/dev/null 2>&1; then
   echo "❌ clasp не найден. Установите: npm install -g @google/clasp"
@@ -17,7 +26,7 @@ if [ ! -f "$HOME/.clasprc.json" ]; then
   clasp login
 fi
 
-echo "🚀 Отправляю apps_script/Код.js (v19.2) в Google Таблицу..."
+echo "🚀 2/2 Отправляю apps_script/Код.js (v19.2) в Google Таблицу..."
 clasp push --force
 
 echo "✅ Код v19.2 залит в Google Таблицу!"

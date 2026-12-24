@@ -279,26 +279,26 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   pass('SMC Wick-to-Body Sweep extends Weak without moving Strong:', after.sweep.type);
 }
 
-// Тест 21 (SMC SFP): Однобарный пробой Strong Low + мгновенный возврат на след. свече = SSL_SFP (тренд LONG сохраняется)
+// Тест 21 (SMC SFP): Однобарный пробой активного LuxAlgo Pivot Low + мгновенный возврат на след. свече = SSL_SFP (тренд LONG сохраняется)
 {
   const bars = buildBarsFromPivots([100, 125, 112, 150, 135, 140], 8, 0.8);
   const before = ctx.analyzeSmcTfV19_(bars, 140, { tf: '4h', swingLen: 4, subLen: 2, poiFibMin: 50, poiFibMax: 88 });
   assert.strictEqual(before.dir, 'LONG');
-  const sl = before.strongLvl;
+  const sl = before.pivL;
   const last = bars[bars.length - 1];
   bars.push({ ts: last.ts + 4 * 3600 * 1000, o: sl + 2, h: sl + 3, l: sl - 2, c: sl - 1 });
   bars.push({ ts: last.ts + 8 * 3600 * 1000, o: sl - 1, h: sl + 6, l: sl - 4, c: sl + 5 });
   const after = ctx.analyzeSmcTfV19_(bars, sl + 5, { tf: '4h', swingLen: 4, subLen: 2, poiFibMin: 50, poiFibMax: 88 });
   assert.strictEqual(after.dir, 'LONG', 'SFP не должен разворачивать Swing-тренд!');
   assert(after.sweep && after.sweep.type === 'SSL_SFP', 'Ожидался SSL_SFP, получено: ' + JSON.stringify(after.sweep));
-  pass('SMC SFP below Strong Low keeps LONG bias:', after.sweep.type);
+  pass('SMC SFP below Pivot Low keeps LONG bias:', after.sweep.type);
 }
 
-// Тест 22 (SMC CHoCH + Displacement + FVG): Истинный импульсный слом Strong Low разворачивает Swing в SHORT
+// Тест 22 (SMC CHoCH + Displacement + FVG): Истинный импульсный слом Pivot Low разворачивает Swing в SHORT
 {
   const bars = buildBarsFromPivots([100, 125, 112, 150, 135, 140], 8, 0.8);
   const before = ctx.analyzeSmcTfV19_(bars, 140, { tf: '4h', swingLen: 4, subLen: 2, poiFibMin: 50, poiFibMax: 88 });
-  const sl = before.strongLvl;
+  const sl = before.pivL;
   const last = bars[bars.length - 1];
   bars.push({ ts: last.ts + 4 * 3600 * 1000, o: sl + 4, h: sl + 4.5, l: sl + 2, c: sl + 2.5 });
   bars.push({ ts: last.ts + 8 * 3600 * 1000, o: sl + 2.5, h: sl + 2.6, l: sl - 14, c: sl - 13 });
@@ -311,21 +311,22 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   pass('SMC CHoCH with Displacement + FVG flips Swing to SHORT');
 }
 
-// Тест 23 (SMC Substructure): Внутренний откат внутри бычьего свинга и его слом вверх (Sub CHoCH ↑)
+// Тест 23 (LuxAlgo Internal / Substructure): Внутренний откат внутри бычьего свинга и его слом вверх (Int LONG ↑ CHOCH)
 {
   const bars = buildBarsFromPivots([100, 125, 112, 160, 148, 154, 142, 157], 6, 0.5);
   const res = ctx.analyzeSmcTfV19_(bars, 157, { tf: '4h', swingLen: 4, subLen: 2, poiFibMin: 50, poiFibMax: 88 });
   assert.strictEqual(res.dir, 'LONG');
-  assert.strictEqual(res.subDir, 'LONG', 'Ожидался слом субструктуры вверх, получено: ' + res.subStatus);
-  assert(res.subStatus.includes('Sub CHoCH ↑'), 'Ожидался Sub CHoCH ↑, получено: ' + res.subStatus);
-  pass('SMC Substructure CHoCH ↑ detected inside bullish swing:', res.subStatus);
+  assert.strictEqual(res.subDir, 'LONG', 'Ожидался слом Internal-структуры вверх, получено: ' + res.subStatus);
+  assert(res.subStatus.includes('Int LONG ↑') && res.subStatus.includes('CHOCH'), 'Ожидался Int LONG ↑ CHOCH, получено: ' + res.subStatus);
+  pass('LuxAlgo Internal CHoCH ↑ detected inside bullish swing:', res.subStatus);
 }
 
-// Тест 24 (SanchoDT Fake BOS): 1D SHORT в Discount (<50%) + 4H сломалась в LONG -> FAKE_BOS_4H
+// Тест 24 (SanchoDT Fake BOS + LuxAlgo MTF): 1D SHORT в Discount (<50%) + 4H сломалась в LONG -> FAKE_BOS_4H
 {
-  const d1Bars = buildBarsFromPivots([100, 75, 88, 50, 62, 58], 8, 0.5);
-  const h4Bars = buildBarsFromPivots([50, 56, 52, 60, 56, 63, 58], 8, 0.2);
-  const mtf = ctx.buildBtcMtfChainV19_({ '1w': d1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h4Bars, '15m': h4Bars }, 58, cfg);
+  const w1Bars = buildBarsFromPivots([100, 75, 88, 50, 62, 58], 18, 0.5);
+  const d1Bars = buildBarsFromPivots([100, 75, 88, 50, 62, 58], 26, 0.5);
+  const h4Bars = buildBarsFromPivots([50, 56, 52, 60, 56, 63, 58], 38, 0.2);
+  const mtf = ctx.buildBtcMtfChainV19_({ '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h4Bars, '15m': h4Bars }, 58, cfg);
   assert.strictEqual(mtf.byTf['1d'].dir, 'SHORT');
   assert.strictEqual(mtf.byTf['4h'].dir, 'LONG');
   assert.strictEqual(mtf.h4FakeBos, true, '4H LONG в 1D Discount должен помечаться как Fake BOS!');
@@ -333,14 +334,16 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   pass('SanchoDT Fake BOS detector flags counter-trend 4H in 1D Discount:', mtf.masterBadge);
 }
 
-// Тест 25 (LTF Gating): Вне HTF POI -> LTF неактивен; внутри HTF POI с синхронным 1H/15m -> FULL_SYNC_POI
+// Тест 25 (LTF Gating + LuxAlgo MTF): Вне HTF POI -> LTF неактивен; внутри HTF POI с синхронным 1H/15m -> FULL_SYNC_POI
 {
-  const d1Bars = buildBarsFromPivots([100, 125, 112, 160, 152], 8, 0.5);
-  const h1Bars = buildBarsFromPivots([120, 132, 125, 140, 134, 136], 8, 0.3);
-  const mtfOut = ctx.buildBtcMtfChainV19_({ '1w': d1Bars, '1d': d1Bars, '4h': d1Bars, '1h': h1Bars, '15m': h1Bars }, 154, cfg);
+  const w1Bars = buildBarsFromPivots([100, 125, 112, 160, 152], 18, 0.5);
+  const d1Bars = buildBarsFromPivots([100, 125, 112, 160, 152], 26, 0.5);
+  const h4Bars = buildBarsFromPivots([100, 125, 112, 160, 152], 38, 0.5);
+  const h1Bars = buildBarsFromPivots([120, 132, 125, 140, 134, 136], 38, 0.3);
+  const mtfOut = ctx.buildBtcMtfChainV19_({ '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h1Bars, '15m': h1Bars }, 154, cfg);
   assert.strictEqual(mtfOut.inHtfPoi, false);
   assert.strictEqual(mtfOut.ltfStatus, 'INACTIVE_OUTSIDE_POI');
-  const mtfIn = ctx.buildBtcMtfChainV19_({ '1w': d1Bars, '1d': d1Bars, '4h': d1Bars, '1h': h1Bars, '15m': h1Bars }, 130, cfg);
+  const mtfIn = ctx.buildBtcMtfChainV19_({ '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h1Bars, '15m': h1Bars }, 130, cfg);
   assert.strictEqual(mtfIn.inHtfPoi, true);
   assert.strictEqual(mtfIn.ltfStatus, 'ACTIVE_CONFIRMED');
   assert.strictEqual(mtfIn.masterCode, 'FULL_SYNC_POI');

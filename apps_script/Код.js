@@ -1193,133 +1193,174 @@ function checkDisplacementAndFvgV19_(bars, breakIdx, dir, atr) {
  * - Substructure: внутренняя коррекционная структура внутри [Strong .. Weak] + её слом (Sub CHoCH).
  * - Minor: локальная 3-свечная микроструктура для LTF-подтверждения внутри HTF POI.
  */
+/**
+ * Точный порт официального движка LuxAlgo Smart Money Concepts (Pine Script leg(size) + displayStructure):
+ * - leg(size): high[size] > ta.highest(size) -> BEARISH_LEG (пивот High), low[size] < ta.lowest(size) -> BULLISH_LEG (пивот Low).
+ * - Пробой (BOS / CHoCH): закрытие тела (close) за непересечённым пивотом (Wick-to-Body) + защита от однобарного SFP.
+ * - Свип ликвидности: прокол тенью за пивот без закрытия тела (BSL_SWEEP / SSL_SWEEP) не ломает тренд и не двигает Strong.
+ * - Trailing Strong/Weak High/Low: точные границы активного свингового диапазона как в TradingView LuxAlgo.
+ */
+function runLuxAlgoLegV19_(bars, size, atr) {
+  const n = bars.length;
+  const effSize = Math.max(2, Math.min(size, Math.floor((n - 4) / 2)));
+  let leg = 0; // 0 = BEARISH_LEG, 1 = BULLISH_LEG
+  let prevLeg = 0;
+  const pivH = { level: null, lastLevel: null, idx: -1, crossed: false };
+  const pivL = { level: null, lastLevel: null, idx: -1, crossed: false };
+  let trend = 0; // +1 LONG, -1 SHORT
+  let lastTag = 'NONE', lastTagIdx = -1, lastTagLvl = null;
+  let hasDisp = false, hasFvg = false;
+  let trailTop = -Infinity, trailTopIdx = -1;
+  let trailBot = Infinity, trailBotIdx = -1;
+  let lastSweep = null;
+
+  for (let i = effSize; i < n; i++) {
+    let maxFutH = -Infinity, minFutL = Infinity;
+    for (let k = i - effSize + 1; k <= i; k++) {
+      if (bars[k].h > maxFutH) maxFutH = bars[k].h;
+      if (bars[k].l < minFutL) minFutL = bars[k].l;
+    }
+    const newLegHigh = bars[i - effSize].h > maxFutH;
+    const newLegLow = bars[i - effSize].l < minFutL;
+    prevLeg = leg;
+    if (newLegHigh) leg = 0;
+    else if (newLegLow) leg = 1;
+
+    if (leg !== prevLeg) {
+      if (leg === 1) {
+        pivL.lastLevel = pivL.level;
+        pivL.level = bars[i - effSize].l;
+        pivL.idx = i - effSize;
+        pivL.crossed = false;
+        if (trailBot === Infinity || pivL.level < trailBot) { trailBot = pivL.level; trailBotIdx = pivL.idx; }
+      } else {
+        pivH.lastLevel = pivH.level;
+        pivH.level = bars[i - effSize].h;
+        pivH.idx = i - effSize;
+        pivH.crossed = false;
+        if (trailTop === -Infinity || pivH.level > trailTop) { trailTop = pivH.level; trailTopIdx = pivH.idx; }
+      }
+    }
+
+    if (bars[i].h > trailTop) { trailTop = bars[i].h; trailTopIdx = i; }
+    if (bars[i].l < trailBot) { trailBot = bars[i].l; trailBotIdx = i; }
+
+    const b = bars[i];
+    const nb = (i + 1 < n) ? bars[i + 1] : null;
+
+    if (pivH.level !== null && !pivH.crossed) {
+      if (b.c > pivH.level) {
+        if (nb && nb.h > b.h && nb.c <= pivH.level) {
+          lastSweep = { type: 'BSL_SFP', lvl: pivH.level, idx: i + 1 };
+          if (nb.h > trailTop) { trailTop = nb.h; trailTopIdx = i + 1; }
+          i++;
+          continue;
+        }
+        lastTag = (trend === -1) ? 'CHOCH' : 'BOS';
+        lastTagIdx = i;
+        lastTagLvl = pivH.level;
+        pivH.crossed = true;
+        trend = 1;
+        const q = checkDisplacementAndFvgV19_(bars, i, 'LONG', atr);
+        hasDisp = q.hasDisp; hasFvg = q.hasFvg;
+        let minL = Infinity, minI = pivH.idx;
+        for (let k = Math.max(0, pivH.idx); k <= i; k++) {
+          if (bars[k].l < minL) { minL = bars[k].l; minI = k; }
+        }
+        trailBot = minL; trailBotIdx = minI;
+        trailTop = b.h; trailTopIdx = i;
+      } else if (b.h > pivH.level && b.c <= pivH.level) {
+        lastSweep = { type: 'BSL_SWEEP', lvl: pivH.level, idx: i };
+      }
+    }
+
+    if (pivL.level !== null && !pivL.crossed) {
+      if (b.c < pivL.level) {
+        if (nb && nb.l < b.l && nb.c >= pivL.level) {
+          lastSweep = { type: 'SSL_SFP', lvl: pivL.level, idx: i + 1 };
+          if (nb.l < trailBot) { trailBot = nb.l; trailBotIdx = i + 1; }
+          i++;
+          continue;
+        }
+        lastTag = (trend === 1) ? 'CHOCH' : 'BOS';
+        lastTagIdx = i;
+        lastTagLvl = pivL.level;
+        pivL.crossed = true;
+        trend = -1;
+        const q = checkDisplacementAndFvgV19_(bars, i, 'SHORT', atr);
+        hasDisp = q.hasDisp; hasFvg = q.hasFvg;
+        let maxH = -Infinity, maxI = pivL.idx;
+        for (let k = Math.max(0, pivL.idx); k <= i; k++) {
+          if (bars[k].h > maxH) { maxH = bars[k].h; maxI = k; }
+        }
+        trailTop = maxH; trailTopIdx = maxI;
+        trailBot = b.l; trailBotIdx = i;
+      } else if (b.l < pivL.level && b.c >= pivL.level) {
+        lastSweep = { type: 'SSL_SWEEP', lvl: pivL.level, idx: i };
+      }
+    }
+  }
+
+  const dir = (trend === 1) ? 'LONG' : (trend === -1 ? 'SHORT' : 'NONE');
+  const strongLvl = (dir === 'LONG') ? trailBot : (dir === 'SHORT' ? trailTop : null);
+  const strongIdx = (dir === 'LONG') ? trailBotIdx : (dir === 'SHORT' ? trailTopIdx : -1);
+  const weakLvl = (dir === 'LONG') ? trailTop : (dir === 'SHORT' ? trailBot : null);
+  const weakIdx = (dir === 'LONG') ? trailTopIdx : (dir === 'SHORT' ? trailBotIdx : -1);
+
+  return {
+    size: effSize,
+    dir: dir,
+    lastTag: lastTag,
+    lastTagIdx: lastTagIdx,
+    lastTagLvl: lastTagLvl,
+    barsSinceEvent: (lastTagIdx >= 0) ? (n - 1 - lastTagIdx) : null,
+    hasDisp: hasDisp,
+    hasFvg: hasFvg,
+    strongLvl: strongLvl,
+    strongIdx: strongIdx,
+    weakLvl: weakLvl,
+    weakIdx: weakIdx,
+    trailTop: trailTop,
+    trailBot: trailBot,
+    pivH: pivH.level,
+    pivL: pivL.level,
+    sweep: (lastSweep && (n - 1 - lastSweep.idx <= 8)) ? lastSweep : null
+  };
+}
+
+/**
+ * Полноценный LuxAlgo Smart Money Concepts анализ одного таймфрейма:
+ * - Swing Structure: официальный LuxAlgo leg(swingLen) (адаптированный под ТФ: 1W=12, 1D=20, 4H/1H/15m=35)
+ * - Internal Structure (Субструктура): официальный LuxAlgo leg(internalLen) (стандарт 5, для 1W=3)
+ * - Minor Structure (Минор): быстрый LuxAlgo leg(3) для LTF (1H / 15m)
+ * - OB и FVG строго внутри активного свингового диапазона LuxAlgo [trailBot .. trailTop]
+ */
 function analyzeSmcTfV19_(bars, livePrice, opts) {
   const tf = opts.tf || '4h';
-  const swingLen = opts.swingLen || 4;
-  const subLen = opts.subLen || 2;
+  const swingLen = opts.swingLen || 35;
+  const internalLen = opts.internalLen || opts.subLen || 5;
+  const minorLen = opts.minorLen || 3;
   const fibMin = opts.poiFibMin || 50;
   const fibMax = opts.poiFibMax || 88;
 
-  if (!bars || bars.length < swingLen * 4 + 10) {
+  if (!bars || bars.length < 20) {
     return { tf: tf, dir: 'NONE', status: 'NO_DATA', reason: 'Мало закрытых свечей' };
   }
   const atr = calcAtr14V19_(bars);
   if (!(atr > 0)) return { tf: tf, dir: 'NONE', status: 'NO_DATA', reason: 'Нулевой ATR' };
 
-  const sw = findAlternatingPivotsV19_(bars, swingLen);
-  if (sw.length < 3) {
-    return { tf: tf, dir: 'NONE', status: 'NO_STRUCT', reason: 'Меньше 3 свингов на ' + tf.toUpperCase() };
+  const sw = runLuxAlgoLegV19_(bars, swingLen, atr);
+  const intr = runLuxAlgoLegV19_(bars, internalLen, atr);
+  const mnr = runLuxAlgoLegV19_(bars, minorLen, atr);
+
+  if (sw.dir === 'NONE') {
+    return { tf: tf, dir: 'NONE', status: 'CHOP', reason: 'Нет подтверждённого LuxAlgo BOS/CHoCH (len=' + sw.size + ')' };
   }
 
-  let dir = null;
-  let strongLvl = null, strongIdx = -1;
-  let weakLvl = null, weakIdx = -1;
-  let lastEvent = 'NONE', lastEventIdx = -1;
-  let hasDisp = false, hasFvg = false;
-  let recentSweep = null;
-
-  const curH = (sw[0].t === 'H') ? sw[0] : sw[1];
-  const curL = (sw[0].t === 'L') ? sw[0] : sw[1];
-  const startBar = Math.max(curH.i, curL.i) + 1;
-
-  for (let i = startBar; i < bars.length; i++) {
-    const b = bars[i];
-    if (!dir) {
-      if (b.c > curH.p) {
-        dir = 'LONG';
-        let minL = Infinity, minI = curL.i;
-        for (let k = curH.i; k <= i; k++) if (bars[k].l < minL) { minL = bars[k].l; minI = k; }
-        strongLvl = minL; strongIdx = minI; weakLvl = b.h; weakIdx = i;
-        lastEvent = 'BOS'; lastEventIdx = i;
-        const q = checkDisplacementAndFvgV19_(bars, i, 'LONG', atr); hasDisp = q.hasDisp; hasFvg = q.hasFvg;
-      } else if (b.c < curL.p) {
-        dir = 'SHORT';
-        let maxH = -Infinity, maxI = curH.i;
-        for (let k = curL.i; k <= i; k++) if (bars[k].h > maxH) { maxH = bars[k].h; maxI = k; }
-        strongLvl = maxH; strongIdx = maxI; weakLvl = b.l; weakIdx = i;
-        lastEvent = 'BOS'; lastEventIdx = i;
-        const q = checkDisplacementAndFvgV19_(bars, i, 'SHORT', atr); hasDisp = q.hasDisp; hasFvg = q.hasFvg;
-      }
-    } else if (dir === 'LONG') {
-      if (b.c < strongLvl) {
-        const nb = (i + 1 < bars.length) ? bars[i + 1] : null;
-        if (nb && nb.l < b.l && nb.c > strongLvl) {
-          recentSweep = { type: 'SSL_SFP', lvl: strongLvl, idx: i + 1 };
-          i++;
-        } else {
-          dir = 'SHORT';
-          let maxH = -Infinity, maxI = weakIdx;
-          for (let k = strongIdx; k <= i; k++) if (bars[k].h > maxH) { maxH = bars[k].h; maxI = k; }
-          strongLvl = maxH; strongIdx = maxI; weakLvl = b.l; weakIdx = i;
-          lastEvent = 'CHOCH'; lastEventIdx = i;
-          const q = checkDisplacementAndFvgV19_(bars, i, 'SHORT', atr); hasDisp = q.hasDisp; hasFvg = q.hasFvg;
-        }
-      } else if (b.l < strongLvl && b.c >= strongLvl) {
-        recentSweep = { type: 'SSL_SWEEP', lvl: strongLvl, idx: i };
-      } else if (b.c > weakLvl && i > weakIdx) {
-        const nb = (i + 1 < bars.length) ? bars[i + 1] : null;
-        if (nb && nb.h > b.h && nb.c <= weakLvl) {
-          recentSweep = { type: 'BSL_SFP', lvl: weakLvl, idx: i + 1 };
-          if (nb.h > weakLvl) { weakLvl = nb.h; weakIdx = i + 1; }
-          i++;
-        } else if (i - weakIdx >= 3) {
-          let minL = Infinity, minI = weakIdx;
-          for (let k = weakIdx; k <= i; k++) if (bars[k].l < minL) { minL = bars[k].l; minI = k; }
-          if (weakLvl - minL >= 0.8 * atr) {
-            strongLvl = minL; strongIdx = minI; weakLvl = b.h; weakIdx = i;
-            lastEvent = 'BOS'; lastEventIdx = i;
-            const q = checkDisplacementAndFvgV19_(bars, i, 'LONG', atr); hasDisp = q.hasDisp; hasFvg = q.hasFvg;
-          } else if (b.h > weakLvl) { weakLvl = b.h; weakIdx = i; }
-        } else if (b.h > weakLvl) { weakLvl = b.h; weakIdx = i; }
-      } else if (b.h > weakLvl && b.c <= weakLvl) {
-        recentSweep = { type: 'BSL_SWEEP', lvl: weakLvl, idx: i };
-        weakLvl = b.h; weakIdx = i;
-      }
-    } else {
-      if (b.c > strongLvl) {
-        const nb = (i + 1 < bars.length) ? bars[i + 1] : null;
-        if (nb && nb.h > b.h && nb.c < strongLvl) {
-          recentSweep = { type: 'BSL_SFP', lvl: strongLvl, idx: i + 1 };
-          i++;
-        } else {
-          dir = 'LONG';
-          let minL = Infinity, minI = weakIdx;
-          for (let k = strongIdx; k <= i; k++) if (bars[k].l < minL) { minL = bars[k].l; minI = k; }
-          strongLvl = minL; strongIdx = minI; weakLvl = b.h; weakIdx = i;
-          lastEvent = 'CHOCH'; lastEventIdx = i;
-          const q = checkDisplacementAndFvgV19_(bars, i, 'LONG', atr); hasDisp = q.hasDisp; hasFvg = q.hasFvg;
-        }
-      } else if (b.h > strongLvl && b.c <= strongLvl) {
-        recentSweep = { type: 'BSL_SWEEP', lvl: strongLvl, idx: i };
-      } else if (b.c < weakLvl && i > weakIdx) {
-        const nb = (i + 1 < bars.length) ? bars[i + 1] : null;
-        if (nb && nb.l < b.l && nb.c >= weakLvl) {
-          recentSweep = { type: 'SSL_SFP', lvl: weakLvl, idx: i + 1 };
-          if (nb.l < weakLvl) { weakLvl = nb.l; weakIdx = i + 1; }
-          i++;
-        } else if (i - weakIdx >= 3) {
-          let maxH = -Infinity, maxI = weakIdx;
-          for (let k = weakIdx; k <= i; k++) if (bars[k].h > maxH) { maxH = bars[k].h; maxI = k; }
-          if (maxH - weakLvl >= 0.8 * atr) {
-            strongLvl = maxH; strongIdx = maxI; weakLvl = b.l; weakIdx = i;
-            lastEvent = 'BOS'; lastEventIdx = i;
-            const q = checkDisplacementAndFvgV19_(bars, i, 'SHORT', atr); hasDisp = q.hasDisp; hasFvg = q.hasFvg;
-          } else if (b.l < weakLvl) { weakLvl = b.l; weakIdx = i; }
-        } else if (b.l < weakLvl) { weakLvl = b.l; weakIdx = i; }
-      } else if (b.l < weakLvl && b.c >= weakLvl) {
-        recentSweep = { type: 'SSL_SWEEP', lvl: weakLvl, idx: i };
-        weakLvl = b.l; weakIdx = i;
-      }
-    }
-  }
-
-  if (!dir) {
-    return { tf: tf, dir: 'NONE', status: 'CHOP', reason: 'Нет подтверждённого Body BOS' };
-  }
-
+  const dir = sw.dir;
   const lp = (livePrice > 0) ? livePrice : bars[bars.length - 1].c;
-  const impLow = (dir === 'LONG') ? strongLvl : weakLvl;
-  const impHigh = (dir === 'LONG') ? weakLvl : strongLvl;
+  const impLow = sw.trailBot;
+  const impHigh = sw.trailTop;
   const impRange = impHigh - impLow;
   const retracePct = (impRange > 0)
     ? Math.round((dir === 'LONG') ? (((impHigh - lp) / impRange) * 100) : (((lp - impLow) / impRange) * 100))
@@ -1328,23 +1369,28 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     ? (retracePct >= 50 ? 'Discount' : 'Premium')
     : (retracePct >= 50 ? 'Premium' : 'Discount');
 
-  // Немитигированный OB у основания активного свинга (around strongIdx)
+  // Немитигированный Swing Order Block у основания импульса LuxAlgo (strongIdx)
   let ob = null;
-  for (let k = strongIdx; k >= Math.max(0, strongIdx - 3); k--) {
-    if (dir === 'LONG' && bars[k].c < bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
-    if (dir === 'SHORT' && bars[k].c > bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
-  }
-  if (ob) {
-    for (let m = weakIdx + 1; m < bars.length; m++) {
-      if (dir === 'LONG' && bars[m].l < ob.lo) { ob = null; break; }
-      if (dir === 'SHORT' && bars[m].h > ob.hi) { ob = null; break; }
+  if (sw.strongIdx >= 0) {
+    for (let k = sw.strongIdx; k >= Math.max(0, sw.strongIdx - 3); k--) {
+      if (dir === 'LONG' && bars[k].c < bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
+      if (dir === 'SHORT' && bars[k].c > bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
+    }
+    if (ob) {
+      const checkFrom = Math.max(sw.strongIdx + 1, sw.weakIdx + 1);
+      for (let m = checkFrom; m < bars.length; m++) {
+        if (dir === 'LONG' && bars[m].l < ob.lo) { ob = null; break; }
+        if (dir === 'SHORT' && bars[m].h > ob.hi) { ob = null; break; }
+      }
     }
   }
 
-  // Немитигированный FVG в рабочей половине диапазона (Discount для LONG / Premium для SHORT)
+  // Немитигированный Swing FVG в рабочей половине диапазона (Discount для LONG / Premium для SHORT)
   let fvg = null;
   const mid = (impLow + impHigh) / 2;
-  for (let k = Math.max(2, strongIdx + 2); k <= Math.min(bars.length - 1, weakIdx); k++) {
+  const fvgFrom = Math.max(2, sw.strongIdx + 2);
+  const fvgTo = Math.min(bars.length - 1, Math.max(sw.weakIdx, sw.lastTagIdx));
+  for (let k = fvgFrom; k <= fvgTo; k++) {
     if (dir === 'LONG' && bars[k].l > bars[k - 2].h) {
       const fLo = bars[k - 2].h, fHi = bars[k].l;
       if (fLo > mid) continue;
@@ -1360,86 +1406,50 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     }
   }
 
-  // Субструктура внутри текущего свингового диапазона (от weakIdx до конца)
-  const subBars = bars.slice(weakIdx);
-  let subDir = dir;
-  let subStatus = 'Импульс по свингу';
-  let subChochLvl = null;
-  if (subBars.length >= subLen * 2 + 3) {
-    const subPiv = findAlternatingPivotsV19_(subBars, subLen);
-    if (subPiv.length >= 2) {
-      const subH = subPiv.filter(x => x.t === 'H');
-      const subL = subPiv.filter(x => x.t === 'L');
-      const lastSubH = subH.length ? subH[subH.length - 1] : null;
-      const lastSubL = subL.length ? subL[subL.length - 1] : null;
-      const lastC = bars[bars.length - 1].c;
-      if (dir === 'LONG') {
-        if (lastSubH && lastC > lastSubH.p) {
-          subDir = 'LONG'; subStatus = 'Sub CHoCH ↑ (откат завершён)'; subChochLvl = lastSubH.p;
-        } else if (lastSubL && lastC < lastSubL.p) {
-          subDir = 'SHORT'; subStatus = 'Медвежья субструктура (коррекция)'; subChochLvl = lastSubH ? lastSubH.p : null;
-        } else {
-          subDir = 'SHORT'; subStatus = 'Внутренний откат'; subChochLvl = lastSubH ? lastSubH.p : null;
-        }
-      } else {
-        if (lastSubL && lastC < lastSubL.p) {
-          subDir = 'SHORT'; subStatus = 'Sub CHoCH ↓ (откат завершён)'; subChochLvl = lastSubL.p;
-        } else if (lastSubH && lastC > lastSubH.p) {
-          subDir = 'LONG'; subStatus = 'Бычья субструктура (коррекция)'; subChochLvl = lastSubL ? lastSubL.p : null;
-        } else {
-          subDir = 'LONG'; subStatus = 'Внутренний откат'; subChochLvl = lastSubL ? lastSubL.p : null;
-        }
-      }
-    }
+  // Субструктура = официальная LuxAlgo Internal Structure (len=5 / 3)
+  const subDir = (intr.dir !== 'NONE') ? intr.dir : dir;
+  let subStatus = '—';
+  if (intr.dir !== 'NONE') {
+    const arrow = (intr.dir === 'LONG') ? '↑' : '↓';
+    const syncWord = (intr.dir === dir) ? 'по тренду' : 'коррекция';
+    subStatus = 'Int ' + intr.dir + ' ' + arrow + ' (' + intr.lastTag + ' ' + fmtPriceV19_(intr.lastTagLvl) + ', ' + syncWord + ')';
   }
 
-  // Минорная структура (последние ~45 свечей, быстрый 3-свечной фрактал len=2)
-  const minorSlice = bars.slice(-Math.min(bars.length, 45));
-  let minorDir = subDir;
+  // Минорная структура = быстрая LuxAlgo (len=3)
+  const minorDir = (mnr.dir !== 'NONE') ? mnr.dir : subDir;
   let minorEvent = '—';
-  const mPiv = findAlternatingPivotsV19_(minorSlice, 2);
-  if (mPiv.length >= 3) {
-    const mH = mPiv.filter(x => x.t === 'H');
-    const mL = mPiv.filter(x => x.t === 'L');
-    const lastMH = mH.length ? mH[mH.length - 1] : null;
-    const lastML = mL.length ? mL[mL.length - 1] : null;
-    const lastC = minorSlice[minorSlice.length - 1].c;
-    if (lastMH && lastC > lastMH.p) {
-      minorDir = 'LONG'; minorEvent = 'Minor BOS/CHoCH ↑ > ' + fmtPriceV19_(lastMH.p);
-    } else if (lastML && lastC < lastML.p) {
-      minorDir = 'SHORT'; minorEvent = 'Minor BOS/CHoCH ↓ < ' + fmtPriceV19_(lastML.p);
-    } else if (mH.length >= 2 && mL.length >= 2) {
-      const up = mH[mH.length - 1].p > mH[mH.length - 2].p && mL[mL.length - 1].p > mL[mL.length - 2].p;
-      const dn = mH[mH.length - 1].p < mH[mH.length - 2].p && mL[mL.length - 1].p < mL[mL.length - 2].p;
-      if (up) { minorDir = 'LONG'; minorEvent = 'Minor HH/HL ↑'; }
-      else if (dn) { minorDir = 'SHORT'; minorEvent = 'Minor LH/LL ↓'; }
-      else { minorEvent = 'Minor боковик'; }
-    }
+  if (mnr.dir !== 'NONE') {
+    const mArr = (mnr.dir === 'LONG') ? '↑' : '↓';
+    minorEvent = 'Minor ' + mnr.lastTag + ' ' + mArr + ' ' + fmtPriceV19_(mnr.lastTagLvl);
   }
 
   const inOte = (lp > impLow && lp < impHigh && retracePct >= fibMin && retracePct <= fibMax);
   const hitOb = ob ? (lp >= ob.lo - 0.15 * atr && lp <= ob.hi + 0.15 * atr) : false;
   const hitFvg = fvg ? (lp >= fvg.lo - 0.10 * atr && lp <= fvg.hi + 0.10 * atr) : false;
   const inPoi = inOte || (retracePct >= 45 && retracePct <= 92 && (hitOb || hitFvg));
-  const sweepFresh = recentSweep && (bars.length - 1 - recentSweep.idx <= 8);
 
   return {
     tf: tf,
+    swingLenUsed: sw.size,
+    internalLenUsed: intr.size,
     dir: dir,
     status: inPoi ? 'IN_POI' : 'OK',
-    strongLvl: strongLvl,
-    weakLvl: weakLvl,
-    rangeStr: fmtPriceV19_(strongLvl) + ' → ' + fmtPriceV19_(weakLvl),
+    strongLvl: sw.strongLvl,
+    weakLvl: sw.weakLvl,
+    pivH: sw.pivH,
+    pivL: sw.pivL,
+    rangeStr: fmtPriceV19_(sw.strongLvl) + ' → ' + fmtPriceV19_(sw.weakLvl),
     retracePct: retracePct,
     zone: zone,
-    lastEvent: lastEvent,
-    barsSinceEvent: bars.length - 1 - lastEventIdx,
-    hasDisp: hasDisp,
-    hasFvg: hasFvg,
-    sweep: sweepFresh ? recentSweep : null,
+    lastEvent: sw.lastTag,
+    lastEventLvl: sw.lastTagLvl,
+    barsSinceEvent: sw.barsSinceEvent,
+    hasDisp: sw.hasDisp,
+    hasFvg: sw.hasFvg,
+    sweep: sw.sweep || intr.sweep || null,
     subDir: subDir,
     subStatus: subStatus,
-    subChochLvl: subChochLvl,
+    subRangeStr: (intr.strongLvl && intr.weakLvl) ? (fmtPriceV19_(intr.strongLvl) + ' → ' + fmtPriceV19_(intr.weakLvl)) : '—',
     minorDir: minorDir,
     minorEvent: minorEvent,
     inPoi: inPoi,
@@ -1452,20 +1462,26 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
 }
 
 /**
- * Собирает полную Top-Down связку BTC (1W → 1D → 4H → 1H → 15m) с фильтром Fake BOS (SanchoDT).
+ * Полная Top-Down связка BTC по официальному LuxAlgo SMC, адаптированному под каждый ТФ:
+ * - 1W: Swing=12, Internal=3
+ * - 1D: Swing=20, Internal=5
+ * - 4H: Swing=35, Internal=5 (синхрон с cfg.swingLen)
+ * - 1H: Swing=35, Internal=5, Minor=3
+ * - 15m: Swing=35, Internal=5, Minor=3
  */
 function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
+  const intLen = Math.max(3, Math.min(8, cfg.swingLen || 5));
   const specs = [
-    { tf: '1w', label: '1W', layer: 'Macro Swing', swingLen: 3, subLen: 2 },
-    { tf: '1d', label: '1D', layer: 'HTF Swing (Bias)', swingLen: 4, subLen: 2 },
-    { tf: '4h', label: '4H', layer: 'MTF Swing + Sub', swingLen: cfg.swingLen || 5, subLen: 2 },
-    { tf: '1h', label: '1H', layer: 'MTF→LTF Sub', swingLen: 4, subLen: 2 },
-    { tf: '15m', label: '15m', layer: 'LTF Minor', swingLen: 4, subLen: 2 }
+    { tf: '1w',  label: '1W',  layer: 'LuxAlgo 12/3 (Macro)',   swingLen: 12, internalLen: 3,      minorLen: 2 },
+    { tf: '1d',  label: '1D',  layer: 'LuxAlgo 20/5 (HTF Bias)',swingLen: 20, internalLen: intLen, minorLen: 3 },
+    { tf: '4h',  label: '4H',  layer: 'LuxAlgo 35/5 (MTF)',     swingLen: 35, internalLen: intLen, minorLen: 3 },
+    { tf: '1h',  label: '1H',  layer: 'LuxAlgo 35/5 (Sub)',     swingLen: 35, internalLen: intLen, minorLen: 3 },
+    { tf: '15m', label: '15m', layer: 'LuxAlgo 35/5/3 (Minor)', swingLen: 35, internalLen: intLen, minorLen: 3 }
   ];
   const byTf = {};
   specs.forEach(sp => {
     byTf[sp.tf] = analyzeSmcTfV19_(barsByTf[sp.tf] || [], livePrice, {
-      tf: sp.tf, swingLen: sp.swingLen, subLen: sp.subLen,
+      tf: sp.tf, swingLen: sp.swingLen, internalLen: sp.internalLen, minorLen: sp.minorLen,
       poiFibMin: cfg.poiFibMin, poiFibMax: cfg.poiFibMax
     });
     byTf[sp.tf].label = sp.label;
@@ -1476,7 +1492,6 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
   const htfDir = (d1.dir !== 'NONE') ? d1.dir : w1.dir;
   const inHtfPoi = Boolean(d1.inPoi || h4.inPoi);
 
-  // Роли каждого ТФ и детектор Fake BOS (4 критерия Санчо ДТ)
   w1.role = (w1.dir === 'NONE') ? 'Нет данных' : ('Макро-фон: ' + w1.dir + ' (' + w1.zone + ' ' + w1.retracePct + '%)');
 
   if (d1.dir === 'NONE') {
@@ -1490,6 +1505,7 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
   }
 
   let h4FakeBos = false;
+  let h4SubFakeBos = false;
   if (h4.dir === 'NONE') {
     h4.role = 'Нет 4H структуры';
   } else if (d1.dir !== 'NONE' && h4.dir !== d1.dir) {
@@ -1497,15 +1513,17 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
     const weakBreak = !(h4.hasDisp && h4.hasFvg);
     if (wrongD1Zone || weakBreak) {
       h4FakeBos = true;
-      h4.role = '⚠️ FAKE BOS (коррекция 1D в ' + d1.zone + ' ' + d1.retracePct + '%)';
+      h4.role = '⚠️ FAKE BOS 4H Swing (коррекция 1D в ' + d1.zone + ' ' + d1.retracePct + '%)';
     } else {
       h4.role = '⚠️ Контр-тренд внутри 1D POI (ждём слом 1D или разворот)';
     }
+  } else if (h4.subDir !== h4.dir && h4.retracePct < 50) {
+    h4SubFakeBos = true;
+    h4.role = '✅ Swing синхрон с 1D · ⚠️ Int 4H = коррекция (' + h4.subDir + ')';
   } else {
     h4.role = h4.inPoi ? '✅ Синхрон с 1D (ЦЕНА В 4H POI)' : ('✅ Синхрон с 1D (' + h4.zone + ' ' + h4.retracePct + '%)');
   }
 
-  // LTF Gating (1H и 15m активны ТОЛЬКО когда цена в 1D или 4H POI)
   let h1FakeBos = false;
   let ltfStatus = 'INACTIVE_OUTSIDE_POI';
   let ltfBadge = '⏸ Вне HTF POI (1H/15m неактивны)';
@@ -1513,7 +1531,7 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
   if (!inHtfPoi) {
     if (htfDir !== 'NONE' && h1.dir !== 'NONE' && h1.dir !== htfDir) {
       h1FakeBos = true;
-      h1.role = '⏸ Вне HTF POI · Коррекция / Fake BOS против ' + htfDir;
+      h1.role = '⏸ Вне HTF POI · Субструктура / Fake BOS против ' + htfDir;
     } else {
       h1.role = '⏸ Вне HTF POI (ждём откат в 1D/4H POI)';
     }
@@ -1522,8 +1540,8 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
     const h1Aligned = (h1.dir === htfDir || h1.subDir === htfDir);
     const m15Aligned = (m15.dir === htfDir || m15.minorDir === htfDir);
     h1.role = h1Aligned
-      ? ('✅ В HTF POI: 1H подтверждает ' + htfDir + (h1.hasDisp && h1.hasFvg ? ' (Disp+FVG)' : ''))
-      : ('⏳ В HTF POI: ждём Sub CHoCH 1H в ' + htfDir);
+      ? ('✅ В HTF POI: 1H LuxAlgo в ' + htfDir + (h1.hasDisp && h1.hasFvg ? ' (Disp+FVG)' : ''))
+      : ('⏳ В HTF POI: ждём Int CHoCH 1H в ' + htfDir);
     m15.role = m15Aligned
       ? ('✅ В HTF POI: 15m минор в ' + htfDir)
       : ('⏳ В HTF POI: ждём Minor CHoCH 15m в ' + htfDir);
@@ -1539,7 +1557,6 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
     }
   }
 
-  // Итоговый вердикт связки BTC (0 сигналов — только диагностика структуры)
   let masterCode = 'CHOP';
   let masterBadge = '⚪ НЕТ ЧИСТОЙ СТРУКТУРЫ BTC';
   let masterBg = '#F1F5F9', masterFc = '#475569';
@@ -1552,7 +1569,7 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
     masterBg = '#FEF3C7'; masterFc = '#92400E';
   } else if (inHtfPoi && ltfStatus === 'ACTIVE_CONFIRMED') {
     masterCode = 'FULL_SYNC_POI';
-    masterBadge = (htfDir === 'LONG' ? '🟢' : '🔴') + ' ПОЛНЫЙ СИНХРОН HTF→LTF (' + htfDir + ') В ЗОНЕ POI';
+    masterBadge = (htfDir === 'LONG' ? '🟢' : '🔴') + ' ПОЛНЫЙ СИНХРОН LUXALGO HTF→LTF (' + htfDir + ') В POI';
     masterBg = (htfDir === 'LONG') ? '#DCFCE7' : '#FEE2E2';
     masterFc = (htfDir === 'LONG') ? '#166534' : '#991B1B';
   } else if (inHtfPoi) {
@@ -1562,7 +1579,7 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
     masterFc = (htfDir === 'LONG') ? '#166534' : '#991B1B';
   } else if (h4.dir === htfDir) {
     masterCode = 'SYNC_OUTSIDE_POI';
-    masterBadge = '⏳ СИНХРОН 1D+4H ' + htfDir + ' — ВНЕ HTF POI' + (h1FakeBos ? ' (1H КОРРЕКЦИЯ / FAKE BOS)' : '');
+    masterBadge = '⏳ СИНХРОН 1D+4H ' + htfDir + ' — ВНЕ HTF POI' + ((h4SubFakeBos || h1FakeBos) ? ' (КОРРЕКЦИЯ / FAKE BOS НА 4H-INT/1H)' : '');
     masterBg = '#FEF3C7'; masterFc = '#92400E';
   } else {
     masterCode = 'MIXED';
@@ -1570,12 +1587,13 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg) {
     masterBg = '#FEF3C7'; masterFc = '#92400E';
   }
 
-  const shortCtx = 'BTC: 1D ' + d1.dir + '(' + d1.retracePct + '%) · 4H ' + (h4FakeBos ? 'FAKE BOS' : (h4.dir + '(' + h4.retracePct + '%)'));
+  const shortCtx = 'BTC LuxAlgo: 1D ' + d1.dir + '(' + d1.retracePct + '%) · 4H ' + (h4FakeBos ? 'FAKE BOS' : (h4.dir + '(' + h4.retracePct + '%)'));
 
   return {
     htfDir: htfDir,
     inHtfPoi: inHtfPoi,
     h4FakeBos: h4FakeBos,
+    h4SubFakeBos: h4SubFakeBos,
     h1FakeBos: h1FakeBos,
     ltfStatus: ltfStatus,
     ltfBadge: ltfBadge,

@@ -1,5 +1,5 @@
 /**
- * Автоматические юнит-тесты ядра Bitunix 4H LuxAlgo Structure + POI (v19.4+)
+ * Автоматические юнит-тесты ядра Bitunix 4H LuxAlgo Structure + POI (v19.5+)
  * Запуск: node tests/test_luxalgo_v19.js
  */
 const fs = require('fs');
@@ -11,7 +11,7 @@ const codePath = path.join(__dirname, '..', 'apps_script', 'Код.js');
 const code = fs.readFileSync(codePath, 'utf8');
 
 // 1. Статические инварианты (защита от регрессий)
-assert(!code.includes('V191') && !code.includes('V192') && !code.includes('V193'), 'Обнаружены устаревшие ссылки на V191/V192/V193!');
+assert(!code.includes('V191') && !code.includes('V192') && !code.includes('V193') && !code.includes('V194'), 'Обнаружены устаревшие ссылки на V191–V194!');
 const baLines = code.split('\n').filter(l => l.includes('breakApart'));
 for (const line of baLines) {
   assert(line.includes('getMaxColumns()'), 'Запрещён частичный breakApart без getMaxColumns(): ' + line);
@@ -96,7 +96,31 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const res = ctx.analyze4hLuxAlgoV19_(bars, 0.040, cfg);
   assert.strictEqual(res.status, 'STRUCT_WAIT_BOS', 'Отработанный отбой (sw[4]=H в SHORT) должен давать STRUCT_WAIT_BOS, получено: ' + JSON.stringify(res));
   assert(res.invLvl < 0.046, 'Инвалидация должна быть свежим LH (~0.0445), а не старым 0.055! Получено: ' + res.invLvl);
-  console.log('PASS [7/7] CLOUSDT post-bounce rejected from IN_POI:', res.status, 'freshInv=' + res.invLvl.toFixed(5));
+  console.log('PASS [7/9] CLOUSDT post-bounce rejected from IN_POI:', res.status, 'freshInv=' + res.invLvl.toFixed(5));
 }
 
-console.log('ALL 7 TESTS PASSED!');
+// Тест 8: Кэш закрытых 4H свечей + мгновенная перепроверка livePrice (сначала вне POI -> потом в POI -> потом слом)
+{
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 168], 10, 0.8);
+  const state = ctx.extract4hStructureStateV19_(bars, cfg);
+  assert.strictEqual(state.st, 'ACTIVE', 'Состояние должно быть ACTIVE: ' + JSON.stringify(state));
+  const r1 = ctx.evaluateLivePoiFromStateV19_(state, 164, cfg);
+  const r2 = ctx.evaluateLivePoiFromStateV19_(state, 155, cfg);
+  const r3 = ctx.evaluateLivePoiFromStateV19_(state, 125, cfg);
+  assert.strictEqual(r1.status, 'STRUCT_WAIT_POI');
+  assert.strictEqual(r2.status, 'IN_POI');
+  assert.strictEqual(r3.status, 'BROKEN');
+  console.log('PASS [8/9] 4H cached state live re-eval:', r1.status, '->', r2.status, '->', r3.status);
+}
+
+// Тест 9: Трекер листинга и делистинга OPEN пар Bitunix
+{
+  const prev = ['BTCUSDT', 'ETHUSDT', 'OLD1USDT', 'SOLUSDT'];
+  const curr = ['BTCUSDT', 'ETHUSDT', 'NEW1USDT', 'NEW2USDT', 'SOLUSDT'];
+  const diff = ctx.computeListingDiffV19_(prev, curr);
+  assert.strictEqual(diff.listed.join(','), 'NEW1USDT,NEW2USDT');
+  assert.strictEqual(diff.delisted.join(','), 'OLD1USDT');
+  console.log('PASS [9/9] Listing/Delisting diff:', '+' + diff.listed.join(','), '-' + diff.delisted.join(','));
+}
+
+console.log('ALL 9 TESTS PASSED!');

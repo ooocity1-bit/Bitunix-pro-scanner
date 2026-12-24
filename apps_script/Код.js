@@ -3405,33 +3405,88 @@ function toggleWatchlistListV19_(list, sym) {
   return clean.slice(0, 200);
 }
 
-function readWatchlistV19_() {
-  try {
-    const raw = PropertiesService.getScriptProperties().getProperty('WATCHLIST_V19') || '';
-    if (!raw) return [];
-    const seen = {};
-    const out = [];
-    raw.split(',').forEach(x => {
-      const u = String(x || '').toUpperCase().trim();
-      if (isUsdtFuturesSymV19_(u) && !seen[u]) {
-        seen[u] = true;
-        out.push(u);
+function setSidebarBucketMapV19_(rawMap, sym, bucket) {
+  const allowed = { long: 1, short: 1, watch: 1 };
+  const out = {};
+  if (rawMap && typeof rawMap === 'object') {
+    Object.keys(rawMap).forEach(k => {
+      const u = String(k || '').toUpperCase().trim();
+      const v = String(rawMap[k] || '').toLowerCase().trim();
+      if (isUsdtFuturesSymV19_(u) && allowed[v]) {
+        out[u] = v;
       }
     });
-    return out.slice(0, 200);
+  }
+
+  const s = String(sym || '').toUpperCase().trim();
+  if (isUsdtFuturesSymV19_(s)) {
+    const b = String(bucket || '').toLowerCase().trim();
+    if (!b || b === 'none' || !allowed[b]) {
+      delete out[s];
+    } else if (out[s] === b) {
+      delete out[s];
+    } else {
+      out[s] = b;
+    }
+  }
+
+  const keys = Object.keys(out);
+  if (keys.length > 300) {
+    const trimmed = {};
+    keys.slice(-300).forEach(k => { trimmed[k] = out[k]; });
+    return trimmed;
+  }
+  return out;
+}
+
+function readSidebarBucketsV19_() {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const raw = props.getProperty('SIDEBAR_BUCKETS_V19') || '';
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return setSidebarBucketMapV19_(parsed, '', '');
+    }
+    const legacy = props.getProperty('WATCHLIST_V19') || '';
+    if (legacy) {
+      const migrated = {};
+      legacy.split(',').forEach(x => {
+        const u = String(x || '').toUpperCase().trim();
+        if (isUsdtFuturesSymV19_(u)) migrated[u] = 'watch';
+      });
+      return setSidebarBucketMapV19_(migrated, '', '');
+    }
+  } catch (e) {}
+  return {};
+}
+
+function saveSidebarBucketsV19_(bucketsMap) {
+  try {
+    const clean = setSidebarBucketMapV19_(bucketsMap, '', '');
+    const props = PropertiesService.getScriptProperties();
+    props.setProperty('SIDEBAR_BUCKETS_V19', JSON.stringify(clean));
+    const watchOnly = Object.keys(clean).filter(k => clean[k] === 'watch');
+    props.setProperty('WATCHLIST_V19', watchOnly.join(','));
+    return clean;
   } catch (e) {
-    return [];
+    Logger.log('saveSidebarBucketsV19_ err: ' + e);
+    return bucketsMap || {};
   }
 }
 
+function readWatchlistV19_() {
+  const b = readSidebarBucketsV19_();
+  return Object.keys(b).filter(k => b[k] === 'watch').slice(0, 200);
+}
+
+function setSidebarBucketV195(sym, bucket) {
+  const next = setSidebarBucketMapV19_(readSidebarBucketsV19_(), sym, bucket);
+  return saveSidebarBucketsV19_(next);
+}
+
 function toggleWatchlistSymV195(sym) {
-  const next = toggleWatchlistListV19_(readWatchlistV19_(), sym);
-  try {
-    PropertiesService.getScriptProperties().setProperty('WATCHLIST_V19', next.join(','));
-  } catch (e) {
-    Logger.log('toggleWatchlistSymV195 err: ' + e);
-  }
-  return next;
+  const next = setSidebarBucketV195(sym, 'watch');
+  return Object.keys(next).filter(k => next[k] === 'watch').slice(0, 200);
 }
 
 function openWatchlistSidebarV195() {
@@ -3465,7 +3520,7 @@ function getSidebarDataV195() {
     const out = [];
     const sh = ss.getSheetByName(tabName);
     if (!sh || sh.getLastRow() < 4) return out;
-    const vals = sh.getRange(4, 1, sh.getLastRow() - 3, 7).getValues();
+    const vals = sh.getRange(4, 1, sh.getLastRow() - 3, 8).getValues();
     for (let i = 0; i < vals.length; i++) {
       const r = vals[i];
       const sym = String(r[0] || '').toUpperCase().trim();
@@ -3474,17 +3529,21 @@ function getSidebarDataV195() {
         sym: sym,
         price: Number(r[2] || 0),
         poiLabel: String(r[3] || ''),
-        inv: String(r[6] || '')
+        retrace: Number(r[4] || 0),
+        inv: String(r[6] || ''),
+        eff: Number(r[7] || 0)
       });
     }
     return out;
   };
 
+  const buckets = readSidebarBucketsV19_();
   return {
     all: all,
     longs: readPoiList(TAB_LONG_POI_V19),
     shorts: readPoiList(TAB_SHORT_POI_V19),
-    watchlist: readWatchlistV19_()
+    buckets: buckets,
+    watchlist: Object.keys(buckets).filter(k => buckets[k] === 'watch')
   };
 }
 

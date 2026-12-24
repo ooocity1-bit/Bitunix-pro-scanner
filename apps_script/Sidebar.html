@@ -13,12 +13,13 @@
       --text: #d1d4dc;
       --muted: #787b86;
       --green: #26a69a;
-      --green-bg: rgba(38, 166, 154, 0.14);
+      --green-bg: rgba(38, 166, 154, 0.16);
       --red: #ef5350;
-      --red-bg: rgba(239, 83, 80, 0.14);
+      --red-bg: rgba(239, 83, 80, 0.16);
       --blue: #2962ff;
       --flag: #f23645;
       --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.16);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -42,30 +43,30 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 8px 10px 6px;
+      padding: 7px 10px 6px;
       border-bottom: 1px solid var(--border);
       background: var(--bg-panel);
     }
     .title {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       font-weight: 700;
-      font-size: 13px;
+      font-size: 12.5px;
       letter-spacing: 0.2px;
     }
     .top-actions {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
     }
     .icon-btn {
       background: transparent;
       border: 1px solid var(--border);
       color: var(--text);
       border-radius: 5px;
-      padding: 3px 7px;
-      font-size: 11px;
+      padding: 3px 6px;
+      font-size: 10.5px;
       cursor: pointer;
       transition: background 0.12s, border-color 0.12s;
     }
@@ -105,19 +106,19 @@
     }
     .tab.active[data-tab="long"] { border-color: var(--green); background: var(--green-bg); color: #80cbc4; }
     .tab.active[data-tab="short"] { border-color: var(--red); background: var(--red-bg); color: #ef9a9a; }
-    .tab.active[data-tab="watch"] { border-color: var(--flag); background: rgba(242, 54, 69, 0.16); color: #ff8a80; }
+    .tab.active[data-tab="watch"] { border-color: var(--amber); background: var(--amber-bg); color: #fcd34d; }
     .tab-cnt {
       font-size: 9.5px;
       opacity: 0.85;
       font-weight: 700;
     }
 
-    /* Поиск + статус */
+    /* Поиск + кнопка фильтров */
     .search-wrap {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 6px 8px;
+      gap: 5px;
+      padding: 5px 8px;
       border-bottom: 1px solid var(--border);
       background: var(--bg);
     }
@@ -127,27 +128,63 @@
       border: 1px solid var(--border);
       border-radius: 5px;
       color: var(--text);
-      padding: 5px 8px;
+      padding: 4px 7px;
       font-size: 11.5px;
       outline: none;
     }
     .search-input:focus { border-color: var(--blue); }
     .search-input::placeholder { color: var(--muted); }
-    .kbd-hint {
-      font-size: 10px;
-      color: var(--muted);
-      white-space: nowrap;
-    }
 
-    /* Заголовок колонок (Инструмент | Изм. в % | Объём) */
-    .col-hdr {
-      display: grid;
-      grid-template-columns: 22px 1fr 62px 64px;
-      align-items: center;
+    /* Панель быстрых фильтров */
+    .filters-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
       padding: 5px 8px;
       border-bottom: 1px solid var(--border);
-      color: var(--muted);
+      background: #151924;
+    }
+    .filters-bar.hidden { display: none; }
+    .filter-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: nowrap;
+    }
+    .f-select {
+      flex: 1;
+      min-width: 0;
+      background: #1e222d;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 4px;
+      padding: 3px 4px;
       font-size: 10.5px;
+      outline: none;
+      cursor: pointer;
+    }
+    .f-select.on { border-color: var(--blue); color: #90caf9; background: rgba(41, 98, 255, 0.14); }
+    .f-reset {
+      background: #262b3b;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 4px;
+      padding: 3px 6px;
+      font-size: 10px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .f-reset:hover { color: #ffffff; border-color: #434651; }
+
+    /* Заголовок колонок */
+    .col-hdr {
+      display: grid;
+      grid-template-columns: 22px 1fr 56px 56px;
+      align-items: center;
+      padding: 4px 8px;
+      border-bottom: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 10px;
       font-weight: 600;
       background: var(--bg);
     }
@@ -174,9 +211,9 @@
 
     .row {
       display: grid;
-      grid-template-columns: 22px 1fr 62px 64px;
+      grid-template-columns: 22px 1fr 56px 56px;
       align-items: center;
-      padding: 7px 8px;
+      padding: 6px 8px;
       border-bottom: 1px solid rgba(42, 46, 57, 0.45);
       cursor: pointer;
       transition: background 0.08s;
@@ -201,37 +238,51 @@
       font-size: 12px;
       padding: 0;
     }
-    .flag-btn:hover { color: #ff8a80; }
-    .flag-btn.on { color: var(--flag); }
+    .flag-btn:hover { transform: scale(1.15); }
+    .flag-btn.b-long { color: var(--green); }
+    .flag-btn.b-short { color: var(--red); }
+    .flag-btn.b-watch { color: var(--amber); }
 
     .sym-cell {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       min-width: 0;
     }
     .dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       flex-shrink: 0;
       background: #4c525e;
     }
-    .dot.long { background: var(--green); box-shadow: 0 0 5px rgba(38, 166, 154, 0.6); }
-    .dot.short { background: var(--red); box-shadow: 0 0 5px rgba(239, 83, 80, 0.6); }
+    .dot.long { background: var(--green); box-shadow: 0 0 4px rgba(38, 166, 154, 0.6); }
+    .dot.short { background: var(--red); box-shadow: 0 0 4px rgba(239, 83, 80, 0.6); }
     .sym-name {
       font-weight: 700;
-      font-size: 12px;
+      font-size: 11.5px;
       color: #e2e5ec;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .mini-tag {
+      font-size: 8.5px;
+      font-weight: 700;
+      padding: 1px 3px;
+      border-radius: 3px;
+      flex-shrink: 0;
+      text-transform: uppercase;
+    }
+    .mini-tag.poi-l { background: var(--green-bg); color: #80cbc4; }
+    .mini-tag.poi-s { background: var(--red-bg); color: #ef9a9a; }
+    .mini-tag.usr { background: rgba(41, 98, 255, 0.22); color: #90caf9; }
+
     .chg-cell {
       text-align: right;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
-      font-size: 11.5px;
+      font-size: 11px;
     }
     .chg-cell.pos { color: var(--green); }
     .chg-cell.neg { color: var(--red); }
@@ -239,22 +290,22 @@
       text-align: right;
       color: #b2b5be;
       font-variant-numeric: tabular-nums;
-      font-size: 11px;
+      font-size: 10.5px;
     }
 
     .empty-state {
-      padding: 24px 14px;
+      padding: 22px 12px;
       text-align: center;
       color: var(--muted);
       line-height: 1.5;
-      font-size: 11.5px;
+      font-size: 11px;
     }
 
-    /* Нижняя карточка выбранной пары (1-в-1 стиль TradingView) */
+    /* Нижняя карточка выбранной пары (стиль TradingView + перенос по вкладкам) */
     .detail {
       border-top: 1px solid var(--border);
       background: var(--bg-panel);
-      padding: 10px 10px 8px;
+      padding: 8px 10px 7px;
       flex-shrink: 0;
     }
     .detail-head {
@@ -262,18 +313,18 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      margin-bottom: 4px;
+      margin-bottom: 3px;
     }
     .detail-sym {
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 800;
       color: #ffffff;
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
     }
     .badge {
-      font-size: 9.5px;
+      font-size: 9px;
       font-weight: 700;
       padding: 2px 5px;
       border-radius: 4px;
@@ -286,42 +337,68 @@
       display: flex;
       align-items: baseline;
       gap: 8px;
-      margin: 2px 0 4px;
+      margin: 1px 0 3px;
     }
     .detail-price {
-      font-size: 20px;
+      font-size: 18px;
       font-weight: 800;
       color: #ffffff;
       font-variant-numeric: tabular-nums;
       letter-spacing: -0.3px;
     }
     .detail-chg {
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 700;
       font-variant-numeric: tabular-nums;
     }
     .detail-chg.pos { color: var(--green); }
     .detail-chg.neg { color: var(--red); }
     .detail-meta {
-      font-size: 10.5px;
+      font-size: 10px;
       color: var(--muted);
-      margin-bottom: 7px;
+      margin-bottom: 5px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
     }
     .detail-poi {
-      font-size: 10.5px;
+      font-size: 10px;
       color: #90caf9;
-      margin-bottom: 6px;
+      margin-bottom: 5px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+
+    /* Кнопки переноса по вкладкам (Лонг / Шорт / Посмотреть / Убрать) */
+    .move-bar {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr auto;
+      gap: 4px;
+      margin-bottom: 6px;
+    }
+    .move-btn {
+      background: #1e222d;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 5px;
+      padding: 4px 3px;
+      font-size: 10px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .move-btn:hover { background: #262b3b; border-color: #434651; }
+    .move-btn.m-long.on { background: var(--green-bg); border-color: var(--green); color: #80cbc4; }
+    .move-btn.m-short.on { background: var(--red-bg); border-color: var(--red); color: #ef9a9a; }
+    .move-btn.m-watch.on { background: var(--amber-bg); border-color: var(--amber); color: #fcd34d; }
+    .move-btn.m-clear { padding: 4px 6px; color: var(--muted); }
+    .move-btn.m-clear:hover { color: #ffffff; }
+
     .detail-btns {
       display: grid;
-      grid-template-columns: 1fr auto auto;
+      grid-template-columns: 1fr auto;
       gap: 6px;
     }
     .btn-primary {
@@ -341,7 +418,7 @@
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 5px;
-      padding: 6px 8px;
+      padding: 6px 9px;
       font-size: 11px;
       font-weight: 600;
       cursor: pointer;
@@ -354,7 +431,7 @@
 
     .status-bar {
       padding: 4px 10px;
-      font-size: 10px;
+      font-size: 9.5px;
       color: var(--muted);
       border-top: 1px solid var(--border);
       background: #10131c;
@@ -371,21 +448,22 @@
     <div class="topbar">
       <div class="title">📊 Воронка Bitunix</div>
       <div class="top-actions">
-        <button id="btnAuto" class="icon-btn active" title="Автоматически обновлять «🎯 ПРОВЕРКА ВХОДА» при переключении стрелками ↑/↓">⚡ Авто</button>
+        <button id="btnFilters" class="icon-btn active" title="Показать/скрыть быстрые фильтры">⚙ Фильтры</button>
+        <button id="btnAuto" class="icon-btn active" title="Авто-обновление «🎯 ПРОВЕРКА ВХОДА» при переключении ↑/↓">⚡ Авто</button>
         <button id="btnReload" class="icon-btn" title="Обновить списки из листов таблицы">↻</button>
       </div>
     </div>
 
     <div class="tabs">
-      <button class="tab active" data-tab="long" title="Клавиша 1 — 4H LONG (Зона POI)">
+      <button class="tab active" data-tab="long" title="Клавиша 1 — 4H LONG POI + перенесённые вручную (L)">
         <span>🟢 Лонг</span>
         <span class="tab-cnt" id="cntLong">0</span>
       </button>
-      <button class="tab" data-tab="short" title="Клавиша 2 — 4H SHORT (Зона POI)">
+      <button class="tab" data-tab="short" title="Клавиша 2 — 4H SHORT POI + перенесённые вручную (S)">
         <span>🔴 Шорт</span>
         <span class="tab-cnt" id="cntShort">0</span>
       </button>
-      <button class="tab" data-tab="watch" title="Клавиша 3 — Список «Посмотреть» (флажок 🚩 / клавиша F)">
+      <button class="tab" data-tab="watch" title="Клавиша 3 — Список «Посмотреть» (F)">
         <span>👁 Посмотр.</span>
         <span class="tab-cnt" id="cntWatch">0</span>
       </button>
@@ -397,11 +475,40 @@
 
     <div class="search-wrap">
       <input id="searchInput" class="search-input" type="text" placeholder="Поиск тикера (клавиша /)" autocomplete="off" />
-      <span class="kbd-hint" title="↑/↓ листать · Enter открыть · F флажок · 1-4 вкладки">↑↓ · F</span>
+    </div>
+
+    <div id="filtersBar" class="filters-bar">
+      <div class="filter-row">
+        <select id="fSource" class="f-select" title="Фильтр источника (4H POI / Мои ручные)">
+          <option value="all">Ист: Все</option>
+          <option value="poi">Только 4H POI</option>
+          <option value="manual">Только мои</option>
+        </select>
+        <select id="fVol" class="f-select" title="Минимальный объём 24ч (7 бирж)">
+          <option value="0">Объём: Все</option>
+          <option value="10000000">≥ $10M</option>
+          <option value="50000000">≥ $50M</option>
+          <option value="100000000">≥ $100M</option>
+        </select>
+      </div>
+      <div class="filter-row">
+        <select id="fMarket" class="f-select" title="Рынок (Крипто / TradFi)">
+          <option value="all">Рынок: Все</option>
+          <option value="Крипто">Крипто</option>
+          <option value="TradFi">TradFi</option>
+        </select>
+        <select id="fMove" class="f-select" title="Движение за 24ч">
+          <option value="all">24ч: Все</option>
+          <option value="up">Растут (&gt;0%)</option>
+          <option value="down">Падают (&lt;0%)</option>
+          <option value="big">Сильные (|Δ|≥5%)</option>
+        </select>
+        <button id="btnResetFilters" class="f-reset" title="Сбросить фильтры">✕</button>
+      </div>
     </div>
 
     <div class="col-hdr">
-      <span title="Флажок «Посмотреть»">🚩</span>
+      <span title="Клик по флажку: Посмотреть → Лонг → Шорт → Убрать">⚑</span>
       <span class="sort-btn" data-sort="sym">Инструмент</span>
       <span class="sort-btn right" data-sort="chg">Изм. %</span>
       <span class="sort-btn right active" data-sort="vol">Объём</span>
@@ -417,7 +524,7 @@
           <span id="dSym">—</span>
           <span id="dBadge" class="badge">OPEN</span>
         </div>
-        <button id="dFlagBtn" class="icon-btn" title="Добавить/убрать в «👁 Посмотреть» (клавиша F)">🚩</button>
+        <span id="dEff" class="badge" style="display:none;">Eff —</span>
       </div>
       <div class="detail-price-row">
         <span id="dPrice" class="detail-price">—</span>
@@ -428,14 +535,22 @@
         <span id="dMarket">● Bitunix OPEN USDT</span>
         <span id="dVol">Объём: —</span>
       </div>
+
+      <div class="move-bar">
+        <button id="mLongBtn" class="move-btn m-long" title="Перенести/убрать в 🟢 Лонг (клавиша L)">🟢 Лонг (L)</button>
+        <button id="mShortBtn" class="move-btn m-short" title="Перенести/убрать в 🔴 Шорт (клавиша S)">🔴 Шорт (S)</button>
+        <button id="mWatchBtn" class="move-btn m-watch" title="Перенести/убрать в 👁 Посмотреть (клавиша F)">🚩 Посм. (F)</button>
+        <button id="mClearBtn" class="move-btn m-clear" title="Убрать ручную метку (Backspace)">✕</button>
+      </div>
+
       <div class="detail-btns">
         <button id="dCheckBtn" class="btn-primary">🎯 В ПРОВЕРКУ ВХОДА (Enter)</button>
-        <a id="dLink" class="btn-sec" href="https://www.bitunix.com/contract-trade/BTCUSDT" target="_blank" rel="noopener">📈</a>
+        <a id="dLink" class="btn-sec" href="https://www.bitunix.com/contract-trade/BTCUSDT" target="_blank" rel="noopener" title="Открыть график на Bitunix">📈</a>
       </div>
     </div>
 
     <div class="status-bar">
-      <span id="statusTxt">Готово · ↑↓ листать · F флажок</span>
+      <span id="statusTxt">↑↓ листать · L/S/F перенос · 1-4 вкладки</span>
       <span id="posTxt">0 / 0</span>
     </div>
   </div>
@@ -444,12 +559,16 @@
     const state = {
       all: [],
       allMap: {},
-      longSet: {},
-      shortSet: {},
+      longPoiSet: {},
+      shortPoiSet: {},
       poiMeta: {},
-      watchSet: {},
+      buckets: {}, // { SYM: 'long' | 'short' | 'watch' }
       tab: 'long',
       search: '',
+      fSource: 'all',
+      fVol: 0,
+      fMarket: 'all',
+      fMove: 'all',
       sortBy: 'vol',
       sortDir: -1,
       filtered: [],
@@ -457,7 +576,6 @@
       selectedSym: '',
       autoSync: true,
       debounceTimer: null,
-      loadingSheet: false,
       lastSyncedSym: ''
     };
 
@@ -475,8 +593,8 @@
       const n = Number(v);
       if (!n || isNaN(n) || n <= 0) return '—';
       if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
-      if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
-      if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+      if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+      if (n >= 1e3) return (n / 1e3).toFixed(0) + 'K';
       return String(Math.round(n));
     }
 
@@ -486,30 +604,54 @@
       el.className = cls || '';
     }
 
+    function getMergedCount(tabName) {
+      const set = {};
+      if (tabName === 'long') {
+        Object.keys(state.longPoiSet).forEach(s => { set[s] = 1; });
+        Object.keys(state.buckets).forEach(s => { if (state.buckets[s] === 'long') set[s] = 1; });
+        return Object.keys(set).length;
+      }
+      if (tabName === 'short') {
+        Object.keys(state.shortPoiSet).forEach(s => { set[s] = 1; });
+        Object.keys(state.buckets).forEach(s => { if (state.buckets[s] === 'short') set[s] = 1; });
+        return Object.keys(set).length;
+      }
+      if (tabName === 'watch') {
+        return Object.keys(state.buckets).filter(s => state.buckets[s] === 'watch').length;
+      }
+      return state.all.length;
+    }
+
     function applyData(data) {
       state.all = (data && data.all) ? data.all : [];
       state.allMap = {};
       state.all.forEach(x => { state.allMap[x.sym] = x; });
 
-      state.longSet = {};
-      state.shortSet = {};
+      state.longPoiSet = {};
+      state.shortPoiSet = {};
       state.poiMeta = {};
       (data.longs || []).forEach(x => {
-        state.longSet[x.sym] = true;
+        state.longPoiSet[x.sym] = true;
         state.poiMeta[x.sym] = Object.assign({ dir: 'LONG' }, x);
       });
       (data.shorts || []).forEach(x => {
-        state.shortSet[x.sym] = true;
+        state.shortPoiSet[x.sym] = true;
         state.poiMeta[x.sym] = Object.assign({ dir: 'SHORT' }, x);
       });
 
-      state.watchSet = {};
-      (data.watchlist || []).forEach(s => { if (s) state.watchSet[s] = true; });
+      state.buckets = {};
+      if (data && data.buckets && typeof data.buckets === 'object') {
+        Object.keys(data.buckets).forEach(k => {
+          const v = data.buckets[k];
+          if (v === 'long' || v === 'short' || v === 'watch') state.buckets[k] = v;
+        });
+      } else if (data && Array.isArray(data.watchlist)) {
+        data.watchlist.forEach(s => { if (s) state.buckets[s] = 'watch'; });
+      }
 
-      // Если на вкладке Лонг пусто при первом открытии — переключимся на Посмотреть или Все
-      if (state.tab === 'long' && Object.keys(state.longSet).length === 0) {
-        if (Object.keys(state.shortSet).length > 0) state.tab = 'short';
-        else if (Object.keys(state.watchSet).length > 0) state.tab = 'watch';
+      if (state.tab === 'long' && getMergedCount('long') === 0) {
+        if (getMergedCount('short') > 0) state.tab = 'short';
+        else if (getMergedCount('watch') > 0) state.tab = 'watch';
         else state.tab = 'all';
       }
 
@@ -521,9 +663,9 @@
     }
 
     function updateTabCounters() {
-      document.getElementById('cntLong').textContent = Object.keys(state.longSet).length;
-      document.getElementById('cntShort').textContent = Object.keys(state.shortSet).length;
-      document.getElementById('cntWatch').textContent = Object.keys(state.watchSet).length;
+      document.getElementById('cntLong').textContent = getMergedCount('long');
+      document.getElementById('cntShort').textContent = getMergedCount('short');
+      document.getElementById('cntWatch').textContent = getMergedCount('watch');
       document.getElementById('cntAll').textContent = state.all.length;
     }
 
@@ -533,30 +675,93 @@
       });
     }
 
+    function updateFilterHighlight() {
+      const sEl = document.getElementById('fSource');
+      const vEl = document.getElementById('fVol');
+      const mEl = document.getElementById('fMarket');
+      const mvEl = document.getElementById('fMove');
+      sEl.classList.toggle('on', state.fSource !== 'all');
+      vEl.classList.toggle('on', state.fVol > 0);
+      mEl.classList.toggle('on', state.fMarket !== 'all');
+      mvEl.classList.toggle('on', state.fMove !== 'all');
+    }
+
     function getSourceList() {
       let arr = [];
+      const addBySym = (sym) => {
+        if (state.allMap[sym]) return state.allMap[sym];
+        const pm = state.poiMeta[sym];
+        return { sym: sym, mkt: 'Крипто', price: pm ? (pm.price || 0) : 0, chg: 0, vol: 0 };
+      };
+
       if (state.tab === 'long') {
-        arr = state.all.filter(x => state.longSet[x.sym]);
-        Object.keys(state.longSet).forEach(s => {
-          if (!state.allMap[s]) arr.push({ sym: s, mkt: 'Крипто', price: state.poiMeta[s].price || 0, chg: 0, vol: 0 });
+        const seen = {};
+        state.all.forEach(x => {
+          if (state.longPoiSet[x.sym] || state.buckets[x.sym] === 'long') {
+            seen[x.sym] = true;
+            arr.push(x);
+          }
         });
+        Object.keys(state.longPoiSet).forEach(s => { if (!seen[s]) { seen[s] = true; arr.push(addBySym(s)); } });
+        Object.keys(state.buckets).forEach(s => { if (state.buckets[s] === 'long' && !seen[s]) { seen[s] = true; arr.push(addBySym(s)); } });
       } else if (state.tab === 'short') {
-        arr = state.all.filter(x => state.shortSet[x.sym]);
-        Object.keys(state.shortSet).forEach(s => {
-          if (!state.allMap[s]) arr.push({ sym: s, mkt: 'Крипто', price: state.poiMeta[s].price || 0, chg: 0, vol: 0 });
+        const seen = {};
+        state.all.forEach(x => {
+          if (state.shortPoiSet[x.sym] || state.buckets[x.sym] === 'short') {
+            seen[x.sym] = true;
+            arr.push(x);
+          }
         });
+        Object.keys(state.shortPoiSet).forEach(s => { if (!seen[s]) { seen[s] = true; arr.push(addBySym(s)); } });
+        Object.keys(state.buckets).forEach(s => { if (state.buckets[s] === 'short' && !seen[s]) { seen[s] = true; arr.push(addBySym(s)); } });
       } else if (state.tab === 'watch') {
-        arr = state.all.filter(x => state.watchSet[x.sym]);
-        Object.keys(state.watchSet).forEach(s => {
-          if (!state.allMap[s]) arr.push({ sym: s, mkt: 'Крипто', price: 0, chg: 0, vol: 0 });
+        const seen = {};
+        state.all.forEach(x => {
+          if (state.buckets[x.sym] === 'watch') {
+            seen[x.sym] = true;
+            arr.push(x);
+          }
         });
+        Object.keys(state.buckets).forEach(s => { if (state.buckets[s] === 'watch' && !seen[s]) { seen[s] = true; arr.push(addBySym(s)); } });
       } else {
         arr = state.all.slice();
       }
+
+      // Быстрые фильтры
+      if (state.fSource === 'poi') {
+        arr = arr.filter(x => {
+          if (state.tab === 'long') return Boolean(state.longPoiSet[x.sym]);
+          if (state.tab === 'short') return Boolean(state.shortPoiSet[x.sym]);
+          return Boolean(state.longPoiSet[x.sym] || state.shortPoiSet[x.sym]);
+        });
+      } else if (state.fSource === 'manual') {
+        arr = arr.filter(x => {
+          if (state.tab === 'long') return state.buckets[x.sym] === 'long';
+          if (state.tab === 'short') return state.buckets[x.sym] === 'short';
+          if (state.tab === 'watch') return state.buckets[x.sym] === 'watch';
+          return Boolean(state.buckets[x.sym]);
+        });
+      }
+
+      if (state.fVol > 0) {
+        arr = arr.filter(x => (x.vol || 0) >= state.fVol);
+      }
+      if (state.fMarket !== 'all') {
+        arr = arr.filter(x => (x.mkt || 'Крипто') === state.fMarket);
+      }
+      if (state.fMove === 'up') {
+        arr = arr.filter(x => (x.chg || 0) > 0);
+      } else if (state.fMove === 'down') {
+        arr = arr.filter(x => (x.chg || 0) < 0);
+      } else if (state.fMove === 'big') {
+        arr = arr.filter(x => Math.abs(x.chg || 0) >= 5);
+      }
+
       if (state.search) {
         const q = state.search.toUpperCase();
         arr = arr.filter(x => x.sym.indexOf(q) >= 0);
       }
+
       const dir = state.sortDir;
       arr.sort((a, b) => {
         if (state.sortBy === 'sym') return a.sym.localeCompare(b.sym) * dir;
@@ -567,6 +772,7 @@
     }
 
     function rebuildFiltered(preserveSym) {
+      updateFilterHighlight();
       const prevSym = preserveSym ? state.selectedSym : '';
       state.filtered = getSourceList();
       if (!state.filtered.length) {
@@ -585,11 +791,11 @@
     function renderList() {
       const listEl = document.getElementById('list');
       if (!state.filtered.length) {
-        const hint = state.tab === 'watch'
-          ? 'Список «👁 Посмотреть» пуст.<br/>Нажми 🚩 рядом с любой парой или клавишу <b>F</b>.'
-          : (state.tab === 'long' || state.tab === 'short'
-              ? 'Сейчас нет пар в зоне 4H POI на этой вкладке.<br/>Переключись на <b>👁 Посмотреть (3)</b> или <b>📡 Все (4)</b>.'
-              : 'Ничего не найдено по фильтру.');
+        const hint = (state.fSource !== 'all' || state.fVol > 0 || state.fMarket !== 'all' || state.fMove !== 'all' || state.search)
+          ? 'Нет пар под выбранные фильтры.<br/>Нажми <b>✕</b>, чтобы сбросить фильтры.'
+          : (state.tab === 'watch'
+              ? 'Список «👁 Посмотреть» пуст.<br/>Выбери пару и нажми <b>F</b> (или кнопку 🚩).'
+              : 'На этой вкладке пока пусто.<br/>Перенеси любую пару кнопками <b>L / S / F</b> из «📡 Все».');
         listEl.innerHTML = '<div class="empty-state">' + hint + '</div>';
         document.getElementById('posTxt').textContent = '0 / 0';
         return;
@@ -601,22 +807,34 @@
         row.className = 'row' + (idx === state.selectedIdx ? ' selected' : '');
         row.dataset.idx = idx;
 
-        const flagged = Boolean(state.watchSet[item.sym]);
-        const dotCls = state.longSet[item.sym] ? 'dot long' : (state.shortSet[item.sym] ? 'dot short' : 'dot');
+        const b = state.buckets[item.sym] || '';
+        const flagCls = b === 'long' ? 'flag-btn b-long' : (b === 'short' ? 'flag-btn b-short' : (b === 'watch' ? 'flag-btn b-watch' : 'flag-btn'));
+        const flagTitle = b === 'long' ? 'В списке Лонг (клик — переключить)' : (b === 'short' ? 'В списке Шорт (клик — переключить)' : (b === 'watch' ? 'В списке Посмотреть (клик — переключить)' : 'Клик: Посмотреть → Лонг → Шорт'));
+        const isL = Boolean(state.longPoiSet[item.sym]);
+        const isS = Boolean(state.shortPoiSet[item.sym]);
+        const dotCls = isL ? 'dot long' : (isS ? 'dot short' : 'dot');
+
+        let tagHtml = '';
+        if (isL) tagHtml += '<span class="mini-tag poi-l">POI</span>';
+        else if (isS) tagHtml += '<span class="mini-tag poi-s">POI</span>';
+        if ((state.tab === 'long' && b === 'long' && !isL) || (state.tab === 'short' && b === 'short' && !isS)) {
+          tagHtml += '<span class="mini-tag usr">МОЙ</span>';
+        }
+
         const chgVal = Number(item.chg || 0);
         const chgStr = (chgVal > 0 ? '+' : '') + chgVal.toFixed(2) + '%';
         const chgCls = chgVal >= 0 ? 'chg-cell pos' : 'chg-cell neg';
 
         row.innerHTML =
-          '<button class="flag-btn' + (flagged ? ' on' : '') + '" data-flag="' + item.sym + '" title="В «Посмотреть» (F)">⚑</button>' +
-          '<div class="sym-cell"><span class="' + dotCls + '"></span><span class="sym-name">' + item.sym + '</span></div>' +
+          '<button class="' + flagCls + '" data-cycle="' + item.sym + '" title="' + flagTitle + '">⚑</button>' +
+          '<div class="sym-cell"><span class="' + dotCls + '"></span><span class="sym-name">' + item.sym + '</span>' + tagHtml + '</div>' +
           '<div class="' + chgCls + '">' + chgStr + '</div>' +
           '<div class="vol-cell">' + fmtVol(item.vol) + '</div>';
 
         row.addEventListener('click', (ev) => {
-          if (ev.target && ev.target.dataset && ev.target.dataset.flag) {
+          if (ev.target && ev.target.dataset && ev.target.dataset.cycle) {
             ev.stopPropagation();
-            toggleFlag(ev.target.dataset.flag);
+            cycleBucket(ev.target.dataset.cycle);
             return;
           }
           selectIndex(idx, true);
@@ -642,25 +860,32 @@
       const item = (state.selectedIdx >= 0 && state.selectedIdx < state.filtered.length) ? state.filtered[state.selectedIdx] : null;
       const dSym = document.getElementById('dSym');
       const dBadge = document.getElementById('dBadge');
+      const dEff = document.getElementById('dEff');
       const dPrice = document.getElementById('dPrice');
       const dChg = document.getElementById('dChg');
       const dVol = document.getElementById('dVol');
       const dMarket = document.getElementById('dMarket');
       const dPoi = document.getElementById('dPoi');
       const dLink = document.getElementById('dLink');
-      const dFlagBtn = document.getElementById('dFlagBtn');
       const dCheckBtn = document.getElementById('dCheckBtn');
+      const mLong = document.getElementById('mLongBtn');
+      const mShort = document.getElementById('mShortBtn');
+      const mWatch = document.getElementById('mWatchBtn');
 
       if (!item) {
         dSym.textContent = '—';
         dBadge.textContent = '—';
         dBadge.className = 'badge';
+        dEff.style.display = 'none';
         dPrice.textContent = '—';
         dChg.textContent = '—';
         dChg.className = 'detail-chg';
         dVol.textContent = 'Объём: —';
         dPoi.style.display = 'none';
         dCheckBtn.disabled = true;
+        mLong.classList.remove('on');
+        mShort.classList.remove('on');
+        mWatch.classList.remove('on');
         return;
       }
 
@@ -672,10 +897,17 @@
         dBadge.className = 'badge ' + (meta.dir === 'LONG' ? 'long' : 'short');
         dPoi.style.display = 'block';
         dPoi.textContent = 'POI: ' + (meta.poiLabel || '—') + (meta.inv ? (' · Инв: ' + meta.inv) : '');
+        if (meta.eff > 0) {
+          dEff.style.display = 'inline-block';
+          dEff.textContent = 'Eff ' + Number(meta.eff).toFixed(2);
+        } else {
+          dEff.style.display = 'none';
+        }
       } else {
         dBadge.textContent = item.mkt || 'OPEN';
         dBadge.className = 'badge';
         dPoi.style.display = 'none';
+        dEff.style.display = 'none';
       }
 
       dPrice.textContent = fmtPrice(item.price);
@@ -685,9 +917,11 @@
       dVol.textContent = 'Объём 7б: $' + fmtVol(item.vol);
       dMarket.textContent = '● Bitunix OPEN · ' + (item.mkt || 'Крипто');
       dLink.href = 'https://www.bitunix.com/contract-trade/' + encodeURIComponent(item.sym);
-      const isFlagged = Boolean(state.watchSet[item.sym]);
-      dFlagBtn.classList.toggle('active', isFlagged);
-      dFlagBtn.textContent = isFlagged ? '🚩 В списке' : '🚩';
+
+      const curB = state.buckets[item.sym] || '';
+      mLong.classList.toggle('on', curB === 'long');
+      mShort.classList.toggle('on', curB === 'short');
+      mWatch.classList.toggle('on', curB === 'watch');
     }
 
     function selectIndex(newIdx, triggerAuto) {
@@ -719,8 +953,8 @@
     }
 
     function getDirHintForSym(sym) {
-      if (state.tab === 'long' || state.longSet[sym]) return 'LONG';
-      if (state.tab === 'short' || state.shortSet[sym]) return 'SHORT';
+      if (state.tab === 'long' || state.buckets[sym] === 'long' || state.longPoiSet[sym]) return 'LONG';
+      if (state.tab === 'short' || state.buckets[sym] === 'short' || state.shortPoiSet[sym]) return 'SHORT';
       return '';
     }
 
@@ -732,41 +966,49 @@
         setStatus('Готово: ' + sym, 'ok');
         return;
       }
-      state.loadingSheet = true;
       const dirHint = getDirHintForSym(sym);
       setStatus('⏳ Гружу ' + sym + ' в ПРОВЕРКА ВХОДА...', 'syncing');
       google.script.run
         .withSuccessHandler(() => {
-          state.loadingSheet = false;
           state.lastSyncedSym = sym;
           setStatus('✅ Открыт в таблице: ' + sym, 'ok');
         })
         .withFailureHandler((err) => {
-          state.loadingSheet = false;
           setStatus('Ошибка: ' + (err && err.message ? err.message : err), '');
         })
         .selectSidebarSymbolV195(sym, dirHint);
     }
 
-    function toggleFlag(sym) {
+    function assignBucket(sym, bucket) {
       if (!sym) return;
-      const wasOn = Boolean(state.watchSet[sym]);
-      if (wasOn) delete state.watchSet[sym];
-      else state.watchSet[sym] = true;
-      updateTabCounters();
-      if (state.tab === 'watch') rebuildFiltered(true);
-      else {
-        renderList();
-        renderDetail();
+      const cur = state.buckets[sym] || '';
+      let nextVal = bucket;
+      if (!bucket || bucket === 'none' || cur === bucket) {
+        delete state.buckets[sym];
+        nextVal = '';
+      } else {
+        state.buckets[sym] = bucket;
       }
-      setStatus(wasOn ? ('Убрано из Посмотреть: ' + sym) : ('🚩 Добавлено в Посмотреть: ' + sym), 'ok');
+      const labels = { long: '🟢 Лонг', short: '🔴 Шорт', watch: '👁 Посмотреть' };
+      setStatus(nextVal ? ('Перенесено в ' + labels[nextVal] + ': ' + sym) : ('Метка снята: ' + sym), 'ok');
+
+      updateTabCounters();
+      rebuildFiltered(true);
+
       google.script.run
-        .withSuccessHandler((list) => {
-          state.watchSet = {};
-          (list || []).forEach(s => { state.watchSet[s] = true; });
-          updateTabCounters();
+        .withSuccessHandler((map) => {
+          if (map && typeof map === 'object') {
+            state.buckets = map;
+            updateTabCounters();
+          }
         })
-        .toggleWatchlistSymV195(sym);
+        .setSidebarBucketV195(sym, bucket || 'none');
+    }
+
+    function cycleBucket(sym) {
+      const cur = state.buckets[sym] || '';
+      const next = (cur === '') ? 'watch' : (cur === 'watch' ? 'long' : (cur === 'long' ? 'short' : 'none'));
+      assignBucket(sym, next);
     }
 
     function loadData() {
@@ -817,6 +1059,28 @@
       }
     });
 
+    document.getElementById('btnFilters').addEventListener('click', () => {
+      const bar = document.getElementById('filtersBar');
+      const hidden = bar.classList.toggle('hidden');
+      document.getElementById('btnFilters').classList.toggle('active', !hidden);
+    });
+
+    document.getElementById('fSource').addEventListener('change', (e) => { state.fSource = e.target.value; rebuildFiltered(true); document.getElementById('list').focus(); });
+    document.getElementById('fVol').addEventListener('change', (e) => { state.fVol = Number(e.target.value || 0); rebuildFiltered(true); document.getElementById('list').focus(); });
+    document.getElementById('fMarket').addEventListener('change', (e) => { state.fMarket = e.target.value; rebuildFiltered(true); document.getElementById('list').focus(); });
+    document.getElementById('fMove').addEventListener('change', (e) => { state.fMove = e.target.value; rebuildFiltered(true); document.getElementById('list').focus(); });
+
+    document.getElementById('btnResetFilters').addEventListener('click', () => {
+      state.fSource = 'all'; state.fVol = 0; state.fMarket = 'all'; state.fMove = 'all'; state.search = '';
+      document.getElementById('fSource').value = 'all';
+      document.getElementById('fVol').value = '0';
+      document.getElementById('fMarket').value = 'all';
+      document.getElementById('fMove').value = 'all';
+      searchInput.value = '';
+      rebuildFiltered(true);
+      document.getElementById('list').focus();
+    });
+
     document.getElementById('btnAuto').addEventListener('click', () => {
       state.autoSync = !state.autoSync;
       document.getElementById('btnAuto').classList.toggle('active', state.autoSync);
@@ -824,42 +1088,55 @@
     });
     document.getElementById('btnReload').addEventListener('click', loadData);
     document.getElementById('dCheckBtn').addEventListener('click', () => syncToSheet(true));
-    document.getElementById('dFlagBtn').addEventListener('click', () => toggleFlag(state.selectedSym));
+    document.getElementById('mLongBtn').addEventListener('click', () => assignBucket(state.selectedSym, 'long'));
+    document.getElementById('mShortBtn').addEventListener('click', () => assignBucket(state.selectedSym, 'short'));
+    document.getElementById('mWatchBtn').addEventListener('click', () => assignBucket(state.selectedSym, 'watch'));
+    document.getElementById('mClearBtn').addEventListener('click', () => assignBucket(state.selectedSym, 'none'));
 
-    // Клавиатурное управление (как в TradingView!)
+    // Клавиатурное управление (TradingView-стиль + перенос L / S / F / Backspace)
     document.addEventListener('keydown', (e) => {
-      const inSearch = (document.activeElement === searchInput);
-      if (inSearch) return;
+      const tag = (document.activeElement && document.activeElement.tagName) ? document.activeElement.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
-      if (e.key === 'ArrowDown' || e.key === ' ') {
+      const k = e.key;
+      if (k === 'ArrowDown' || k === ' ') {
         e.preventDefault();
         selectIndex(state.selectedIdx + 1, true);
-      } else if (e.key === 'ArrowUp') {
+      } else if (k === 'ArrowUp') {
         e.preventDefault();
         selectIndex(state.selectedIdx - 1, true);
-      } else if (e.key === 'Home') {
+      } else if (k === 'Home') {
         e.preventDefault();
         selectIndex(0, true);
-      } else if (e.key === 'End') {
+      } else if (k === 'End') {
         e.preventDefault();
         selectIndex(state.filtered.length - 1, true);
-      } else if (e.key === 'Enter') {
+      } else if (k === 'Enter') {
         e.preventDefault();
         syncToSheet(true);
-      } else if (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') {
+      } else if (k === 'l' || k === 'L' || k === 'д' || k === 'Д') {
         e.preventDefault();
-        toggleFlag(state.selectedSym);
-      } else if (e.key === '/') {
+        assignBucket(state.selectedSym, 'long');
+      } else if (k === 's' || k === 'S' || k === 'ы' || k === 'Ы') {
+        e.preventDefault();
+        assignBucket(state.selectedSym, 'short');
+      } else if (k === 'f' || k === 'F' || k === 'а' || k === 'А') {
+        e.preventDefault();
+        assignBucket(state.selectedSym, 'watch');
+      } else if (k === 'Backspace' || k === 'Delete') {
+        e.preventDefault();
+        assignBucket(state.selectedSym, 'none');
+      } else if (k === '/') {
         e.preventDefault();
         searchInput.focus();
         searchInput.select();
-      } else if (e.key === '1') {
+      } else if (k === '1') {
         state.tab = 'long'; renderTabs(); rebuildFiltered(true);
-      } else if (e.key === '2') {
+      } else if (k === '2') {
         state.tab = 'short'; renderTabs(); rebuildFiltered(true);
-      } else if (e.key === '3') {
+      } else if (k === '3') {
         state.tab = 'watch'; renderTabs(); rebuildFiltered(true);
-      } else if (e.key === '4') {
+      } else if (k === '4') {
         state.tab = 'all'; renderTabs(); rebuildFiltered(true);
       }
     });

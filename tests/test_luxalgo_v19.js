@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 34;
+const TOTAL = 35;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -470,7 +470,9 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(html.includes('data-tab="watch"'), 'Нет вкладки Посмотреть в Sidebar.html');
   assert(html.includes('data-tab="all"'), 'Нет вкладки Все в Sidebar.html');
   assert(html.includes('ArrowDown') && html.includes('ArrowUp'), 'Нет клавиатурного переключения ↑/↓ в Sidebar.html');
-  assert(html.includes('getSidebarDataV195') && html.includes('selectSidebarSymbolV195') && html.includes('toggleWatchlistSymV195'), 'Несовпадение RPC-вызовов в Sidebar.html');
+  assert(html.includes('getSidebarDataV195') && html.includes('selectSidebarSymbolV195') && html.includes('setSidebarBucketV195'), 'Несовпадение RPC-вызовов в Sidebar.html');
+  assert(html.includes('id="fSource"') && html.includes('id="fVol"') && html.includes('id="fMarket"') && html.includes('id="fMove"'), 'Нет быстрых фильтров в Sidebar.html');
+  assert(html.includes('id="mLongBtn"') && html.includes('id="mShortBtn"') && html.includes('id="mWatchBtn"'), 'Нет кнопок переноса по вкладкам в Sidebar.html');
 
   let wl = ctx.toggleWatchlistListV19_([], 'BTCUSDT');
   assert.strictEqual(wl.join(','), 'BTCUSDT');
@@ -480,7 +482,25 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(wl.join(','), 'ETHUSDT,BTCUSDT');
   wl = ctx.toggleWatchlistListV19_(wl, 'BTCUSDT'); // повторный клик удаляет
   assert.strictEqual(wl.join(','), 'ETHUSDT');
-  pass('TradingView-style Sidebar.html (4 tabs + keyboard nav) & strict *USDT watchlist toggle work');
+  pass('TradingView-style Sidebar.html (4 tabs + move buttons + 4 quick filters) verified');
+}
+
+// 35. Перенос инструментов между вкладками Лонг / Шорт / Посмотреть (setSidebarBucketMapV19_)
+{
+  let m = ctx.setSidebarBucketMapV19_({}, 'BTCUSDT', 'long');
+  assert.strictEqual(m.BTCUSDT, 'long');
+  m = ctx.setSidebarBucketMapV19_(m, 'BTCUSDT', 'short'); // перенос из Лонг в Шорт
+  assert.strictEqual(m.BTCUSDT, 'short');
+  m = ctx.setSidebarBucketMapV19_(m, 'ETHUSDT', 'watch');
+  assert.strictEqual(m.ETHUSDT, 'watch');
+  m = ctx.setSidebarBucketMapV19_(m, 'BTCUSDC', 'long'); // не *USDT — игнор
+  assert.strictEqual(m.BTCUSDC, undefined);
+  m = ctx.setSidebarBucketMapV19_(m, 'BTCUSDT', 'short'); // повторное нажатие снимает метку
+  assert.strictEqual(m.BTCUSDT, undefined);
+  assert.strictEqual(m.ETHUSDT, 'watch');
+  m = ctx.setSidebarBucketMapV19_(m, 'ETHUSDT', 'none');
+  assert.strictEqual(m.ETHUSDT, undefined);
+  pass('Sidebar multi-bucket move (Long / Short / Watch / Clear) & strict *USDT guard work');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

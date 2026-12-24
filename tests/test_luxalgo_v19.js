@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 40;
+const TOTAL = 41;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -651,6 +651,37 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const cardShort = ctx.buildManualCardDataV19_('AAPLUSDT', 'SHORT', { price: 345.09, chgPct: 0.8, bv24: 5000000 }, { '1w': d1ShortBars, '1d': d1ShortBars, '4h': h4LongBounce, '1h': h4LongBounce, '15m': h4LongBounce }, cfg, {}, 'BTC', null);
   assert(cardShort.cardRows[0].val.includes('1D SHORT') && cardShort.cardRows[0].val.includes('ОТКАТЕ'), 'Для AAPLUSDT SHORT при 1D SHORT + 4H откате должно быть пояснение про откат 4H: ' + JSON.stringify(cardShort.cardRows[0]));
   pass('AAPLUSDT 1D-vs-4H Top-Down counter-trend filter & manual card warning verified:', cardLong.cardRows[0].val);
+}
+
+// 41. Ускорение переключения инструментов: 15m кэш MTF + vol7Override + отсутствие flush/внешних бирж на клик + очередь в Sidebar
+{
+  const t1 = 1798114205000;
+  const t2 = t1 + 60000; // внутри той же 15-минутной свечи
+  const t3 = t1 + 960000; // следующая 15-минутная свеча
+  assert.strictEqual(ctx.buildManualMtfCacheKeyV19_('ETHUSDT', t1, cfg), ctx.buildManualMtfCacheKeyV19_('ETHUSDT', t2, cfg));
+  assert.notStrictEqual(ctx.buildManualMtfCacheKeyV19_('ETHUSDT', t1, cfg), ctx.buildManualMtfCacheKeyV19_('ETHUSDT', t3, cfg));
+
+  const dummySnap = { h4State: { st: 'ACTIVE' }, mtf: { rows: [] }, cachedPrice: 100 };
+  assert.strictEqual(ctx.canReuseManualMtfCacheV19_(dummySnap, 100.5), true, 'При движении <0.8% кэш должен переиспользоваться');
+  assert.strictEqual(ctx.canReuseManualMtfCacheV19_(dummySnap, 101.0), false, 'При движении >=0.8% кэш должен обновляться');
+
+  // Проверка precomputed + vol7Override в buildManualCardDataV19_
+  const bars4h = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 162], 10, 0.8);
+  const h4State = ctx.extract4hStructureStateV19_(bars4h, cfg);
+  const h4Res = ctx.evaluateLivePoiFromStateV19_(h4State, 155, cfg);
+  const mtf = ctx.buildBtcMtfChainV19_({ '1w': bars4h, '1d': bars4h, '4h': bars4h, '1h': bars4h, '15m': bars4h }, 155, cfg, 'SOLUSDT');
+  const fastCard = ctx.buildManualCardDataV19_('SOLUSDT', 'LONG', { price: 155, chgPct: 3.1, bv24: 10000000, vol7Override: 250000000, precomputed: { h4Res, mtf } }, {}, cfg, {}, 'BTC LuxAlgo: 1D LONG', null);
+  assert(fastCard.cardRows[0].val.includes('В ЗОНЕ POI'), 'Precomputed 4H POI должен работать идентично');
+  assert(fastCard.cardRows[1].exp.includes('$250M'), 'vol7Override должен отображаться в карточке: ' + fastCard.cardRows[1].exp);
+
+  // Статические проверки: на клике в runManualCheckV19_ нет синхронного fetchExternalVolsV19_ и SpreadsheetApp.flush()
+  const manualFnBody = code.slice(code.indexOf('function runManualCheckV19_'), code.indexOf('function ensureLiveTabV19_'));
+  assert(!manualFnBody.includes('fetchExternalVolsV19_'), 'В runManualCheckV19_ не должно быть синхронного fetchExternalVolsV19_!');
+  assert(!manualFnBody.includes('SpreadsheetApp.flush()'), 'В runManualCheckV19_ не должно быть блокирующего SpreadsheetApp.flush()!');
+
+  const html = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Sidebar.html'), 'utf8');
+  assert(html.includes('syncInFlight') && html.includes('pendingSync'), 'В Sidebar.html должна быть очередь запросов syncInFlight/pendingSync');
+  pass('Fast-switch 15m MTF cache, vol7Override, no-flush/no-ext-API on click, and sidebar queue verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

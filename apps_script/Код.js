@@ -332,6 +332,10 @@ function ensureSettingsTabV19_(ss, forceReset) {
   return sh;
 }
 
+function invalidateSettingsCacheV19_() {
+  try { CacheService.getScriptCache().remove('CFG_V19_JSON'); } catch (e) {}
+}
+
 function readSettingsV19_(ss) {
   const sh = ensureSettingsTabV19_(ss, false);
   const v = sh.getRange('B4:B12').getValues().map(r => r[0]);
@@ -342,7 +346,7 @@ function readSettingsV19_(ss) {
   };
   const fibMin = Math.max(38, Math.min(70, num(v[3], 50)));
   const fibMax = Math.max(fibMin + 10, Math.min(95, num(v[4], 88)));
-  return {
+  const cfg = {
     swingLen: Math.max(3, Math.min(12, Math.round(num(v[0], 5)))),
     minVol24: Math.max(0, num(v[1], 0)),
     minEff: Math.max(0.20, Math.min(0.65, num(v[2], 0.35))),
@@ -353,6 +357,16 @@ function readSettingsV19_(ss) {
     emailTo: String(v[7] || '').trim(),
     minBitunixVol24: Math.max(0, num(v[8], 0))
   };
+  try { CacheService.getScriptCache().put('CFG_V19_JSON', JSON.stringify(cfg), 180); } catch (ce) {}
+  return cfg;
+}
+
+function readSettingsFastV19_(ss) {
+  try {
+    const raw = CacheService.getScriptCache().get('CFG_V19_JSON');
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  return readSettingsV19_(ss);
 }
 
 
@@ -472,7 +486,7 @@ function fetchExternalVolsV19_(forceRefresh) {
   } catch (e) {}
 
   const result = { map: map, okCount: okCount };
-  if (okCount > 0) cachePutChunkedV19_(CACHE_KEY, result, 300);
+  if (okCount > 0) cachePutChunkedV19_(CACHE_KEY, result, 1800);
   return result;
 }
 
@@ -2783,7 +2797,8 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const btcMtf = btcItem ? fetchBtcMtfChainV19_(btcItem.price, cfg) : null;
   if (btcMtf && btcMtf.shortCtx) {
     btcCtxText = btcMtf.shortCtx;
-    try { CacheService.getScriptCache().put('BTC_MTF_SHORT_CTX_V19', btcCtxText, 900); } catch (ce) {}
+    try { CacheService.getScriptCache().put('BTC_MTF_SHORT_CTX_V19', btcCtxText, 3600); } catch (ce) {}
+    try { PropertiesService.getScriptProperties().setProperty('BTC_MTF_SHORT_CTX_V19', btcCtxText); } catch (pe) {}
   }
 
   const sec = ((Date.now() - t0) / 1000).toFixed(1);
@@ -2911,14 +2926,67 @@ function getOpenSetFailClosedV19_() {
   return loadFallbackOpenSetV19_();
 }
 
+function getOpenSetFastV19_() {
+  const cached = cacheGetChunkedV19_('BITUNIX_OPEN_USDT_V19_');
+  if (cached && Object.keys(cached).length >= 100) return cached;
+  const fallback = loadFallbackOpenSetV19_();
+  if (fallback && Object.keys(fallback).length >= 100) {
+    cachePutChunkedV19_('BITUNIX_OPEN_USDT_V19_', fallback, 1800);
+    return fallback;
+  }
+  return getOpenSetFailClosedV19_();
+}
+
+function getBtcCtxFastV19_() {
+  try {
+    const c = CacheService.getScriptCache().get('BTC_MTF_SHORT_CTX_V19');
+    if (c) return c;
+  } catch (e) {}
+  try {
+    const p = PropertiesService.getScriptProperties().getProperty('BTC_MTF_SHORT_CTX_V19');
+    if (p) {
+      try { CacheService.getScriptCache().put('BTC_MTF_SHORT_CTX_V19', p, 3600); } catch (ce) {}
+      return p;
+    }
+  } catch (e2) {}
+  return '';
+}
+
+function getCachedVol7FastV19_(sym) {
+  try {
+    const volMap = cacheGetChunkedV19_('VOL7_MAP_V19_');
+    if (volMap && volMap[sym] > 0) return Number(volMap[sym]);
+  } catch (e) {}
+  return 0;
+}
+
+function buildManualMtfCacheKeyV19_(sym, nowMs, cfg) {
+  const cur15mOpen = Math.floor((nowMs || Date.now()) / 900000) * 900000;
+  const sw = (cfg && cfg.swingLen) || 5;
+  const ef = Math.round(((cfg && cfg.minEff) || 0.35) * 100);
+  const f1 = (cfg && cfg.poiFibMin) || 50;
+  const f2 = (cfg && cfg.poiFibMax) || 88;
+  return 'MAN_MTF_V19_' + String(sym || '').toUpperCase() + '_' + cur15mOpen + '_' + sw + '_' + ef + '_' + f1 + '_' + f2;
+}
+
+function canReuseManualMtfCacheV19_(cached, livePrice) {
+  if (!cached || !cached.h4State || !cached.mtf || !(livePrice > 0)) return false;
+  const cp = Number(cached.cachedPrice || 0);
+  if (!(cp > 0)) return false;
+  return Math.abs(livePrice - cp) / cp < 0.008;
+}
+
 function ensureManualTabV19_(ss, forceStyle) {
   let sh = ss.getSheetByName(TAB_MANUAL_V19);
   const isNew = !sh;
-  const isNewLayout = (!isNew) &&
-    sh.getMaxColumns() === MANUAL_COLS_V19 &&
-    String(sh.getRange('A2').getValue() || '') === 'Тикер:' &&
-    String(sh.getRange('A1').getValue() || '').indexOf(VERSION_V19) >= 0 &&
-    String(sh.getRange('A3').getValue() || '').indexOf('ГЛАВНОЕ ПО ИНСТРУМЕНТУ') >= 0;
+  let isNewLayout = false;
+  if (!isNew && sh.getMaxColumns() === MANUAL_COLS_V19) {
+    const a13 = sh.getRange('A1:A3').getValues();
+    isNewLayout =
+      String(a13[1][0] || '') === 'Тикер:' &&
+      String(a13[0][0] || '').indexOf(VERSION_V19) >= 0 &&
+      String(a13[2][0] || '').indexOf('ГЛАВНОЕ ПО ИНСТРУМЕНТУ') >= 0;
+  }
   const needInit = isNew || forceStyle || !isNewLayout;
   if (!sh) sh = ss.insertSheet(TAB_MANUAL_V19);
 
@@ -3075,12 +3143,16 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   const chgPct = tickInfo ? Number(tickInfo.chgPct || 0) : 0;
   const bv24 = tickInfo ? Number(tickInfo.bv24 || 0) : 0;
   const mkt = isTradfiV19_(cleanSym) ? 'TradFi' : 'Крипто';
-  const extSum = calcExtVolMapV19_(cleanSym, mkt, livePrice, extMap).sum;
-  const totalVol24 = Math.round(bv24 + extSum);
+  const vol7Override = (tickInfo && Number(tickInfo.vol7Override || 0) > 0) ? Number(tickInfo.vol7Override) : 0;
+  const extSum = vol7Override > 0 ? 0 : calcExtVolMapV19_(cleanSym, mkt, livePrice, extMap).sum;
+  const totalVol24 = vol7Override > 0 ? Math.round(Math.max(bv24, vol7Override)) : Math.round(bv24 + extSum);
 
+  const pre = (tickInfo && tickInfo.precomputed) ? tickInfo.precomputed : null;
   const h4Bars = (barsByTf && barsByTf['4h']) ? barsByTf['4h'] : [];
-  const a = h4Bars.length ? analyze4hLuxAlgoV19_(h4Bars, livePrice, cfg) : { status: 'NO_DATA', reason: 'Пара OPEN на Bitunix, но история 4H свечей ещё не накопилась' };
-  const mtf = buildBtcMtfChainV19_(barsByTf || {}, livePrice, cfg, cleanSym);
+  const a = (pre && pre.h4Res)
+    ? pre.h4Res
+    : (h4Bars.length ? analyze4hLuxAlgoV19_(h4Bars, livePrice, cfg) : { status: 'NO_DATA', reason: 'Пара OPEN на Bitunix, но история 4H свечей ещё не накопилась' });
+  const mtf = (pre && pre.mtf) ? pre.mtf : buildBtcMtfChainV19_(barsByTf || {}, livePrice, cfg, cleanSym);
   const d1Mtf = mtf && mtf.byTf ? mtf.byTf['1d'] : null;
   const h4Mtf = mtf && mtf.byTf ? mtf.byTf['4h'] : null;
   const has4hStruct = (a.status === 'IN_POI' || a.status === 'STRUCT_WAIT_POI' || a.status === 'STRUCT_WAIT_BOS');
@@ -3219,17 +3291,28 @@ function renderManualCardV19_(sh, card, nowStr) {
   sh.getRange(14, 1, 5, MANUAL_COLS_V19).setValues(mtfVals).setBackgrounds(mtfBgs).setFontColors(mtfFcs).setFontWeights(mtfWeights);
 }
 
-function runManualCheckV19_(ss, sh, silent) {
-  const rawSym = String(sh.getRange('B2').getValue() || '').trim();
-  let rawDir = String(sh.getRange('D2').getValue() || '').trim().toUpperCase();
+function runManualCheckV19_(ss, sh, silent, override) {
+  let rawSym, rawDir;
+  if (override && override.sym) {
+    rawSym = String(override.sym || '').trim();
+    rawDir = String(override.dir || '').trim().toUpperCase();
+    if (rawDir !== 'LONG' && rawDir !== 'SHORT') {
+      rawDir = String(sh.getRange('D2').getValue() || '').trim().toUpperCase();
+    }
+  } else {
+    const bd = sh.getRange('B2:D2').getValues()[0];
+    rawSym = String(bd[0] || '').trim();
+    rawDir = String(bd[2] || '').trim().toUpperCase();
+  }
   if (rawDir !== 'LONG' && rawDir !== 'SHORT') {
     rawDir = 'LONG';
     sh.getRange('D2').setValue('LONG');
   }
-  sh.getRange('B2').setBackground('#FEF08A').setFontColor('#0F172A').setFontWeight('bold').setFontSize(10.5).setHorizontalAlignment('center');
+
   const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
-  const nowStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
-  const cfg = readSettingsV19_(ss);
+  const nowMs = Date.now();
+  const nowStr = Utilities.formatDate(new Date(nowMs), tz, 'yyyy-MM-dd HH:mm');
+  const cfg = readSettingsFastV19_(ss);
 
   if (!rawSym) {
     ensureManualTabV19_(ss, true);
@@ -3237,15 +3320,11 @@ function runManualCheckV19_(ss, sh, silent) {
     return;
   }
 
-  const openSet = getOpenSetFailClosedV19_();
+  const openSet = getOpenSetFastV19_();
   const sym = normalizeSymV19_(rawSym, openSet);
   if (sym && sym !== rawSym) sh.getRange('B2').setValue(sym);
 
-  sh.getRange('C5').setValue('⏳ Загружаю 1W→15m и 4H POI для ' + sym + '...').setBackground('#E0F2FE').setFontColor('#0369A1');
-  SpreadsheetApp.flush();
-
-  let btcCtxText = '';
-  try { btcCtxText = CacheService.getScriptCache().get('BTC_MTF_SHORT_CTX_V19') || ''; } catch (ce) {}
+  let btcCtxText = getBtcCtxFastV19_();
 
   if (!isUsdtFuturesSymV19_(sym)) {
     const card = buildManualCardDataV19_(sym, rawDir, null, null, cfg, {}, btcCtxText, {
@@ -3272,33 +3351,108 @@ function runManualCheckV19_(ss, sh, silent) {
     return;
   }
 
-  const tfs = [['1w', 10080], ['1d', 1440], ['4h', 240], ['1h', 60], ['15m', 15]];
-  const reqs = [
-    { url: 'https://fapi.bitunix.com/api/v1/futures/market/tickers?symbols=' + encodeURIComponent(sym), method: 'get', muteHttpExceptions: true }
-  ];
-  tfs.forEach(x => {
-    reqs.push({
-      url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(sym) + '&interval=' + x[0] + '&limit=200',
-      method: 'get', muteHttpExceptions: true
-    });
-  });
-  let resps = [];
-  try { resps = UrlFetchApp.fetchAll(reqs); } catch (e) {}
-
-  let livePrice = 0, chgPct = 0, bv24 = 0;
+  const cacheKey = buildManualMtfCacheKeyV19_(sym, nowMs, cfg);
+  let cachedSnap = null;
   try {
-    if (resps[0] && resps[0].getResponseCode() === 200) {
-      const tj = JSON.parse(resps[0].getContentText());
-      const arr = (tj.code === undefined || Number(tj.code) === 0) && Array.isArray(tj.data) ? tj.data : [];
-      const t0 = arr.find(x => String(x.symbol || '').toUpperCase() === sym);
-      if (t0) {
-        livePrice = Number(t0.lastPrice || t0.last || t0.markPrice || 0);
-        const openP = Number(t0.open || 0);
-        chgPct = openP > 0 ? ((livePrice - openP) / openP) * 100 : 0;
-        bv24 = Number(t0.quoteVol || 0) || Number(t0.baseVol || 0) * livePrice;
+    const rawCached = CacheService.getScriptCache().get(cacheKey);
+    if (rawCached) cachedSnap = JSON.parse(rawCached);
+  } catch (ce) {}
+
+  const parseTickerResp = (resp) => {
+    let lp = 0, chg = 0, bv = 0;
+    try {
+      if (resp && resp.getResponseCode() === 200) {
+        const tj = JSON.parse(resp.getContentText());
+        const arr = (tj.code === undefined || Number(tj.code) === 0) && Array.isArray(tj.data) ? tj.data : [];
+        const t0 = arr.find(x => String(x.symbol || '').toUpperCase() === sym);
+        if (t0) {
+          lp = Number(t0.lastPrice || t0.last || t0.markPrice || 0);
+          const openP = Number(t0.open || 0);
+          chg = openP > 0 ? ((lp - openP) / openP) * 100 : 0;
+          bv = Number(t0.quoteVol || 0) || Number(t0.baseVol || 0) * lp;
+        }
       }
+    } catch (e) {}
+    return { livePrice: lp, chgPct: chg, bv24: bv };
+  };
+
+  const tfs = [['1w', 10080], ['1d', 1440], ['4h', 240], ['1h', 60], ['15m', 15]];
+  const tickerUrl = 'https://fapi.bitunix.com/api/v1/futures/market/tickers?symbols=' + encodeURIComponent(sym);
+  let livePrice = 0, chgPct = 0, bv24 = 0;
+  let barsByTf = null;
+  let precomputed = null;
+  let utcRefManual = 0;
+
+  if (cachedSnap && cachedSnap.h4State && cachedSnap.mtf) {
+    // Быстрый путь (1 лёгкий HTTP-запрос цены): пересчитываем 4H POI вживую, а MTF берём из 15m-кэша
+    try {
+      const tResp = UrlFetchApp.fetch(tickerUrl, { muteHttpExceptions: true });
+      const tk = parseTickerResp(tResp);
+      livePrice = tk.livePrice; chgPct = tk.chgPct; bv24 = tk.bv24;
+    } catch (e) {}
+    if (livePrice > 0 && canReuseManualMtfCacheV19_(cachedSnap, livePrice)) {
+      utcRefManual = Number(cachedSnap.utcRef || 0);
+      precomputed = {
+        h4Res: evaluateLivePoiFromStateV19_(cachedSnap.h4State, livePrice, cfg),
+        mtf: cachedSnap.mtf
+      };
     }
-  } catch (e) {}
+  }
+
+  if (!precomputed) {
+    const reqs = [];
+    const needTicker = !(livePrice > 0);
+    if (needTicker) reqs.push({ url: tickerUrl, method: 'get', muteHttpExceptions: true });
+    tfs.forEach(x => {
+      reqs.push({
+        url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(sym) + '&interval=' + x[0] + '&limit=200',
+        method: 'get', muteHttpExceptions: true
+      });
+    });
+    let resps = [];
+    try { resps = UrlFetchApp.fetchAll(reqs); } catch (e) {}
+
+    if (needTicker) {
+      const tk = parseTickerResp(resps[0]);
+      livePrice = tk.livePrice; chgPct = tk.chgPct; bv24 = tk.bv24;
+    }
+    if (!(livePrice > 0)) {
+      const card = buildManualCardDataV19_(sym, rawDir, null, null, cfg, {}, btcCtxText, {
+        verdict: '❌ НЕТ ДАННЫХ НА BITUNIX', vBg: '#F1F5F9', vFc: '#475569',
+        reason: 'Проверь тикер (например, ETHUSDT или SOLUSDT)'
+      });
+      renderManualCardV19_(sh, card, nowStr);
+      return;
+    }
+
+    barsByTf = {};
+    const kOffset = needTicker ? 1 : 0;
+    for (let i = 0; i < tfs.length; i++) {
+      const r = resps[i + kOffset];
+      if (!r || r.getResponseCode() !== 200) continue;
+      try { barsByTf[tfs[i][0]] = parseClosedBarsV19_(r.getContentText(), tfs[i][1]); } catch (pe) {}
+    }
+    utcRefManual = extractUtcDayRefFromBarsV19_(barsByTf['1d'] || [], nowMs) || extractUtcDayRefFromBarsV19_(barsByTf['4h'] || [], nowMs);
+
+    const h4Bars = barsByTf['4h'] || [];
+    const h4State = h4Bars.length ? extract4hStructureStateV19_(h4Bars, cfg) : { st: 'NO_DATA', reason: 'Пара OPEN на Bitunix, но история 4H свечей ещё не накопилась' };
+    const h4Res = evaluateLivePoiFromStateV19_(h4State, livePrice, cfg);
+    const mtf = buildBtcMtfChainV19_(barsByTf, livePrice, cfg, sym);
+    precomputed = { h4Res: h4Res, mtf: mtf };
+
+    if (sym === 'BTCUSDT' && mtf && mtf.shortCtx) {
+      btcCtxText = mtf.shortCtx;
+      try { CacheService.getScriptCache().put('BTC_MTF_SHORT_CTX_V19', btcCtxText, 3600); } catch (ce) {}
+      try { PropertiesService.getScriptProperties().setProperty('BTC_MTF_SHORT_CTX_V19', btcCtxText); } catch (pe) {}
+    }
+
+    try {
+      const next15m = (Math.floor(nowMs / 900000) + 1) * 900000;
+      const secLeft15m = Math.max(60, Math.min(900, Math.ceil((next15m - Date.now()) / 1000) + 10));
+      const snapStr = JSON.stringify({ h4State: h4State, mtf: mtf, utcRef: utcRefManual, cachedPrice: livePrice });
+      if (snapStr.length < 95000) CacheService.getScriptCache().put(cacheKey, snapStr, secLeft15m);
+    } catch (ce) {}
+  }
 
   if (!(livePrice > 0)) {
     const card = buildManualCardDataV19_(sym, rawDir, null, null, cfg, {}, btcCtxText, {
@@ -3309,39 +3463,16 @@ function runManualCheckV19_(ss, sh, silent) {
     return;
   }
 
-  const barsByTf = {};
-  for (let i = 0; i < tfs.length; i++) {
-    const r = resps[i + 1];
-    if (!r || r.getResponseCode() !== 200) continue;
-    try { barsByTf[tfs[i][0]] = parseClosedBarsV19_(r.getContentText(), tfs[i][1]); } catch (pe) {}
-  }
-
-  if (!btcCtxText) {
-    if (sym === 'BTCUSDT') {
-      const btcSelf = buildBtcMtfChainV19_(barsByTf, livePrice, cfg, 'BTC');
-      btcCtxText = btcSelf ? btcSelf.shortCtx : 'BTC LuxAlgo: —';
-    } else {
-      try {
-        const bTickR = UrlFetchApp.fetch('https://fapi.bitunix.com/api/v1/futures/market/tickers?symbols=BTCUSDT', { muteHttpExceptions: true });
-        if (bTickR.getResponseCode() === 200) {
-          const bj = JSON.parse(bTickR.getContentText());
-          const b0 = (Array.isArray(bj.data) ? bj.data : []).find(x => String(x.symbol || '').toUpperCase() === 'BTCUSDT');
-          const bp = b0 ? Number(b0.lastPrice || b0.last || 0) : 0;
-          const mtfBtc = bp > 0 ? fetchBtcMtfChainV19_(bp, cfg) : null;
-          if (mtfBtc && mtfBtc.shortCtx) {
-            btcCtxText = mtfBtc.shortCtx;
-            try { CacheService.getScriptCache().put('BTC_MTF_SHORT_CTX_V19', btcCtxText, 900); } catch (ce) {}
-          }
-        }
-      } catch (be) {}
-    }
-  }
-
-  const utcRefManual = extractUtcDayRefFromBarsV19_(barsByTf['1d'] || [], Date.now()) || extractUtcDayRefFromBarsV19_(barsByTf['4h'] || [], Date.now());
   if (utcRefManual > 0) chgPct = calcUtcDayChgPctV19_(livePrice, utcRefManual, chgPct);
 
-  const ext = fetchExternalVolsV19_(false);
-  const card = buildManualCardDataV19_(sym, rawDir, { price: livePrice, chgPct: chgPct, bv24: bv24 }, barsByTf, cfg, ext.map || {}, btcCtxText || 'BTC LuxAlgo: —', null);
+  // Объём 7 бирж берём мгновенно из фонового кэша (без синхронного опроса 6 внешних бирж на клик)
+  const vol7Cached = getCachedVol7FastV19_(sym);
+  const extCached = vol7Cached > 0 ? null : cacheGetChunkedV19_('EXT_VOL7_V195_');
+  const card = buildManualCardDataV19_(
+    sym, rawDir,
+    { price: livePrice, chgPct: chgPct, bv24: bv24, vol7Override: vol7Cached, precomputed: precomputed },
+    barsByTf || {}, cfg, (extCached && extCached.map) ? extCached.map : {}, btcCtxText || 'BTC LuxAlgo: —', null
+  );
   renderManualCardV19_(sh, card, nowStr);
   if (!silent) ss.toast('Карточка ' + sym + ' (' + rawDir + ') обновлена.', '✅ ПРОВЕРКА ВХОДА', 5);
 }
@@ -3415,6 +3546,14 @@ function writeLiveMarketSheetV19_(ss, tickers, ext, forceStyle, listInfo) {
 
   rowsObj.sort((a, b) => b.totalReal - a.totalReal);
   const vals = rowsObj.map(x => x.row);
+  try {
+    const vol7Map = {};
+    for (let i = 0; i < rowsObj.length; i++) {
+      const r0 = rowsObj[i].row;
+      if (r0 && r0[0] && rowsObj[i].totalReal > 0) vol7Map[r0[0]] = Math.round(rowsObj[i].totalReal);
+    }
+    cachePutChunkedV19_('VOL7_MAP_V19_', vol7Map, 2400);
+  } catch (ve) {}
 
   const initInfo = ensureLiveTabV19_(ss, Boolean(forceStyle));
   const sh = initInfo.sh;
@@ -3609,6 +3748,7 @@ function testEmailNotificationMenuV195() {
 function resetSettingsMenuV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSettingsTabV19_(ss, true);
+  invalidateSettingsCacheV19_();
   ss.toast('Вкладка ⚙️ НАСТРОЙКИ сброшена к проверенным значениям по умолчанию (0 = ВСЕ OPEN пары).', '✅ Готово', 5);
 }
 
@@ -3651,7 +3791,12 @@ function onEditV195(e) {
   try {
     if (!e || !e.range) return;
     const sh = e.range.getSheet();
-    if (sh.getName() !== TAB_MANUAL_V19) return;
+    const shName = sh.getName();
+    if (shName === TAB_SETTINGS_V19) {
+      invalidateSettingsCacheV19_();
+      return;
+    }
+    if (shName !== TAB_MANUAL_V19) return;
     const rStart = e.range.getRow();
     const rEnd = rStart + e.range.getNumRows() - 1;
     const cStart = e.range.getColumn();
@@ -3968,19 +4113,23 @@ function selectSidebarSymbolV195(sym, dirHint) {
   }
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ensureManualTabV19_(ss, false);
-  ss.setActiveSheet(sh);
+  try {
+    if (ss.getActiveSheet().getName() !== TAB_MANUAL_V19) ss.setActiveSheet(sh);
+  } catch (ae) { ss.setActiveSheet(sh); }
 
   const lock = LockService.getDocumentLock();
   if (!lock.tryLock(8000)) {
     throw new Error('Таблица занята обновлением — попробуй ещё раз');
   }
   try {
-    sh.getRange('B2').setValue(cleanSym);
     const dh = String(dirHint || '').toUpperCase().trim();
     if (dh === 'LONG' || dh === 'SHORT') {
+      sh.getRange('B2').setValue(cleanSym);
       sh.getRange('D2').setValue(dh);
+    } else {
+      sh.getRange('B2').setValue(cleanSym);
     }
-    runManualCheckV19_(ss, sh, true);
+    runManualCheckV19_(ss, sh, true, { sym: cleanSym, dir: dh });
     return { ok: true, sym: cleanSym };
   } finally {
     try { lock.releaseLock(); } catch (le) {}

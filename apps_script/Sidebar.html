@@ -595,6 +595,9 @@
       autoSync: true,
       debounceTimer: null,
       lastSyncedKey: '',
+      syncInFlight: false,
+      pendingSync: null,
+      syncReqSeq: 0,
       initialized: false,
       bucketReqSeq: 0
     };
@@ -884,10 +887,10 @@
             cycleBucket(ev.target.dataset.cycle);
             return;
           }
-          selectIndex(idx, true);
+          selectIndex(idx, true, true);
         });
         row.addEventListener('dblclick', () => {
-          selectIndex(idx, false);
+          selectIndex(idx, false, false);
           syncToSheet(true);
         });
         frag.appendChild(row);
@@ -983,7 +986,7 @@
       mWatch.classList.toggle('on', curB === 'watch');
     }
 
-    function selectIndex(newIdx, triggerAuto) {
+    function selectIndex(newIdx, triggerAuto, immediate) {
       if (!state.filtered.length) return;
       const clamped = Math.max(0, Math.min(state.filtered.length - 1, newIdx));
       const prevEl = document.querySelector('#list .row.selected');
@@ -997,7 +1000,8 @@
       renderDetail();
 
       if (triggerAuto && state.autoSync) {
-        scheduleAutoSync();
+        if (immediate) syncToSheet(false);
+        else scheduleAutoSync();
       }
     }
 
@@ -1008,7 +1012,7 @@
       setStatus('Выбран ' + sym + '...', 'syncing');
       state.debounceTimer = setTimeout(() => {
         syncToSheet(false);
-      }, 450);
+      }, 200);
     }
 
     function getDirHintForSym(sym) {
@@ -1019,24 +1023,52 @@
       return '';
     }
 
-    function syncToSheet(force) {
+    function syncToSheet(force, overrideSym, overrideDir) {
       if (state.debounceTimer) { clearTimeout(state.debounceTimer); state.debounceTimer = null; }
-      const sym = state.selectedSym;
+      const sym = overrideSym || state.selectedSym;
       if (!sym) return;
-      const dirHint = getDirHintForSym(sym);
+      const dirHint = (overrideDir !== undefined) ? overrideDir : getDirHintForSym(sym);
       const syncKey = sym + '|' + dirHint;
-      if (!force && syncKey === state.lastSyncedKey) {
+      if (!force && !state.syncInFlight && syncKey === state.lastSyncedKey) {
         setStatus('Готово: ' + sym, 'ok');
         return;
       }
-      setStatus('⏳ Гружу ' + sym + ' в ПРОВЕРКА ВХОДА...', 'syncing');
+      if (state.syncInFlight) {
+        state.pendingSync = { sym: sym, dirHint: dirHint, force: Boolean(force) };
+        setStatus('⏳ В очереди: ' + sym + '...', 'syncing');
+        return;
+      }
+      state.syncInFlight = true;
+      const reqSeq = ++state.syncReqSeq;
+      setStatus('⏳ Открываю ' + sym + '...', 'syncing');
       google.script.run
         .withSuccessHandler(() => {
+          state.syncInFlight = false;
           state.lastSyncedKey = syncKey;
-          setStatus('✅ Открыт в таблице: ' + sym, 'ok');
+          if (state.pendingSync) {
+            const next = state.pendingSync;
+            state.pendingSync = null;
+            const nextKey = next.sym + '|' + next.dirHint;
+            if (next.force || nextKey !== state.lastSyncedKey) {
+              syncToSheet(next.force, next.sym, next.dirHint);
+              return;
+            }
+          }
+          if (reqSeq === state.syncReqSeq) {
+            setStatus('✅ Открыт в таблице: ' + sym, 'ok');
+          }
         })
         .withFailureHandler((err) => {
-          setStatus('Ошибка: ' + (err && err.message ? err.message : err), '');
+          state.syncInFlight = false;
+          if (state.pendingSync) {
+            const next = state.pendingSync;
+            state.pendingSync = null;
+            syncToSheet(next.force, next.sym, next.dirHint);
+            return;
+          }
+          if (reqSeq === state.syncReqSeq) {
+            setStatus('Ошибка: ' + (err && err.message ? err.message : err), '');
+          }
         })
         .selectSidebarSymbolV195(sym, dirHint);
     }

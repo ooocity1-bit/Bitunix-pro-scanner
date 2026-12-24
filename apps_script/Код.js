@@ -34,7 +34,7 @@ const KEEP_TABS_V19 = [
 const POI_COLS_V19 = 11;
 const LIVE_COLS_V19 = 11;
 const MANUAL_COLS_V19 = 7;
-const MANUAL_CARD_ROWS_V19 = 18;
+const MANUAL_CARD_ROWS_V19 = 20;
 
 const TRADFI_SET_V19 = {
   XAU: 1, XAG: 1, SPY: 1, QQQ: 1, IWM: 1, TLT: 1, GLD: 1, SLV: 1,
@@ -2154,6 +2154,8 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     shortCtx: shortCtx,
     freshBosTfs: freshBosTfs,
     freshBosBadge: freshBosBadge,
+    liq1d: analyzeLiquidityTfV19_(barsByTf['1d'] || [], livePrice, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: true }),
+    liq4h: analyzeLiquidityTfV19_(barsByTf['4h'] || [], livePrice, { tf: '4h', pivotLR: 3, lookbackBars: 8, includePrevBar: false }),
     rows: [w1, d1, h4, h1, m15],
     byTf: byTf
   };
@@ -2203,6 +2205,235 @@ function analyze1dBiasForScanV19_(bars1d, livePrice) {
 function isCounterTrend1dV19_(dir4h, d1Info) {
   if (!dir4h || !d1Info || d1Info.isRange) return false;
   return (d1Info.dir === 'LONG' || d1Info.dir === 'SHORT') && d1Info.dir !== dir4h;
+}
+
+/**
+ * Объективный расчёт пулов ликвидности (BSL/SSL: Swing H/L, EQH/EQL, PDH/PDL) и факта снятия (Liquidity Sweep)
+ * строго на закрытых свечах без перерисовки. Без торговых сигналов.
+ */
+function analyzeLiquidityTfV19_(bars, livePrice, opts) {
+  const o = opts || {};
+  const tf = o.tf || '4h';
+  const pivotLR = o.pivotLR || (tf === '1d' ? 2 : 3);
+  const lookbackBars = o.lookbackBars || (tf === '1d' ? 5 : 8);
+  const includePrevBar = (o.includePrevBar !== undefined) ? Boolean(o.includePrevBar) : (tf === '1d');
+
+  if (!bars || bars.length < 10) {
+    return {
+      ok: false, tf: tf, lookbackBars: lookbackBars, swept: false, sweep: null,
+      nearestBsl: null, nearestSsl: null, untouchedBslCount: 0, untouchedSslCount: 0
+    };
+  }
+
+  const n = bars.length;
+  const lastClose = bars[n - 1].c;
+  const lp = (livePrice > 0) ? Number(livePrice) : lastClose;
+  let atr = calcAtr14V19_(bars);
+  if (!(atr > 0)) atr = lp * 0.01;
+
+  const pivs = findAlternatingPivotsV19_(bars, pivotLR);
+  const highs = pivs.filter(x => x.t === 'H');
+  const lows = pivs.filter(x => x.t === 'L');
+
+  const pools = [];
+
+  // 1) Кластеры равных максимумов (EQH) и равных минимумов (EQL) — без заглядывания вперёд
+  for (let i = 0; i < highs.length; i++) {
+    for (let j = i + 1; j < highs.length; j++) {
+      const a = highs[i], b = highs[j];
+      const refLvl = Math.max(a.p, b.p);
+      const tol = Math.max(0.0018 * refLvl, 0.25 * atr);
+      if (Math.abs(a.p - b.p) <= tol) {
+        pools.push({ side: 'BSL', kind: 'EQH', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
+      }
+    }
+  }
+  for (let i = 0; i < lows.length; i++) {
+    for (let j = i + 1; j < lows.length; j++) {
+      const a = lows[i], b = lows[j];
+      const refLvl = Math.min(a.p, b.p);
+      const tol = Math.max(0.0018 * refLvl, 0.25 * atr);
+      if (Math.abs(a.p - b.p) <= tol) {
+        pools.push({ side: 'SSL', kind: 'EQL', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
+      }
+    }
+  }
+
+  // 2) Подтверждённые Swing High / Swing Low
+  for (let i = 0; i < highs.length; i++) {
+    pools.push({ side: 'BSL', kind: 'Swing H', lvl: highs[i].p, confirmIdx: highs[i].i + pivotLR, priority: 1 });
+  }
+  for (let i = 0; i < lows.length; i++) {
+    pools.push({ side: 'SSL', kind: 'Swing L', lvl: lows[i].p, confirmIdx: lows[i].i + pivotLR, priority: 1 });
+  }
+
+  // 3) PDH / PDL на 1D (предыдущая закрытая дневная свеча)
+  if (includePrevBar && n >= 2) {
+    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 2].h, confirmIdx: n - 2, priority: 2 });
+    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 2].l, confirmIdx: n - 2, priority: 2 });
+  }
+
+  const validSweeps = [];
+  const untouchedBsl = [];
+  const untouchedSsl = [];
+
+  for (let pIdx = 0; pIdx < pools.length; pIdx++) {
+    const pool = pools[pIdx];
+    const lvl = pool.lvl;
+    if (!(lvl > 0)) continue;
+    const startIdx = pool.confirmIdx + 1;
+    let consecBeyond = 0;
+    let broken = false;
+    let everSwept = false;
+    let lastSweep = null;
+
+    for (let j = startIdx; j < n; j++) {
+      const b = bars[j];
+      const nb = (j + 1 < n) ? bars[j + 1] : null;
+
+      if (pool.side === 'BSL') {
+        if (b.c > lvl) consecBeyond++;
+        else consecBeyond = 0;
+        if (consecBeyond >= 2) {
+          broken = true;
+          lastSweep = null;
+          break;
+        }
+        if (b.h > lvl && b.c <= lvl) {
+          everSwept = true;
+          lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: b.h, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
+        } else if (b.c > lvl && nb && nb.c <= lvl) {
+          everSwept = true;
+          lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: Math.max(b.h, nb.h), sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
+          consecBeyond = 0;
+          j++;
+        }
+      } else {
+        if (b.c < lvl) consecBeyond++;
+        else consecBeyond = 0;
+        if (consecBeyond >= 2) {
+          broken = true;
+          lastSweep = null;
+          break;
+        }
+        if (b.l < lvl && b.c >= lvl) {
+          everSwept = true;
+          lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: b.l, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
+        } else if (b.c < lvl && nb && nb.c >= lvl) {
+          everSwept = true;
+          lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: Math.min(b.l, nb.l), sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
+          consecBeyond = 0;
+          j++;
+        }
+      }
+    }
+
+    if (!broken && lastSweep) {
+      const barsAgo = (n - 1) - lastSweep.sweepBarIdx;
+      if (barsAgo >= 0 && barsAgo < lookbackBars) {
+        let invalidated = false;
+        for (let k = lastSweep.sweepBarIdx + 1; k < n; k++) {
+          if (pool.side === 'BSL' && bars[k].c > lastSweep.sweepExt) { invalidated = true; break; }
+          if (pool.side === 'SSL' && bars[k].c < lastSweep.sweepExt) { invalidated = true; break; }
+        }
+        if (!invalidated) {
+          lastSweep.barsAgo = barsAgo;
+          validSweeps.push(lastSweep);
+        }
+      }
+    }
+
+    if (!broken && !everSwept) {
+      if (pool.side === 'BSL' && lvl > lp) {
+        untouchedBsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lvl - lp) / lp) * 100).toFixed(2)) });
+      } else if (pool.side === 'SSL' && lvl < lp) {
+        untouchedSsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lp - lvl) / lp) * 100).toFixed(2)) });
+      }
+    }
+  }
+
+  validSweeps.sort((a, b) => (a.barsAgo - b.barsAgo) || (b.priority - a.priority));
+  const bestSweep = validSweeps.length ? validSweeps[0] : null;
+
+  const dedupePools = (arr, asc) => {
+    arr.sort((a, b) => (asc ? (a.lvl - b.lvl) : (b.lvl - a.lvl)) || (b.priority - a.priority));
+    const out = [];
+    for (let i = 0; i < arr.length; i++) {
+      const cur = arr[i];
+      let merged = false;
+      for (let j = 0; j < out.length; j++) {
+        if (Math.abs(out[j].lvl - cur.lvl) / Math.max(cur.lvl, 1e-12) <= 0.0015) {
+          if (cur.priority > out[j].priority) out[j] = cur;
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) out.push(cur);
+    }
+    return out;
+  };
+
+  const cleanBsl = dedupePools(untouchedBsl, true);
+  const cleanSsl = dedupePools(untouchedSsl, false);
+
+  return {
+    ok: true,
+    tf: tf,
+    lookbackBars: lookbackBars,
+    swept: Boolean(bestSweep),
+    sweep: bestSweep,
+    nearestBsl: cleanBsl.length ? cleanBsl[0] : null,
+    nearestSsl: cleanSsl.length ? cleanSsl[0] : null,
+    untouchedBslCount: cleanBsl.length,
+    untouchedSslCount: cleanSsl.length
+  };
+}
+
+/**
+ * Форматирует строку диагностики ликвидности (1D / 4H) простым русским языком для карточек.
+ */
+function formatLiquidityCardRowV19_(liq, tfLabel) {
+  const param = 'Ликвидность ' + tfLabel + ' (снятие / магниты)';
+  if (!liq || !liq.ok) {
+    return {
+      param: param,
+      val: '⚪ Нет данных (' + tfLabel + ')',
+      valBg: '#F1F5F9',
+      valFc: '#475569',
+      exp: 'Недостаточно закрытых свечей ' + tfLabel + ' для расчёта пулов ликвидности',
+      shortTargets: '—'
+    };
+  }
+
+  let val = '⚪ НЕТ — снятия не было (посл. ' + liq.lookbackBars + ' св.)';
+  let valBg = '#F1F5F9';
+  let valFc = '#475569';
+
+  if (liq.swept && liq.sweep) {
+    const sw = liq.sweep;
+    const agoStr = sw.barsAgo === 0 ? 'посл. свеча' : (sw.barsAgo + ' св. назад');
+    if (sw.side === 'SSL') {
+      val = '✅ ДА — сняли SSL (снизу) · ' + sw.kind + ' ' + fmtPriceV19_(sw.lvl) + ' (' + agoStr + ')';
+      valBg = '#DCFCE7';
+      valFc = '#166534';
+    } else {
+      val = '✅ ДА — сняли BSL (сверху) · ' + sw.kind + ' ' + fmtPriceV19_(sw.lvl) + ' (' + agoStr + ')';
+      valBg = '#FEE2E2';
+      valFc = '#991B1B';
+    }
+  }
+
+  const bslStr = liq.nearestBsl
+    ? ('↑ BSL ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (+' + liq.nearestBsl.distPct.toFixed(1) + '%, ' + liq.nearestBsl.kind + ')')
+    : '↑ BSL нет';
+  const sslStr = liq.nearestSsl
+    ? ('↓ SSL ' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (-' + liq.nearestSsl.distPct.toFixed(1) + '%, ' + liq.nearestSsl.kind + ')')
+    : '↓ SSL нет';
+  const exp = 'Ближ. цели (магниты): ' + bslStr + ' · ' + sslStr;
+  const shortTargets = (liq.nearestBsl ? ('↑' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (+' + liq.nearestBsl.distPct.toFixed(1) + '%)') : '↑—') +
+    ' | ' + (liq.nearestSsl ? ('↓' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (-' + liq.nearestSsl.distPct.toFixed(1) + '%)') : '↓—');
+
+  return { param: param, val: val, valBg: valBg, valFc: valFc, exp: exp, shortTargets: shortTargets };
 }
 
 /**
@@ -2319,7 +2550,7 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   let sh = ss.getSheetByName(TAB_BTC_V19);
   if (!sh) sh = ss.insertSheet(TAB_BTC_V19, 0);
   const NCOLS = 7;
-  safeClearSheetV19_(sh, 15, NCOLS);
+  safeClearSheetV19_(sh, 16, NCOLS);
 
   const price = btcItem ? btcItem.price : 0;
   const chg24 = btcItem ? btcItem.chgPct : 0;
@@ -2368,6 +2599,12 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
     'Зона отката Fib', btcRes.oteZoneStr || '—', '4H OB', btcRes.obZoneStr || 'Нет',
     '4H FVG', btcRes.fvgZoneStr || 'Нет', 'Диапазон Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '%'
   ]);
+  const l1d = formatLiquidityCardRowV19_(mtf.liq1d, '1D');
+  const l4h = formatLiquidityCardRowV19_(mtf.liq4h, '4H');
+  rows.push([
+    'Ликвидность 1D', l1d.val, 'Ликвидность 4H', l4h.val,
+    'Магниты 1D / 4H', '1D: ' + l1d.shortTargets, '4H: ' + l4h.shortTargets
+  ]);
 
   sh.getRange(1, 1, rows.length, NCOLS).setValues(rows)
     .setFontFamily('Arial').setFontSize(9.5).setVerticalAlignment('middle')
@@ -2408,6 +2645,11 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   sh.getRange(luxHdrRow + 2, 1).setBackground('#F8FAFC').setFontWeight('bold');
   sh.getRange(luxHdrRow + 2, 3).setBackground('#F8FAFC').setFontWeight('bold');
   sh.getRange(luxHdrRow + 2, 5).setBackground('#F8FAFC').setFontWeight('bold');
+  sh.getRange(luxHdrRow + 3, 1).setBackground('#F8FAFC').setFontWeight('bold');
+  sh.getRange(luxHdrRow + 3, 2).setBackground(l1d.valBg).setFontColor(l1d.valFc).setFontWeight('bold');
+  sh.getRange(luxHdrRow + 3, 3).setBackground('#F8FAFC').setFontWeight('bold');
+  sh.getRange(luxHdrRow + 3, 4).setBackground(l4h.valBg).setFontColor(l4h.valFc).setFontWeight('bold');
+  sh.getRange(luxHdrRow + 3, 5).setBackground('#F8FAFC').setFontWeight('bold');
 
   const widths = [118, 128, 225, 220, 235, 220, 255];
   for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
@@ -2419,7 +2661,7 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   sh.setRowHeight(6, 30);
   sh.setRowHeights(tfStartRow, 5, 44);
   sh.setRowHeight(luxHdrRow, 26);
-  sh.setRowHeights(luxHdrRow + 1, 2, 32);
+  sh.setRowHeights(luxHdrRow + 1, 3, 36);
   sh.setFrozenRows(2);
 
   try {
@@ -2966,7 +3208,7 @@ function buildManualMtfCacheKeyV19_(sym, nowMs, cfg) {
   const ef = Math.round(((cfg && cfg.minEff) || 0.35) * 100);
   const f1 = (cfg && cfg.poiFibMin) || 50;
   const f2 = (cfg && cfg.poiFibMax) || 88;
-  return 'MAN_MTF_V19_' + String(sym || '').toUpperCase() + '_' + cur15mOpen + '_' + sw + '_' + ef + '_' + f1 + '_' + f2;
+  return 'MAN_MTF_V19L_' + String(sym || '').toUpperCase() + '_' + cur15mOpen + '_' + sw + '_' + ef + '_' + f1 + '_' + f2;
 }
 
 function canReuseManualMtfCacheV19_(cached, livePrice) {
@@ -2980,7 +3222,7 @@ function ensureManualTabV19_(ss, forceStyle) {
   let sh = ss.getSheetByName(TAB_MANUAL_V19);
   const isNew = !sh;
   let isNewLayout = false;
-  if (!isNew && sh.getMaxColumns() === MANUAL_COLS_V19) {
+  if (!isNew && sh.getMaxColumns() === MANUAL_COLS_V19 && sh.getMaxRows() === MANUAL_CARD_ROWS_V19) {
     const a13 = sh.getRange('A1:A3').getValues();
     isNewLayout =
       String(a13[1][0] || '') === 'Тикер:' &&
@@ -3027,6 +3269,8 @@ function ensureManualTabV19_(ss, forceStyle) {
       ['Уровень слома (инвалидация 4H)', '', '—', '', 'Если 4H свеча закроется за этим уровнем — тренд сломан', '', ''],
       ['Зона отката (Fib 50–88%)', '', '—', '', 'Зона выгодного отката после последнего импульса 4H', '', ''],
       ['Зоны интереса (4H OB и FVG)', '', '—', '', 'Уровни крупных ордеров и дисбалансов на 4H', '', ''],
+      ['Ликвидность 1D (снятие / магниты)', '', '—', '', 'Ближайшие цели (BSL сверху / SSL снизу): —', '', ''],
+      ['Ликвидность 4H (снятие / магниты)', '', '—', '', 'Ближайшие цели (BSL сверху / SSL снизу): —', '', ''],
       ['📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ (ОТ НЕДЕЛИ К 15 МИНУТАМ)', '', '', '', '', '', ''],
       ['⚪ Введи тикер в ячейку B2', '', '', 'Главное по старшим и младшим таймфреймам появится здесь', '', '', ''],
       ['Таймфрейм', 'Главный тренд', 'Где сейчас цена', 'Что случилось (пробой / боковик)', 'Куда идёт внутри', 'Зоны интереса (OB / FVG)', 'Что это значит'],
@@ -3053,24 +3297,24 @@ function ensureManualTabV19_(ss, forceStyle) {
     sh.getRange('E2:F2').merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold').setFontSize(9.5);
     sh.getRange('G2').setBackground('#EFF6FF').setHorizontalAlignment('center').setFontWeight('bold');
 
-    // Блок 1 (строки 3–10): компактная понятная карточка 4H (6 строк)
+    // Блок 1 (строки 3–12): компактная понятная карточка 4H + Ликвидность 1D/4H (8 строк)
     sh.getRange(3, 1, 1, MANUAL_COLS_V19).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10);
     sh.getRange('A4:B4').merge(); sh.getRange('C4:D4').merge(); sh.getRange('E4:G4').merge();
     sh.getRange(4, 1, 1, MANUAL_COLS_V19).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
-    for (let r = 5; r <= 10; r++) {
+    for (let r = 5; r <= 12; r++) {
       sh.getRange(r, 1, 1, 2).merge().setBackground('#F8FAFC').setFontWeight('bold').setHorizontalAlignment('left');
       sh.getRange(r, 3, 1, 2).merge().setBackground('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
       sh.getRange(r, 5, 1, 3).merge().setBackground('#FFFFFF').setHorizontalAlignment('left');
     }
     sh.getRange('C8:D8').setBackground('#FEF3C7').setFontColor('#92400E');
 
-    // Блок 2 (строки 11–18): понятная 7-колоночная матрица 1W → 15m
-    sh.getRange(11, 1, 1, MANUAL_COLS_V19).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10);
-    sh.getRange('A12:C12').merge().setBackground('#F1F5F9').setFontColor('#475569').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange('D12:G12').merge().setBackground('#F8FAFC').setFontColor('#0F172A').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange(13, 1, 1, MANUAL_COLS_V19).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange(14, 1, 5, 1).setBackground('#E2E8F0').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange(14, 2, 5, 1).setFontWeight('bold').setHorizontalAlignment('center');
+    // Блок 2 (строки 13–20): понятная 7-колоночная матрица 1W → 15m
+    sh.getRange(13, 1, 1, MANUAL_COLS_V19).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10);
+    sh.getRange('A14:C14').merge().setBackground('#F1F5F9').setFontColor('#475569').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange('D14:G14').merge().setBackground('#F8FAFC').setFontColor('#0F172A').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(15, 1, 1, MANUAL_COLS_V19).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(16, 1, 5, 1).setBackground('#E2E8F0').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(16, 2, 5, 1).setFontWeight('bold').setHorizontalAlignment('center');
 
     // Валидация выпадающих списков в B2 и D2
     const dirRule = SpreadsheetApp.newDataValidation().requireValueInList(['LONG', 'SHORT'], true).setAllowInvalid(false).build();
@@ -3087,11 +3331,11 @@ function ensureManualTabV19_(ss, forceStyle) {
     sh.setRowHeight(2, 30);
     sh.setRowHeight(3, 26);
     sh.setRowHeight(4, 28);
-    sh.setRowHeights(5, 6, 32);
-    sh.setRowHeight(11, 26);
-    sh.setRowHeight(12, 34);
-    sh.setRowHeight(13, 30);
-    sh.setRowHeights(14, 5, 44);
+    sh.setRowHeights(5, 8, 34);
+    sh.setRowHeight(13, 26);
+    sh.setRowHeight(14, 34);
+    sh.setRowHeight(15, 30);
+    sh.setRowHeights(16, 5, 44);
     sh.setFrozenRows(2);
 
     try {
@@ -3129,7 +3373,9 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
         { param: 'Тренд 4H и чистота', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Чистота тренда: — (нужно ≥ ' + minEff + ')' },
         { param: 'Уровень слома (инвалидация 4H)', val: '—', valBg: '#FEF3C7', valFc: '#92400E', exp: 'Если 4H свеча закроется за этим уровнем — тренд сломан' },
         { param: 'Зона отката (Fib ' + fibMin + '–' + fibMax + '%)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Вне зоны отката' },
-        { param: 'Зоны интереса (4H OB и FVG)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Вне зон 4H OB и FVG' }
+        { param: 'Зоны интереса (4H OB и FVG)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Вне зон 4H OB и FVG' },
+        formatLiquidityCardRowV19_(null, '1D'),
+        formatLiquidityCardRowV19_(null, '4H')
       ],
       mtf: {
         masterBadge: errOverride.verdict, masterHuman: errOverride.verdict,
@@ -3232,7 +3478,9 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
     { param: 'Тренд 4H и чистота', val: trendVal, valBg: '#FFFFFF', valFc: a.dir === 'LONG' ? '#166534' : (a.dir === 'SHORT' ? '#991B1B' : '#475569'), exp: trendExp },
     { param: 'Уровень слома (инвалидация 4H)', val: invStr, valBg: '#FEF3C7', valFc: '#92400E', exp: 'Если 4H свеча закроется за этим уровнем — тренд сломан' },
     { param: 'Зона отката (Fib ' + fibMin + '–' + fibMax + '%)', val: a.oteZoneStr || '—', valBg: a.hitOte ? '#DCFCE7' : '#FFFFFF', valFc: a.hitOte ? '#166534' : '#0F172A', exp: a.hitOte ? '✅ Цена в зоне выгодного отката' : 'Цена пока вне зоны отката' },
-    { param: 'Зоны интереса (4H OB и FVG)', val: obFvgVal, valBg: obFvgHit ? '#DCFCE7' : '#FFFFFF', valFc: obFvgHit ? '#166534' : '#0F172A', exp: obFvgExp }
+    { param: 'Зоны интереса (4H OB и FVG)', val: obFvgVal, valBg: obFvgHit ? '#DCFCE7' : '#FFFFFF', valFc: obFvgHit ? '#166534' : '#0F172A', exp: obFvgExp },
+    formatLiquidityCardRowV19_(mtf ? mtf.liq1d : null, '1D'),
+    formatLiquidityCardRowV19_(mtf ? mtf.liq4h : null, '4H')
   ];
 
   return { sym: cleanSym, dir: cleanDir, btcCtx: btcCtx, cfg: cfg, hasLink: true, cardRows: cardRows, mtf: mtf };
@@ -3253,28 +3501,28 @@ function renderManualCardV19_(sh, card, nowStr) {
     sh.getRange('G2').setValue('—');
   }
 
-  // Блок 1 (строки 3–10): 6 главных строк
+  // Блок 1 (строки 3–12): 8 главных строк (4H + Ликвидность 1D / 4H)
   sh.getRange('A3').setValue('🔎 ГЛАВНОЕ ПО ИНСТРУМЕНТУ — ' + sym + ' (' + card.dir + ')');
   sh.getRange('A4').setValue('Что проверяем по ' + sym);
 
   const block1Vals = [];
   const block1Bgs = [];
   const block1Fcs = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 8; i++) {
     const cr = card.cardRows[i];
     block1Vals.push([cr.param, '', cr.val, '', cr.exp, '', '']);
     block1Bgs.push(['#F8FAFC', '#F8FAFC', cr.valBg || '#FFFFFF', cr.valBg || '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']);
     block1Fcs.push(['#0F172A', '#0F172A', cr.valFc || '#0F172A', cr.valFc || '#0F172A', '#0F172A', '#0F172A', '#0F172A']);
   }
-  sh.getRange(5, 1, 6, MANUAL_COLS_V19).setValues(block1Vals).setBackgrounds(block1Bgs).setFontColors(block1Fcs);
+  sh.getRange(5, 1, 8, MANUAL_COLS_V19).setValues(block1Vals).setBackgrounds(block1Bgs).setFontColors(block1Fcs);
 
-  // Блок 2 (строки 11–18): понятная 7-колоночная матрица 1W → 15m
-  sh.getRange('A11').setValue('📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ (' + sym + '): ОТ НЕДЕЛИ К 15 МИНУТАМ');
-  sh.getRange('A12').setValue(mtf.masterHuman || mtf.masterBadge || '—').setBackground(mtf.masterBg || '#F1F5F9').setFontColor(mtf.masterFc || '#475569');
-  const d12Text = (mtf.ltfHuman || mtf.ltfBadge || '—') + (mtf.freshBosBadge ? (' | ' + mtf.freshBosBadge) : '');
-  const d12Bg = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : (mtf.freshBosBadge ? '#FEF08A' : '#F8FAFC'));
-  const d12Fc = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : (mtf.freshBosBadge ? '#854D0E' : '#0F172A'));
-  sh.getRange('D12').setValue(d12Text).setBackground(d12Bg).setFontColor(d12Fc);
+  // Блок 2 (строки 13–20): понятная 7-колоночная матрица 1W → 15m
+  sh.getRange('A13').setValue('📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ (' + sym + '): ОТ НЕДЕЛИ К 15 МИНУТАМ');
+  sh.getRange('A14').setValue(mtf.masterHuman || mtf.masterBadge || '—').setBackground(mtf.masterBg || '#F1F5F9').setFontColor(mtf.masterFc || '#475569');
+  const d14Text = (mtf.ltfHuman || mtf.ltfBadge || '—') + (mtf.freshBosBadge ? (' | ' + mtf.freshBosBadge) : '');
+  const d14Bg = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : (mtf.freshBosBadge ? '#FEF08A' : '#F8FAFC'));
+  const d14Fc = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : (mtf.freshBosBadge ? '#854D0E' : '#0F172A'));
+  sh.getRange('D14').setValue(d14Text).setBackground(d14Bg).setFontColor(d14Fc);
 
   const mtfRows = (mtf.rows && mtf.rows.length === 5) ? mtf.rows : null;
   const mtfVals = [];
@@ -3288,7 +3536,7 @@ function renderManualCardV19_(sh, card, nowStr) {
     mtfFcs.push(f.fcs);
     mtfWeights.push(f.weights);
   }
-  sh.getRange(14, 1, 5, MANUAL_COLS_V19).setValues(mtfVals).setBackgrounds(mtfBgs).setFontColors(mtfFcs).setFontWeights(mtfWeights);
+  sh.getRange(16, 1, 5, MANUAL_COLS_V19).setValues(mtfVals).setBackgrounds(mtfBgs).setFontColors(mtfFcs).setFontWeights(mtfWeights);
 }
 
 function runManualCheckV19_(ss, sh, silent, override) {

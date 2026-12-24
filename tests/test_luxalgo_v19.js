@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 41;
+const TOTAL = 42;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -378,7 +378,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const h1Bars = buildBarsFromPivots([120, 132, 125, 140, 134, 136], 38, 0.3);
   const barsByTf = { '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h1Bars, '15m': h1Bars };
   const cardOk = ctx.buildManualCardDataV19_('ETHUSDT', 'LONG', { price: 155, chgPct: 2.45, bv24: 50000000 }, barsByTf, cfg, {}, 'BTC LuxAlgo: 1D LONG', null);
-  assert.strictEqual(cardOk.cardRows.length, 6, 'В упрощённой карточке должно быть ровно 6 главных строк');
+  assert.strictEqual(cardOk.cardRows.length, 8, 'В упрощённой карточке должно быть ровно 8 главных строк (6 базовых + Ликвидность 1D и 4H)');
   assert(cardOk.cardRows[0].val.includes('В ЗОНЕ POI') && cardOk.cardRows[0].valBg === '#DCFCE7', 'Ожидался зелёный статус В ЗОНЕ POI: ' + JSON.stringify(cardOk.cardRows[0]));
   assert.strictEqual(cardOk.cardRows[3].valBg, '#FEF3C7', 'Строка уровня слома (инвалидации) должна быть подсвечена жёлтым #FEF3C7');
   assert.strictEqual(cardOk.mtf.rows.length, 5, 'Матрица MTF должна содержать 5 таймфреймов (1W→15m)');
@@ -605,7 +605,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(code.includes('Цена LIVE / Изм. день UTC'), 'Нет обновлённой подписи Цена LIVE / Изм. день UTC');
 
   const assertCleanCard = (card, label) => {
-    assert.strictEqual(card.cardRows.length, 6, label + ': должно быть 6 строк');
+    assert.strictEqual(card.cardRows.length, 8, label + ': должно быть 8 строк');
     for (const r of card.cardRows) {
       for (const f of [r.param, r.val, r.exp]) {
         const s = String(f);
@@ -682,6 +682,86 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const html = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Sidebar.html'), 'utf8');
   assert(html.includes('syncInFlight') && html.includes('pendingSync'), 'В Sidebar.html должна быть очередь запросов syncInFlight/pendingSync');
   pass('Fast-switch 15m MTF cache, vol7Override, no-flush/no-ext-API on click, and sidebar queue verified');
+}
+
+// ---------- TEST 42: 1D и 4H ликвидность (BSL/SSL, EQH/EQL, PDH/PDL, wick sweep, 1-bar SFP, истинный пробой ≠ sweep) ----------
+{
+  const mkBar = (o, h, l, c, i) => ({ t: 1700000000000 + i * 14400000, o, h, l, c, v: 1000 });
+
+  // 1) 1D SSL wick sweep: свинг-лоу на 100.0, затем закол вниз до 98.8 и закрытие выше 100.0
+  const d1Bars = [
+    mkBar(108, 110, 106, 107, 0),
+    mkBar(107, 108, 104, 105, 1),
+    mkBar(105, 106, 102, 103, 2),
+    mkBar(103, 104, 100.0, 101.5, 3), // Swing L @ 100.0 (pivotLR=2 -> confirmIdx=5)
+    mkBar(101.5, 105, 101.2, 104.5, 4),
+    mkBar(104.5, 109, 104.0, 108.5, 5),
+    mkBar(108.5, 112.0, 107.0, 111.0, 6), // Swing H @ 112.0 (untouched BSL)
+    mkBar(111.0, 111.5, 107.5, 108.0, 7),
+    mkBar(108.0, 108.5, 104.0, 104.5, 8),
+    mkBar(104.5, 105.0, 101.0, 102.0, 9),
+    mkBar(102.0, 103.5, 98.8, 101.8, 10)  // Wick sweep SSL @ 100.0 (low 98.8 < 100.0, close 101.8 >= 100.0)
+  ];
+  const r1d = ctx.analyzeLiquidityTfV19_(d1Bars, 102.5, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: true });
+  assert.strictEqual(r1d.ok, true, '1D ликвидность должна рассчитаться');
+  assert.strictEqual(r1d.swept, true, 'На 1D должен определиться SSL sweep');
+  assert.strictEqual(r1d.sweep.side, 'SSL', 'Сторона снятия должна быть SSL');
+  assert.strictEqual(r1d.sweep.barsAgo, 0, 'Снятие произошло на последней закрытой свече');
+  assert(r1d.nearestBsl && r1d.nearestBsl.kind === 'PDH' && r1d.nearestBsl.lvl === 105, 'Ближайший нетронутый BSL магнит на 1D должен быть PDH @ 105.0: ' + JSON.stringify(r1d.nearestBsl));
+  assert(r1d.untouchedBslCount >= 2, 'Должны учитываться и PDH (105), и Swing H (112): ' + r1d.untouchedBslCount);
+  const fmt1d = ctx.formatLiquidityCardRowV19_(r1d, '1D');
+  assert(fmt1d.val.includes('✅ ДА — сняли SSL (снизу)') && fmt1d.valBg === '#DCFCE7', 'Неверный формат SSL sweep: ' + JSON.stringify(fmt1d));
+
+  // 2) 4H BSL EQH sweep: два равных максимума ~200.0 и затем снятие сверху
+  const h4Eqh = [
+    mkBar(190, 192, 189, 191, 0),
+    mkBar(191, 195, 190, 194, 1),
+    mkBar(194, 198, 193, 197, 2),
+    mkBar(197, 200.0, 196, 198, 3),   // Swing H #1 @ 200.0
+    mkBar(198, 199, 195, 196, 4),
+    mkBar(196, 197, 193, 194, 5),
+    mkBar(194, 195, 191, 192, 6),
+    mkBar(192, 193, 188.0, 190, 7),   // Swing L @ 188.0 (untouched SSL)
+    mkBar(190, 194, 189, 193, 8),
+    mkBar(193, 197, 192, 196, 9),
+    mkBar(196, 200.1, 195, 198, 10),  // Swing H #2 @ 200.1 -> EQH @ 200.1
+    mkBar(198, 199, 195, 196, 11),
+    mkBar(196, 197, 194, 195, 12),
+    mkBar(195, 196, 193, 194, 13),
+    mkBar(194, 198, 193, 197, 14),
+    mkBar(197, 202.0, 196.5, 198.5, 15) // Wick sweep EQH @ 200.1
+  ];
+  const r4hEqh = ctx.analyzeLiquidityTfV19_(h4Eqh, 197.5, { tf: '4h', pivotLR: 3, lookbackBars: 8, includePrevBar: false });
+  assert.strictEqual(r4hEqh.swept, true, 'На 4H должен определиться BSL EQH sweep');
+  assert.strictEqual(r4hEqh.sweep.side, 'BSL', 'Сторона снятия должна быть BSL');
+  assert.strictEqual(r4hEqh.sweep.kind, 'EQH', 'При совпадении EQH должен иметь приоритет над Swing H: ' + JSON.stringify(r4hEqh.sweep));
+  assert(r4hEqh.nearestSsl && r4hEqh.nearestSsl.lvl <= 188.1, 'Нетронутый SSL магнит должен быть ~188.0');
+  const fmt4h = ctx.formatLiquidityCardRowV19_(r4hEqh, '4H');
+  assert(fmt4h.val.includes('✅ ДА — сняли BSL (сверху)') && fmt4h.valBg === '#FEE2E2', 'Неверный формат BSL sweep: ' + JSON.stringify(fmt4h));
+
+  // 3) 1-bar SFP (закрытие за уровнем и мгновенный возврат на следующей свече)
+  const sfpBars = d1Bars.slice(0, 10).concat([
+    mkBar(102.0, 102.5, 98.5, 99.2, 10),  // 1-е закрытие ниже 100.0
+    mkBar(99.2, 103.0, 99.0, 102.4, 11)   // возврат и закрытие выше 100.0 (SFP_1BAR)
+  ]);
+  const rSfp = ctx.analyzeLiquidityTfV19_(sfpBars, 102.5, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
+  assert.strictEqual(rSfp.swept, true, '1-bar SFP должен считаться валидным снятием');
+  assert.strictEqual(rSfp.sweep.sweepType, 'SFP_1BAR', 'Тип снятия должен быть SFP_1BAR: ' + JSON.stringify(rSfp.sweep));
+
+  // 4) Истинный пробой (2 подряд закрытия за уровнем) НЕ должен считаться снятием
+  const breakoutBars = d1Bars.slice(0, 10).concat([
+    mkBar(102.0, 102.2, 98.5, 99.0, 10),
+    mkBar(99.0, 99.5, 96.5, 97.2, 11)
+  ]);
+  const rBrk = ctx.analyzeLiquidityTfV19_(breakoutBars, 97.0, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
+  assert.strictEqual(rBrk.swept, false, '2 закрытия ниже уровня — это истинный пробой, а не снятие: ' + JSON.stringify(rBrk.sweep));
+
+  // 5) Проверка наличия строк Ликвидность 1D и 4H в карточке buildManualCardDataV19_
+  const cardLiq = ctx.buildManualCardDataV19_('BTCUSDT', 'LONG', { price: 102.5, chgPct: 1.2, bv24: 1e8 }, { '1d': d1Bars, '4h': h4Eqh, '1w': d1Bars, '1h': h4Eqh, '15m': h4Eqh }, cfg, {}, 'BTC', null);
+  assert.strictEqual(cardLiq.cardRows.length, 8, 'В карточке должно быть 8 строк');
+  assert(cardLiq.cardRows[6].param.includes('Ликвидность 1D') && cardLiq.cardRows[6].val.includes('ДА — сняли SSL'), 'Строка 7 должна показывать снятие SSL 1D: ' + JSON.stringify(cardLiq.cardRows[6]));
+  assert(cardLiq.cardRows[7].param.includes('Ликвидность 4H') && cardLiq.cardRows[7].val.includes('ДА — сняли BSL'), 'Строка 8 должна показывать снятие BSL 4H: ' + JSON.stringify(cardLiq.cardRows[7]));
+  pass('1D & 4H Liquidity Pools (BSL/SSL, EQH/EQL, PDH/PDL), Sweeps vs true breakouts, and card rows verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

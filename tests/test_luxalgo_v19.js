@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 33;
+const TOTAL = 34;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -458,6 +458,29 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(res.barsSinceEvent >= 2, 'Ожидался возраст BOS >= 2, получено: ' + res.barsSinceEvent);
   assert.strictEqual(res.isFreshBos, false, 'BOS 2+ баров назад на 1W не должен подсвечиваться как свежий!');
   pass('Stale 1W BOS (>=2 bars ago) is not highlighted as fresh (ago=' + res.barsSinceEvent + ')');
+}
+
+// 34. Боковая панель в стиле TradingView (Sidebar.html + watchlist toggle + строгий *USDT фильтр)
+{
+  const sidebarPath = path.join(__dirname, '..', 'apps_script', 'Sidebar.html');
+  assert(fs.existsSync(sidebarPath), 'Отсутствует файл apps_script/Sidebar.html');
+  const html = fs.readFileSync(sidebarPath, 'utf8');
+  assert(html.includes('data-tab="long"'), 'Нет вкладки Лонг в Sidebar.html');
+  assert(html.includes('data-tab="short"'), 'Нет вкладки Шорт в Sidebar.html');
+  assert(html.includes('data-tab="watch"'), 'Нет вкладки Посмотреть в Sidebar.html');
+  assert(html.includes('data-tab="all"'), 'Нет вкладки Все в Sidebar.html');
+  assert(html.includes('ArrowDown') && html.includes('ArrowUp'), 'Нет клавиатурного переключения ↑/↓ в Sidebar.html');
+  assert(html.includes('getSidebarDataV195') && html.includes('selectSidebarSymbolV195') && html.includes('toggleWatchlistSymV195'), 'Несовпадение RPC-вызовов в Sidebar.html');
+
+  let wl = ctx.toggleWatchlistListV19_([], 'BTCUSDT');
+  assert.strictEqual(wl.join(','), 'BTCUSDT');
+  wl = ctx.toggleWatchlistListV19_(wl, 'ETHUSDT');
+  assert.strictEqual(wl.join(','), 'ETHUSDT,BTCUSDT');
+  wl = ctx.toggleWatchlistListV19_(wl, 'BTCUSDC'); // не *USDT — должен игнорироваться
+  assert.strictEqual(wl.join(','), 'ETHUSDT,BTCUSDT');
+  wl = ctx.toggleWatchlistListV19_(wl, 'BTCUSDT'); // повторный клик удаляет
+  assert.strictEqual(wl.join(','), 'ETHUSDT');
+  pass('TradingView-style Sidebar.html (4 tabs + keyboard nav) & strict *USDT watchlist toggle work');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

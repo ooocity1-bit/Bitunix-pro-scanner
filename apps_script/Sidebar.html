@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    :root {
+      --bg: #131722;
+      --bg-panel: #181c27;
+      --bg-hover: #1e222d;
+      --bg-active: #262b3b;
+      --border: #2a2e39;
+      --text: #d1d4dc;
+      --muted: #787b86;
+      --green: #26a69a;
+      --green-bg: rgba(38, 166, 154, 0.14);
+      --red: #ef5350;
+      --red-bg: rgba(239, 83, 80, 0.14);
+      --blue: #2962ff;
+      --flag: #f23645;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Arial, sans-serif;
+      font-size: 12px;
+      user-select: none;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+
+    /* Верхняя шапка */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px 6px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-panel);
+    }
+    .title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.2px;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .icon-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 5px;
+      padding: 3px 7px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .icon-btn:hover { background: var(--bg-hover); border-color: #434651; }
+    .icon-btn.active { background: rgba(41, 98, 255, 0.22); border-color: var(--blue); color: #90caf9; }
+
+    /* Вкладки как в TradingView */
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 6px 8px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .tab {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1px;
+      padding: 5px 2px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: #1e222d;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 10.5px;
+      font-weight: 600;
+      transition: all 0.12s;
+    }
+    .tab:hover { color: var(--text); background: #262b3b; }
+    .tab.active {
+      color: #ffffff;
+      border-color: var(--blue);
+      background: rgba(41, 98, 255, 0.2);
+    }
+    .tab.active[data-tab="long"] { border-color: var(--green); background: var(--green-bg); color: #80cbc4; }
+    .tab.active[data-tab="short"] { border-color: var(--red); background: var(--red-bg); color: #ef9a9a; }
+    .tab.active[data-tab="watch"] { border-color: var(--flag); background: rgba(242, 54, 69, 0.16); color: #ff8a80; }
+    .tab-cnt {
+      font-size: 9.5px;
+      opacity: 0.85;
+      font-weight: 700;
+    }
+
+    /* Поиск + статус */
+    .search-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .search-input {
+      flex: 1;
+      background: #1e222d;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--text);
+      padding: 5px 8px;
+      font-size: 11.5px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--blue); }
+    .search-input::placeholder { color: var(--muted); }
+    .kbd-hint {
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    /* Заголовок колонок (Инструмент | Изм. в % | Объём) */
+    .col-hdr {
+      display: grid;
+      grid-template-columns: 22px 1fr 62px 64px;
+      align-items: center;
+      padding: 5px 8px;
+      border-bottom: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--bg);
+    }
+    .col-hdr .sort-btn {
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .col-hdr .sort-btn:hover { color: var(--text); }
+    .col-hdr .sort-btn.right { justify-content: flex-end; }
+    .col-hdr .sort-btn.active { color: #ffffff; }
+
+    /* Список инструментов */
+    .list {
+      flex: 1;
+      overflow-y: auto;
+      outline: none;
+    }
+    .list::-webkit-scrollbar { width: 6px; }
+    .list::-webkit-scrollbar-track { background: var(--bg); }
+    .list::-webkit-scrollbar-thumb { background: #2a2e39; border-radius: 3px; }
+    .list::-webkit-scrollbar-thumb:hover { background: #434651; }
+
+    .row {
+      display: grid;
+      grid-template-columns: 22px 1fr 62px 64px;
+      align-items: center;
+      padding: 7px 8px;
+      border-bottom: 1px solid rgba(42, 46, 57, 0.45);
+      cursor: pointer;
+      transition: background 0.08s;
+      border-left: 2px solid transparent;
+    }
+    .row:hover { background: var(--bg-hover); }
+    .row.selected {
+      background: var(--bg-active);
+      border-left-color: #9598a1;
+      box-shadow: inset 0 0 0 1px rgba(149, 152, 161, 0.45);
+    }
+    .flag-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border: none;
+      background: transparent;
+      color: #363a45;
+      cursor: pointer;
+      font-size: 12px;
+      padding: 0;
+    }
+    .flag-btn:hover { color: #ff8a80; }
+    .flag-btn.on { color: var(--flag); }
+
+    .sym-cell {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #4c525e;
+    }
+    .dot.long { background: var(--green); box-shadow: 0 0 5px rgba(38, 166, 154, 0.6); }
+    .dot.short { background: var(--red); box-shadow: 0 0 5px rgba(239, 83, 80, 0.6); }
+    .sym-name {
+      font-weight: 700;
+      font-size: 12px;
+      color: #e2e5ec;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .chg-cell {
+      text-align: right;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      font-size: 11.5px;
+    }
+    .chg-cell.pos { color: var(--green); }
+    .chg-cell.neg { color: var(--red); }
+    .vol-cell {
+      text-align: right;
+      color: #b2b5be;
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+    }
+
+    .empty-state {
+      padding: 24px 14px;
+      text-align: center;
+      color: var(--muted);
+      line-height: 1.5;
+      font-size: 11.5px;
+    }
+
+    /* Нижняя карточка выбранной пары (1-в-1 стиль TradingView) */
+    .detail {
+      border-top: 1px solid var(--border);
+      background: var(--bg-panel);
+      padding: 10px 10px 8px;
+      flex-shrink: 0;
+    }
+    .detail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .detail-sym {
+      font-size: 14px;
+      font-weight: 800;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: #2a2e39;
+      color: var(--text);
+    }
+    .badge.long { background: var(--green-bg); color: var(--green); }
+    .badge.short { background: var(--red-bg); color: var(--red); }
+    .detail-price-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      margin: 2px 0 4px;
+    }
+    .detail-price {
+      font-size: 20px;
+      font-weight: 800;
+      color: #ffffff;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.3px;
+    }
+    .detail-chg {
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .detail-chg.pos { color: var(--green); }
+    .detail-chg.neg { color: var(--red); }
+    .detail-meta {
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-bottom: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .detail-poi {
+      font-size: 10.5px;
+      color: #90caf9;
+      margin-bottom: 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .detail-btns {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      gap: 6px;
+    }
+    .btn-primary {
+      background: var(--blue);
+      color: #ffffff;
+      border: none;
+      border-radius: 5px;
+      padding: 6px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-primary:hover { background: #1e53e5; }
+    .btn-primary:disabled { opacity: 0.55; cursor: default; }
+    .btn-sec {
+      background: #262b3b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 6px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .btn-sec:hover { background: #31374a; }
+
+    .status-bar {
+      padding: 4px 10px;
+      font-size: 10px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      background: #10131c;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .status-bar .syncing { color: var(--amber); font-weight: 600; }
+    .status-bar .ok { color: var(--green); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <div class="title">📊 Воронка Bitunix</div>
+      <div class="top-actions">
+        <button id="btnAuto" class="icon-btn active" title="Автоматически обновлять «🎯 ПРОВЕРКА ВХОДА» при переключении стрелками ↑/↓">⚡ Авто</button>
+        <button id="btnReload" class="icon-btn" title="Обновить списки из листов таблицы">↻</button>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="long" title="Клавиша 1 — 4H LONG (Зона POI)">
+        <span>🟢 Лонг</span>
+        <span class="tab-cnt" id="cntLong">0</span>
+      </button>
+      <button class="tab" data-tab="short" title="Клавиша 2 — 4H SHORT (Зона POI)">
+        <span>🔴 Шорт</span>
+        <span class="tab-cnt" id="cntShort">0</span>
+      </button>
+      <button class="tab" data-tab="watch" title="Клавиша 3 — Список «Посмотреть» (флажок 🚩 / клавиша F)">
+        <span>👁 Посмотр.</span>
+        <span class="tab-cnt" id="cntWatch">0</span>
+      </button>
+      <button class="tab" data-tab="all" title="Клавиша 4 — Все OPEN *USDT пары Bitunix">
+        <span>📡 Все</span>
+        <span class="tab-cnt" id="cntAll">0</span>
+      </button>
+    </div>
+
+    <div class="search-wrap">
+      <input id="searchInput" class="search-input" type="text" placeholder="Поиск тикера (клавиша /)" autocomplete="off" />
+      <span class="kbd-hint" title="↑/↓ листать · Enter открыть · F флажок · 1-4 вкладки">↑↓ · F</span>
+    </div>
+
+    <div class="col-hdr">
+      <span title="Флажок «Посмотреть»">🚩</span>
+      <span class="sort-btn" data-sort="sym">Инструмент</span>
+      <span class="sort-btn right" data-sort="chg">Изм. %</span>
+      <span class="sort-btn right active" data-sort="vol">Объём</span>
+    </div>
+
+    <div id="list" class="list" tabindex="0">
+      <div class="empty-state">Загрузка инструментов из таблицы...</div>
+    </div>
+
+    <div class="detail" id="detailBox">
+      <div class="detail-head">
+        <div class="detail-sym">
+          <span id="dSym">—</span>
+          <span id="dBadge" class="badge">OPEN</span>
+        </div>
+        <button id="dFlagBtn" class="icon-btn" title="Добавить/убрать в «👁 Посмотреть» (клавиша F)">🚩</button>
+      </div>
+      <div class="detail-price-row">
+        <span id="dPrice" class="detail-price">—</span>
+        <span id="dChg" class="detail-chg">—</span>
+      </div>
+      <div id="dPoi" class="detail-poi" style="display:none;"></div>
+      <div class="detail-meta">
+        <span id="dMarket">● Bitunix OPEN USDT</span>
+        <span id="dVol">Объём: —</span>
+      </div>
+      <div class="detail-btns">
+        <button id="dCheckBtn" class="btn-primary">🎯 В ПРОВЕРКУ ВХОДА (Enter)</button>
+        <a id="dLink" class="btn-sec" href="https://www.bitunix.com/contract-trade/BTCUSDT" target="_blank" rel="noopener">📈</a>
+      </div>
+    </div>
+
+    <div class="status-bar">
+      <span id="statusTxt">Готово · ↑↓ листать · F флажок</span>
+      <span id="posTxt">0 / 0</span>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      all: [],
+      allMap: {},
+      longSet: {},
+      shortSet: {},
+      poiMeta: {},
+      watchSet: {},
+      tab: 'long',
+      search: '',
+      sortBy: 'vol',
+      sortDir: -1,
+      filtered: [],
+      selectedIdx: 0,
+      selectedSym: '',
+      autoSync: true,
+      debounceTimer: null,
+      loadingSheet: false,
+      lastSyncedSym: ''
+    };
+
+    function fmtPrice(p) {
+      const n = Number(p);
+      if (!isFinite(n) || n <= 0) return '—';
+      if (n >= 1000) return n.toFixed(1);
+      if (n >= 100) return n.toFixed(2);
+      if (n >= 1) return n.toFixed(3);
+      if (n >= 0.01) return n.toFixed(5);
+      return n.toFixed(7);
+    }
+
+    function fmtVol(v) {
+      const n = Number(v);
+      if (!n || isNaN(n) || n <= 0) return '—';
+      if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+      if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+      if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+      return String(Math.round(n));
+    }
+
+    function setStatus(txt, cls) {
+      const el = document.getElementById('statusTxt');
+      el.textContent = txt;
+      el.className = cls || '';
+    }
+
+    function applyData(data) {
+      state.all = (data && data.all) ? data.all : [];
+      state.allMap = {};
+      state.all.forEach(x => { state.allMap[x.sym] = x; });
+
+      state.longSet = {};
+      state.shortSet = {};
+      state.poiMeta = {};
+      (data.longs || []).forEach(x => {
+        state.longSet[x.sym] = true;
+        state.poiMeta[x.sym] = Object.assign({ dir: 'LONG' }, x);
+      });
+      (data.shorts || []).forEach(x => {
+        state.shortSet[x.sym] = true;
+        state.poiMeta[x.sym] = Object.assign({ dir: 'SHORT' }, x);
+      });
+
+      state.watchSet = {};
+      (data.watchlist || []).forEach(s => { if (s) state.watchSet[s] = true; });
+
+      // Если на вкладке Лонг пусто при первом открытии — переключимся на Посмотреть или Все
+      if (state.tab === 'long' && Object.keys(state.longSet).length === 0) {
+        if (Object.keys(state.shortSet).length > 0) state.tab = 'short';
+        else if (Object.keys(state.watchSet).length > 0) state.tab = 'watch';
+        else state.tab = 'all';
+      }
+
+      updateTabCounters();
+      renderTabs();
+      rebuildFiltered(true);
+      setStatus('Обновлено: ' + state.all.length + ' OPEN пар', 'ok');
+      document.getElementById('list').focus();
+    }
+
+    function updateTabCounters() {
+      document.getElementById('cntLong').textContent = Object.keys(state.longSet).length;
+      document.getElementById('cntShort').textContent = Object.keys(state.shortSet).length;
+      document.getElementById('cntWatch').textContent = Object.keys(state.watchSet).length;
+      document.getElementById('cntAll').textContent = state.all.length;
+    }
+
+    function renderTabs() {
+      document.querySelectorAll('.tab').forEach(el => {
+        el.classList.toggle('active', el.dataset.tab === state.tab);
+      });
+    }
+
+    function getSourceList() {
+      let arr = [];
+      if (state.tab === 'long') {
+        arr = state.all.filter(x => state.longSet[x.sym]);
+        Object.keys(state.longSet).forEach(s => {
+          if (!state.allMap[s]) arr.push({ sym: s, mkt: 'Крипто', price: state.poiMeta[s].price || 0, chg: 0, vol: 0 });
+        });
+      } else if (state.tab === 'short') {
+        arr = state.all.filter(x => state.shortSet[x.sym]);
+        Object.keys(state.shortSet).forEach(s => {
+          if (!state.allMap[s]) arr.push({ sym: s, mkt: 'Крипто', price: state.poiMeta[s].price || 0, chg: 0, vol: 0 });
+        });
+      } else if (state.tab === 'watch') {
+        arr = state.all.filter(x => state.watchSet[x.sym]);
+        Object.keys(state.watchSet).forEach(s => {
+          if (!state.allMap[s]) arr.push({ sym: s, mkt: 'Крипто', price: 0, chg: 0, vol: 0 });
+        });
+      } else {
+        arr = state.all.slice();
+      }
+      if (state.search) {
+        const q = state.search.toUpperCase();
+        arr = arr.filter(x => x.sym.indexOf(q) >= 0);
+      }
+      const dir = state.sortDir;
+      arr.sort((a, b) => {
+        if (state.sortBy === 'sym') return a.sym.localeCompare(b.sym) * dir;
+        if (state.sortBy === 'chg') return ((a.chg || 0) - (b.chg || 0)) * dir;
+        return ((a.vol || 0) - (b.vol || 0)) * dir;
+      });
+      return arr;
+    }
+
+    function rebuildFiltered(preserveSym) {
+      const prevSym = preserveSym ? state.selectedSym : '';
+      state.filtered = getSourceList();
+      if (!state.filtered.length) {
+        state.selectedIdx = -1;
+        state.selectedSym = '';
+      } else {
+        let idx = prevSym ? state.filtered.findIndex(x => x.sym === prevSym) : 0;
+        if (idx < 0) idx = Math.min(Math.max(0, state.selectedIdx), state.filtered.length - 1);
+        state.selectedIdx = idx;
+        state.selectedSym = state.filtered[idx].sym;
+      }
+      renderList();
+      renderDetail();
+    }
+
+    function renderList() {
+      const listEl = document.getElementById('list');
+      if (!state.filtered.length) {
+        const hint = state.tab === 'watch'
+          ? 'Список «👁 Посмотреть» пуст.<br/>Нажми 🚩 рядом с любой парой или клавишу <b>F</b>.'
+          : (state.tab === 'long' || state.tab === 'short'
+              ? 'Сейчас нет пар в зоне 4H POI на этой вкладке.<br/>Переключись на <b>👁 Посмотреть (3)</b> или <b>📡 Все (4)</b>.'
+              : 'Ничего не найдено по фильтру.');
+        listEl.innerHTML = '<div class="empty-state">' + hint + '</div>';
+        document.getElementById('posTxt').textContent = '0 / 0';
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      state.filtered.forEach((item, idx) => {
+        const row = document.createElement('div');
+        row.className = 'row' + (idx === state.selectedIdx ? ' selected' : '');
+        row.dataset.idx = idx;
+
+        const flagged = Boolean(state.watchSet[item.sym]);
+        const dotCls = state.longSet[item.sym] ? 'dot long' : (state.shortSet[item.sym] ? 'dot short' : 'dot');
+        const chgVal = Number(item.chg || 0);
+        const chgStr = (chgVal > 0 ? '+' : '') + chgVal.toFixed(2) + '%';
+        const chgCls = chgVal >= 0 ? 'chg-cell pos' : 'chg-cell neg';
+
+        row.innerHTML =
+          '<button class="flag-btn' + (flagged ? ' on' : '') + '" data-flag="' + item.sym + '" title="В «Посмотреть» (F)">⚑</button>' +
+          '<div class="sym-cell"><span class="' + dotCls + '"></span><span class="sym-name">' + item.sym + '</span></div>' +
+          '<div class="' + chgCls + '">' + chgStr + '</div>' +
+          '<div class="vol-cell">' + fmtVol(item.vol) + '</div>';
+
+        row.addEventListener('click', (ev) => {
+          if (ev.target && ev.target.dataset && ev.target.dataset.flag) {
+            ev.stopPropagation();
+            toggleFlag(ev.target.dataset.flag);
+            return;
+          }
+          selectIndex(idx, true);
+        });
+        row.addEventListener('dblclick', () => {
+          selectIndex(idx, false);
+          syncToSheet(true);
+        });
+        frag.appendChild(row);
+      });
+      listEl.innerHTML = '';
+      listEl.appendChild(frag);
+      document.getElementById('posTxt').textContent = (state.selectedIdx + 1) + ' / ' + state.filtered.length;
+      scrollSelectedIntoView();
+    }
+
+    function scrollSelectedIntoView() {
+      const sel = document.querySelector('#list .row.selected');
+      if (sel) sel.scrollIntoView({ block: 'nearest' });
+    }
+
+    function renderDetail() {
+      const item = (state.selectedIdx >= 0 && state.selectedIdx < state.filtered.length) ? state.filtered[state.selectedIdx] : null;
+      const dSym = document.getElementById('dSym');
+      const dBadge = document.getElementById('dBadge');
+      const dPrice = document.getElementById('dPrice');
+      const dChg = document.getElementById('dChg');
+      const dVol = document.getElementById('dVol');
+      const dMarket = document.getElementById('dMarket');
+      const dPoi = document.getElementById('dPoi');
+      const dLink = document.getElementById('dLink');
+      const dFlagBtn = document.getElementById('dFlagBtn');
+      const dCheckBtn = document.getElementById('dCheckBtn');
+
+      if (!item) {
+        dSym.textContent = '—';
+        dBadge.textContent = '—';
+        dBadge.className = 'badge';
+        dPrice.textContent = '—';
+        dChg.textContent = '—';
+        dChg.className = 'detail-chg';
+        dVol.textContent = 'Объём: —';
+        dPoi.style.display = 'none';
+        dCheckBtn.disabled = true;
+        return;
+      }
+
+      dCheckBtn.disabled = false;
+      dSym.textContent = item.sym;
+      const meta = state.poiMeta[item.sym];
+      if (meta) {
+        dBadge.textContent = '4H ' + meta.dir + ' POI';
+        dBadge.className = 'badge ' + (meta.dir === 'LONG' ? 'long' : 'short');
+        dPoi.style.display = 'block';
+        dPoi.textContent = 'POI: ' + (meta.poiLabel || '—') + (meta.inv ? (' · Инв: ' + meta.inv) : '');
+      } else {
+        dBadge.textContent = item.mkt || 'OPEN';
+        dBadge.className = 'badge';
+        dPoi.style.display = 'none';
+      }
+
+      dPrice.textContent = fmtPrice(item.price);
+      const chgVal = Number(item.chg || 0);
+      dChg.textContent = (chgVal > 0 ? '+' : '') + chgVal.toFixed(2) + '%';
+      dChg.className = 'detail-chg ' + (chgVal >= 0 ? 'pos' : 'neg');
+      dVol.textContent = 'Объём 7б: $' + fmtVol(item.vol);
+      dMarket.textContent = '● Bitunix OPEN · ' + (item.mkt || 'Крипто');
+      dLink.href = 'https://www.bitunix.com/contract-trade/' + encodeURIComponent(item.sym);
+      const isFlagged = Boolean(state.watchSet[item.sym]);
+      dFlagBtn.classList.toggle('active', isFlagged);
+      dFlagBtn.textContent = isFlagged ? '🚩 В списке' : '🚩';
+    }
+
+    function selectIndex(newIdx, triggerAuto) {
+      if (!state.filtered.length) return;
+      const clamped = Math.max(0, Math.min(state.filtered.length - 1, newIdx));
+      const prevEl = document.querySelector('#list .row.selected');
+      if (prevEl) prevEl.classList.remove('selected');
+      state.selectedIdx = clamped;
+      state.selectedSym = state.filtered[clamped].sym;
+      const nextEl = document.querySelector('#list .row[data-idx="' + clamped + '"]');
+      if (nextEl) nextEl.classList.add('selected');
+      document.getElementById('posTxt').textContent = (clamped + 1) + ' / ' + state.filtered.length;
+      scrollSelectedIntoView();
+      renderDetail();
+
+      if (triggerAuto && state.autoSync) {
+        scheduleAutoSync();
+      }
+    }
+
+    function scheduleAutoSync() {
+      if (state.debounceTimer) clearTimeout(state.debounceTimer);
+      const sym = state.selectedSym;
+      if (!sym) return;
+      setStatus('Выбран ' + sym + '...', 'syncing');
+      state.debounceTimer = setTimeout(() => {
+        syncToSheet(false);
+      }, 450);
+    }
+
+    function getDirHintForSym(sym) {
+      if (state.tab === 'long' || state.longSet[sym]) return 'LONG';
+      if (state.tab === 'short' || state.shortSet[sym]) return 'SHORT';
+      return '';
+    }
+
+    function syncToSheet(force) {
+      if (state.debounceTimer) { clearTimeout(state.debounceTimer); state.debounceTimer = null; }
+      const sym = state.selectedSym;
+      if (!sym) return;
+      if (!force && sym === state.lastSyncedSym) {
+        setStatus('Готово: ' + sym, 'ok');
+        return;
+      }
+      state.loadingSheet = true;
+      const dirHint = getDirHintForSym(sym);
+      setStatus('⏳ Гружу ' + sym + ' в ПРОВЕРКА ВХОДА...', 'syncing');
+      google.script.run
+        .withSuccessHandler(() => {
+          state.loadingSheet = false;
+          state.lastSyncedSym = sym;
+          setStatus('✅ Открыт в таблице: ' + sym, 'ok');
+        })
+        .withFailureHandler((err) => {
+          state.loadingSheet = false;
+          setStatus('Ошибка: ' + (err && err.message ? err.message : err), '');
+        })
+        .selectSidebarSymbolV195(sym, dirHint);
+    }
+
+    function toggleFlag(sym) {
+      if (!sym) return;
+      const wasOn = Boolean(state.watchSet[sym]);
+      if (wasOn) delete state.watchSet[sym];
+      else state.watchSet[sym] = true;
+      updateTabCounters();
+      if (state.tab === 'watch') rebuildFiltered(true);
+      else {
+        renderList();
+        renderDetail();
+      }
+      setStatus(wasOn ? ('Убрано из Посмотреть: ' + sym) : ('🚩 Добавлено в Посмотреть: ' + sym), 'ok');
+      google.script.run
+        .withSuccessHandler((list) => {
+          state.watchSet = {};
+          (list || []).forEach(s => { state.watchSet[s] = true; });
+          updateTabCounters();
+        })
+        .toggleWatchlistSymV195(sym);
+    }
+
+    function loadData() {
+      setStatus('⏳ Обновление списков...', 'syncing');
+      google.script.run
+        .withSuccessHandler(applyData)
+        .withFailureHandler((err) => {
+          setStatus('Ошибка загрузки: ' + (err && err.message ? err.message : err), '');
+        })
+        .getSidebarDataV195();
+    }
+
+    // Обработчики UI
+    document.querySelectorAll('.tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.tab = btn.dataset.tab;
+        renderTabs();
+        rebuildFiltered(true);
+        document.getElementById('list').focus();
+      });
+    });
+
+    document.querySelectorAll('.col-hdr .sort-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.sort;
+        if (state.sortBy === key) state.sortDir *= -1;
+        else { state.sortBy = key; state.sortDir = (key === 'sym') ? 1 : -1; }
+        document.querySelectorAll('.col-hdr .sort-btn').forEach(b => b.classList.toggle('active', b === btn));
+        rebuildFiltered(true);
+      });
+    });
+
+    const searchInput = document.getElementById('searchInput');
+    searchInput.addEventListener('input', () => {
+      state.search = searchInput.value.trim();
+      rebuildFiltered(false);
+    });
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        searchInput.value = '';
+        state.search = '';
+        rebuildFiltered(false);
+        document.getElementById('list').focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('list').focus();
+        if (e.key === 'Enter') syncToSheet(true);
+      }
+    });
+
+    document.getElementById('btnAuto').addEventListener('click', () => {
+      state.autoSync = !state.autoSync;
+      document.getElementById('btnAuto').classList.toggle('active', state.autoSync);
+      setStatus(state.autoSync ? '⚡ Авто-переключение ВКЛ' : '⏸ Авто-переключение ВЫКЛ (жми Enter)', 'ok');
+    });
+    document.getElementById('btnReload').addEventListener('click', loadData);
+    document.getElementById('dCheckBtn').addEventListener('click', () => syncToSheet(true));
+    document.getElementById('dFlagBtn').addEventListener('click', () => toggleFlag(state.selectedSym));
+
+    // Клавиатурное управление (как в TradingView!)
+    document.addEventListener('keydown', (e) => {
+      const inSearch = (document.activeElement === searchInput);
+      if (inSearch) return;
+
+      if (e.key === 'ArrowDown' || e.key === ' ') {
+        e.preventDefault();
+        selectIndex(state.selectedIdx + 1, true);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        selectIndex(state.selectedIdx - 1, true);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        selectIndex(0, true);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        selectIndex(state.filtered.length - 1, true);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        syncToSheet(true);
+      } else if (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') {
+        e.preventDefault();
+        toggleFlag(state.selectedSym);
+      } else if (e.key === '/') {
+        e.preventDefault();
+        searchInput.focus();
+        searchInput.select();
+      } else if (e.key === '1') {
+        state.tab = 'long'; renderTabs(); rebuildFiltered(true);
+      } else if (e.key === '2') {
+        state.tab = 'short'; renderTabs(); rebuildFiltered(true);
+      } else if (e.key === '3') {
+        state.tab = 'watch'; renderTabs(); rebuildFiltered(true);
+      } else if (e.key === '4') {
+        state.tab = 'all'; renderTabs(); rebuildFiltered(true);
+      }
+    });
+
+    loadData();
+  </script>
+</body>
+</html>

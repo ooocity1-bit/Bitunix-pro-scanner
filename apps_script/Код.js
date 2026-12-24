@@ -54,6 +54,8 @@ const TRADFI_SET_V19 = {
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🧭 Структура 4H LuxAlgo ' + VERSION_V19)
+    .addItem('📊 Открыть боковую панель (TradingView: Лонг / Шорт / Посмотреть)', 'openWatchlistSidebarV195')
+    .addSeparator()
     .addItem('🚀 Запустить ' + VERSION_V19 + ' (все ~800+ пар + листинг/делистинг + BTC + авто 30 мин)', 'setupAndRunV195')
     .addItem('🔄 Сканировать ВСЕ пары + 4H структуру (POI) сейчас', 'scan4hPoiMenuV195')
     .addSeparator()
@@ -3234,6 +3236,7 @@ function setupAndRunV195() {
 
     const btcSh = ss.getSheetByName(TAB_BTC_V19);
     if (btcSh) ss.setActiveSheet(btcSh);
+    try { openWatchlistSidebarV195(); } catch (se) {}
 
     ss.toast(
       'Готово за ' + res.sec + 'с! OPEN пар: ' + res.liveCount + ' (проверено 4H: ' + res.scanned + ')' +
@@ -3379,5 +3382,134 @@ function onEditV195(e) {
     }
   } catch (err) {
     Logger.log('onEditV195 err: ' + err);
+  }
+}
+
+
+// ===================== БОКОВАЯ ПАНЕЛЬ В СТИЛЕ TRADINGVIEW (ЛОНГ / ШОРТ / ПОСМОТРЕТЬ / ВСЕ) =====================
+function toggleWatchlistListV19_(list, sym) {
+  const s = String(sym || '').toUpperCase().trim();
+  const clean = [];
+  const seen = {};
+  (list || []).forEach(x => {
+    const u = String(x || '').toUpperCase().trim();
+    if (isUsdtFuturesSymV19_(u) && !seen[u]) {
+      seen[u] = true;
+      clean.push(u);
+    }
+  });
+  if (!isUsdtFuturesSymV19_(s)) return clean.slice(0, 200);
+  const idx = clean.indexOf(s);
+  if (idx >= 0) clean.splice(idx, 1);
+  else clean.unshift(s);
+  return clean.slice(0, 200);
+}
+
+function readWatchlistV19_() {
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty('WATCHLIST_V19') || '';
+    if (!raw) return [];
+    const seen = {};
+    const out = [];
+    raw.split(',').forEach(x => {
+      const u = String(x || '').toUpperCase().trim();
+      if (isUsdtFuturesSymV19_(u) && !seen[u]) {
+        seen[u] = true;
+        out.push(u);
+      }
+    });
+    return out.slice(0, 200);
+  } catch (e) {
+    return [];
+  }
+}
+
+function toggleWatchlistSymV195(sym) {
+  const next = toggleWatchlistListV19_(readWatchlistV19_(), sym);
+  try {
+    PropertiesService.getScriptProperties().setProperty('WATCHLIST_V19', next.join(','));
+  } catch (e) {
+    Logger.log('toggleWatchlistSymV195 err: ' + e);
+  }
+  return next;
+}
+
+function openWatchlistSidebarV195() {
+  const html = HtmlService.createHtmlOutputFromFile('Sidebar')
+    .setTitle('📊 Воронка Bitunix (TradingView)')
+    .setWidth(320);
+  SpreadsheetApp.getUi().showSidebar(html);
+}
+
+function getSidebarDataV195() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const all = [];
+  const liveSh = ss.getSheetByName(TAB_LIVE_V19);
+  if (liveSh && liveSh.getLastRow() >= 4) {
+    const vals = liveSh.getRange(4, 1, liveSh.getLastRow() - 3, 7).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      const r = vals[i];
+      const sym = String(r[0] || '').toUpperCase().trim();
+      if (!isUsdtFuturesSymV19_(sym)) continue;
+      all.push({
+        sym: sym,
+        mkt: String(r[1] || 'Крипто'),
+        price: Number(r[2] || 0),
+        chg: Number(r[3] || 0),
+        vol: Number(r[6] || 0)
+      });
+    }
+  }
+
+  const readPoiList = (tabName) => {
+    const out = [];
+    const sh = ss.getSheetByName(tabName);
+    if (!sh || sh.getLastRow() < 4) return out;
+    const vals = sh.getRange(4, 1, sh.getLastRow() - 3, 7).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      const r = vals[i];
+      const sym = String(r[0] || '').toUpperCase().trim();
+      if (!isUsdtFuturesSymV19_(sym)) continue;
+      out.push({
+        sym: sym,
+        price: Number(r[2] || 0),
+        poiLabel: String(r[3] || ''),
+        inv: String(r[6] || '')
+      });
+    }
+    return out;
+  };
+
+  return {
+    all: all,
+    longs: readPoiList(TAB_LONG_POI_V19),
+    shorts: readPoiList(TAB_SHORT_POI_V19),
+    watchlist: readWatchlistV19_()
+  };
+}
+
+function selectSidebarSymbolV195(sym, dirHint) {
+  const cleanSym = String(sym || '').toUpperCase().trim();
+  if (!isUsdtFuturesSymV19_(cleanSym)) {
+    throw new Error('Поддерживаются только Bitunix OPEN *USDT фьючерсы');
+  }
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ensureManualTabV19_(ss, false);
+  ss.setActiveSheet(sh);
+
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(8000)) {
+    throw new Error('Таблица занята обновлением — попробуй ещё раз');
+  }
+  try {
+    sh.getRange('B2').setValue(cleanSym);
+    const dh = String(dirHint || '').toUpperCase().trim();
+    if (dh === 'LONG' || dh === 'SHORT') {
+      sh.getRange('D2').setValue(dh);
+    }
+    runManualCheckV19_(ss, sh, true);
+    return { ok: true, sym: cleanSym };
+  } finally {
+    try { lock.releaseLock(); } catch (le) {}
   }
 }

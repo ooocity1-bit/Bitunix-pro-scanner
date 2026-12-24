@@ -2237,14 +2237,20 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
 
   const pools = [];
 
-  // 1) Кластеры равных максимумов (EQH) и равных минимумов (EQL) — без заглядывания вперёд
+  // 1) Кластеры равных максимумов (EQH) и равных минимумов (EQL) — без заглядывания вперёд и без пробоя между ними
   for (let i = 0; i < highs.length; i++) {
     for (let j = i + 1; j < highs.length; j++) {
       const a = highs[i], b = highs[j];
       const refLvl = Math.max(a.p, b.p);
       const tol = Math.max(0.0018 * refLvl, 0.25 * atr);
       if (Math.abs(a.p - b.p) <= tol) {
-        pools.push({ side: 'BSL', kind: 'EQH', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
+        let brokenBetween = false;
+        for (let m = a.i + 1; m < b.i; m++) {
+          if (bars[m].c > refLvl) { brokenBetween = true; break; }
+        }
+        if (!brokenBetween) {
+          pools.push({ side: 'BSL', kind: 'EQH', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
+        }
       }
     }
   }
@@ -2254,7 +2260,13 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
       const refLvl = Math.min(a.p, b.p);
       const tol = Math.max(0.0018 * refLvl, 0.25 * atr);
       if (Math.abs(a.p - b.p) <= tol) {
-        pools.push({ side: 'SSL', kind: 'EQL', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
+        let brokenBetween = false;
+        for (let m = a.i + 1; m < b.i; m++) {
+          if (bars[m].c < refLvl) { brokenBetween = true; break; }
+        }
+        if (!brokenBetween) {
+          pools.push({ side: 'SSL', kind: 'EQL', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
+        }
       }
     }
   }
@@ -2267,10 +2279,12 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     pools.push({ side: 'SSL', kind: 'Swing L', lvl: lows[i].p, confirmIdx: lows[i].i + pivotLR, priority: 1 });
   }
 
-  // 3) PDH / PDL на 1D (предыдущая закрытая дневная свеча)
+  // 3) PDH / PDL на 1D: позавчерашний (для проверки снятия вчерашней свечой) + вчерашний закрытый (актуальные PDH/PDL на сегодня)
   if (includePrevBar && n >= 2) {
     pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 2].h, confirmIdx: n - 2, priority: 2 });
     pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 2].l, confirmIdx: n - 2, priority: 2 });
+    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 1].h, confirmIdx: n - 1, priority: 2 });
+    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 1].l, confirmIdx: n - 1, priority: 2 });
   }
 
   const validSweeps = [];
@@ -2285,6 +2299,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     let consecBeyond = 0;
     let broken = false;
     let everSwept = false;
+    let everClosedBeyond = false;
     let lastSweep = null;
 
     for (let j = startIdx; j < n; j++) {
@@ -2292,38 +2307,42 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
       const nb = (j + 1 < n) ? bars[j + 1] : null;
 
       if (pool.side === 'BSL') {
-        if (b.c > lvl) consecBeyond++;
+        if (b.c > lvl) { consecBeyond++; everClosedBeyond = true; }
         else consecBeyond = 0;
         if (consecBeyond >= 2) {
           broken = true;
           lastSweep = null;
           break;
         }
-        if (b.h > lvl && b.c <= lvl) {
-          everSwept = true;
-          lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: b.h, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
-        } else if (b.c > lvl && nb && nb.c <= lvl) {
-          everSwept = true;
-          lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: Math.max(b.h, nb.h), sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
-          consecBeyond = 0;
-          j++;
+        if (!everSwept) {
+          if (b.h > lvl && b.c <= lvl) {
+            everSwept = true;
+            lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: b.h, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
+          } else if (b.c > lvl && nb && nb.c <= lvl) {
+            everSwept = true;
+            lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: Math.max(b.h, nb.h), sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
+            consecBeyond = 0;
+            j++;
+          }
         }
       } else {
-        if (b.c < lvl) consecBeyond++;
+        if (b.c < lvl) { consecBeyond++; everClosedBeyond = true; }
         else consecBeyond = 0;
         if (consecBeyond >= 2) {
           broken = true;
           lastSweep = null;
           break;
         }
-        if (b.l < lvl && b.c >= lvl) {
-          everSwept = true;
-          lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: b.l, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
-        } else if (b.c < lvl && nb && nb.c >= lvl) {
-          everSwept = true;
-          lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: Math.min(b.l, nb.l), sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
-          consecBeyond = 0;
-          j++;
+        if (!everSwept) {
+          if (b.l < lvl && b.c >= lvl) {
+            everSwept = true;
+            lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: b.l, sweepBarIdx: j, sweepType: 'WICK', priority: pool.priority };
+          } else if (b.c < lvl && nb && nb.c >= lvl) {
+            everSwept = true;
+            lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: Math.min(b.l, nb.l), sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
+            consecBeyond = 0;
+            j++;
+          }
         }
       }
     }
@@ -2343,7 +2362,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
       }
     }
 
-    if (!broken && !everSwept) {
+    if (!broken && !everSwept && !everClosedBeyond) {
       if (pool.side === 'BSL' && lvl > lp) {
         untouchedBsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lvl - lp) / lp) * 100).toFixed(2)) });
       } else if (pool.side === 'SSL' && lvl < lp) {

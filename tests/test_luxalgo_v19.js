@@ -707,8 +707,8 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(r1d.swept, true, 'На 1D должен определиться SSL sweep');
   assert.strictEqual(r1d.sweep.side, 'SSL', 'Сторона снятия должна быть SSL');
   assert.strictEqual(r1d.sweep.barsAgo, 0, 'Снятие произошло на последней закрытой свече');
-  assert(r1d.nearestBsl && r1d.nearestBsl.kind === 'PDH' && r1d.nearestBsl.lvl === 105, 'Ближайший нетронутый BSL магнит на 1D должен быть PDH @ 105.0: ' + JSON.stringify(r1d.nearestBsl));
-  assert(r1d.untouchedBslCount >= 2, 'Должны учитываться и PDH (105), и Swing H (112): ' + r1d.untouchedBslCount);
+  assert(r1d.nearestBsl && r1d.nearestBsl.kind === 'PDH' && r1d.nearestBsl.lvl === 103.5, 'Ближайший нетронутый BSL магнит на 1D должен быть актуальный вчерашний PDH @ 103.5: ' + JSON.stringify(r1d.nearestBsl));
+  assert(r1d.untouchedBslCount >= 3, 'Должны учитываться актуальный PDH (103.5), позавчерашний PDH (105) и Swing H (112): ' + r1d.untouchedBslCount);
   const fmt1d = ctx.formatLiquidityCardRowV19_(r1d, '1D');
   assert(fmt1d.val.includes('✅ ДА — сняли SSL (снизу)') && fmt1d.valBg === '#DCFCE7', 'Неверный формат SSL sweep: ' + JSON.stringify(fmt1d));
 
@@ -761,7 +761,21 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(cardLiq.cardRows.length, 8, 'В карточке должно быть 8 строк');
   assert(cardLiq.cardRows[6].param.includes('Ликвидность 1D') && cardLiq.cardRows[6].val.includes('ДА — сняли SSL'), 'Строка 7 должна показывать снятие SSL 1D: ' + JSON.stringify(cardLiq.cardRows[6]));
   assert(cardLiq.cardRows[7].param.includes('Ликвидность 4H') && cardLiq.cardRows[7].val.includes('ДА — сняли BSL'), 'Строка 8 должна показывать снятие BSL 4H: ' + JSON.stringify(cardLiq.cardRows[7]));
-  pass('1D & 4H Liquidity Pools (BSL/SSL, EQH/EQL, PDH/PDL), Sweeps vs true breakouts, and card rows verified');
+
+  // 6) Защита от ложного EQH (если между двумя максимумами уровень уже пробивали закрытием) и повторного свипа старого уровня
+  const brokenEqhBars = [
+    mkBar(90, 92, 89, 91, 0), mkBar(91, 95, 90, 94, 1), mkBar(94, 100.0, 93, 98, 2),
+    mkBar(98, 99, 95, 96, 3), mkBar(96, 97, 94, 95, 4),
+    mkBar(95, 115, 94, 112, 5), mkBar(112, 114, 106, 108, 6), // пробой выше 100.0 между двумя свингами
+    mkBar(108, 109, 96, 97, 7), mkBar(97, 98, 93, 94, 8), mkBar(94, 97, 92, 95, 9),
+    mkBar(95, 100.1, 94, 98, 10), mkBar(98, 99, 95, 96, 11), mkBar(96, 97, 94, 95, 12),
+    mkBar(95, 101.5, 94.5, 98.5, 13) // свип Swing H #2 @ 100.1 — НЕ должен помечаться как EQH
+  ];
+  const rBrokenEqh = ctx.analyzeLiquidityTfV19_(brokenEqhBars, 98.5, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
+  assert.strictEqual(rBrokenEqh.swept, true, 'Свип Swing H #2 должен определиться');
+  assert.strictEqual(rBrokenEqh.sweep.kind, 'Swing H', 'Пробитый ранее максимум не должен образовывать ложный EQH: ' + JSON.stringify(rBrokenEqh.sweep));
+
+  pass('1D & 4H Liquidity Pools (BSL/SSL, EQH/EQL, PDH/PDL), Sweeps vs true breakouts, edge cases, and card rows verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

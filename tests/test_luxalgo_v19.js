@@ -708,7 +708,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(r1d.sweep.side, 'SSL', 'Сторона снятия должна быть SSL');
   assert.strictEqual(r1d.sweep.barsAgo, 0, 'Снятие произошло на последней закрытой свече');
   assert(r1d.nearestBsl && r1d.nearestBsl.kind === 'PDH' && r1d.nearestBsl.lvl === 103.5, 'Ближайший нетронутый BSL магнит на 1D должен быть актуальный вчерашний PDH @ 103.5: ' + JSON.stringify(r1d.nearestBsl));
-  assert(r1d.untouchedBslCount >= 3, 'Должны учитываться актуальный PDH (103.5), позавчерашний PDH (105) и Swing H (112): ' + r1d.untouchedBslCount);
+  assert.strictEqual(r1d.untouchedBslCount, 2, 'Должны учитываться только актуальный PDH (103.5) и Swing H (112), без позавчерашнего PDH: ' + r1d.untouchedBslCount);
   const fmt1d = ctx.formatLiquidityCardRowV19_(r1d, '1D');
   assert(fmt1d.val.includes('✅ ДА — сняли SSL (снизу)') && fmt1d.valBg === '#DCFCE7', 'Неверный формат SSL sweep: ' + JSON.stringify(fmt1d));
 

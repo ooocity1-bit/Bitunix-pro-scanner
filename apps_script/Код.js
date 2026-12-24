@@ -2237,12 +2237,12 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
 
   const pools = [];
 
-  // 1) Кластеры равных максимумов (EQH) и равных минимумов (EQL) — без заглядывания вперёд и без пробоя между ними
+  // 1) Кластеры равных максимумов (EQH) и равных минимумов (EQL) — строгий допуск ≤0.30%, без пробоя между ними
   for (let i = 0; i < highs.length; i++) {
     for (let j = i + 1; j < highs.length; j++) {
       const a = highs[i], b = highs[j];
       const refLvl = Math.max(a.p, b.p);
-      const tol = Math.max(0.0018 * refLvl, 0.25 * atr);
+      const tol = Math.min(0.003 * refLvl, Math.max(0.001 * refLvl, 0.12 * atr));
       if (Math.abs(a.p - b.p) <= tol) {
         let brokenBetween = false;
         for (let m = a.i + 1; m < b.i; m++) {
@@ -2258,7 +2258,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     for (let j = i + 1; j < lows.length; j++) {
       const a = lows[i], b = lows[j];
       const refLvl = Math.min(a.p, b.p);
-      const tol = Math.max(0.0018 * refLvl, 0.25 * atr);
+      const tol = Math.min(0.003 * refLvl, Math.max(0.001 * refLvl, 0.12 * atr));
       if (Math.abs(a.p - b.p) <= tol) {
         let brokenBetween = false;
         for (let m = a.i + 1; m < b.i; m++) {
@@ -2279,10 +2279,10 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     pools.push({ side: 'SSL', kind: 'Swing L', lvl: lows[i].p, confirmIdx: lows[i].i + pivotLR, priority: 1 });
   }
 
-  // 3) PDH / PDL на 1D: позавчерашний (для проверки снятия вчерашней свечой) + вчерашний закрытый (актуальные PDH/PDL на сегодня)
+  // 3) PDH / PDL на 1D: позавчерашний — только для проверки снятия вчерашней свечой; вчерашний закрытый — актуальные PDH/PDL магниты на сегодня
   if (includePrevBar && n >= 2) {
-    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 2].h, confirmIdx: n - 2, priority: 2 });
-    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 2].l, confirmIdx: n - 2, priority: 2 });
+    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 2].h, confirmIdx: n - 2, priority: 2, forSweepOnly: true });
+    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 2].l, confirmIdx: n - 2, priority: 2, forSweepOnly: true });
     pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 1].h, confirmIdx: n - 1, priority: 2 });
     pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 1].l, confirmIdx: n - 1, priority: 2 });
   }
@@ -2362,7 +2362,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
       }
     }
 
-    if (!broken && !everSwept && !everClosedBeyond) {
+    if (!pool.forSweepOnly && !broken && !everSwept && !everClosedBeyond) {
       if (pool.side === 'BSL' && lvl > lp) {
         untouchedBsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lvl - lp) / lp) * 100).toFixed(2)) });
       } else if (pool.side === 'SSL' && lvl < lp) {

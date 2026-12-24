@@ -664,6 +664,34 @@ function parse4hClosedBarsV19_(jsonText) {
   return parseClosedBarsV19_(jsonText, 240);
 }
 
+/**
+ * Извлекает точную цену закрытия предыдущего дневного бара по UTC (00:00 UTC) из закрытых 4H или 1D свечей.
+ * Используется для расчёта дневного % изменения строго как в TradingView (от 00:00 UTC, а не скользящих 24ч).
+ */
+function extractUtcDayRefFromBarsV19_(bars, nowMs) {
+  if (!bars || !bars.length) return 0;
+  const now = nowMs || Date.now();
+  const today00Utc = Math.floor(now / 86400000) * 86400000;
+  for (let i = bars.length - 1; i >= 0; i--) {
+    const b = bars[i];
+    if (b.ts < today00Utc) {
+      if ((today00Utc - b.ts) <= 86400000 && b.c > 0) return b.c;
+      break;
+    }
+  }
+  for (let i = 0; i < bars.length; i++) {
+    if (bars[i].ts === today00Utc && bars[i].o > 0) return bars[i].o;
+  }
+  return 0;
+}
+
+function calcUtcDayChgPctV19_(livePrice, utcRefClose, fallbackRollingChg) {
+  const lp = Number(livePrice || 0);
+  const ref = Number(utcRefClose || 0);
+  if (lp > 0 && ref > 0) return ((lp - ref) / ref) * 100;
+  return Number(fallbackRollingChg || 0);
+}
+
 function calcAtr14V19_(bars) {
   if (!bars || bars.length < 2) return 0;
   const n = Math.min(14, bars.length - 1);
@@ -2364,18 +2392,6 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     ? syncListingDelistingV19_(bx.openSyms, nowStr)
     : { listed: [], delisted: [], changed: false, badge: 'Листинг/делистинг: кэш OPEN (API trading_pairs недоступен)' };
 
-  const liveInfo = writeLiveMarketSheetV19_(ss, tickers, ext, Boolean(forceStyleLive) || listInfo.changed, listInfo);
-  if (listInfo.changed) {
-    try {
-      const mSh = ss.getSheetByName(TAB_MANUAL_V19);
-      const lSh = ss.getSheetByName(TAB_LIVE_V19);
-      if (mSh && lSh) {
-        const symRule = SpreadsheetApp.newDataValidation().requireValueInRange(lSh.getRange('A4:A2500'), true).setAllowInvalid(true).build();
-        mSh.getRange('B2').setDataValidation(symRule);
-      }
-    } catch (ve) {}
-  }
-
   // Проверяем ВСЕ OPEN USDT-фьючерсы Bitunix (только *USDT: Крипто + TradFi, без USDC и Coin-M)
   const candidates = [];
   let btcItem = null;
@@ -2394,10 +2410,14 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const scanList = (cfg.maxScanPairs > 0) ? candidates.slice(0, cfg.maxScanPairs) : candidates.slice();
   if (btcItem && !scanList.some(x => x.sym === 'BTCUSDT')) scanList.unshift(btcItem);
 
-  // Кэш закрытых 4H свечей до закрытия текущей 4H свечи (защита от квоты GAS и таймаута 6 мин)
-  const cur4hOpen = Math.floor(Date.now() / (240 * 60000)) * (240 * 60000);
+  // Кэш закрытых 4H свечей до закрытия текущей 4H свечи + кэш закрытия дневного бара 00:00 UTC (как в TradingView)
+  const nowMs = Date.now();
+  const cur4hOpen = Math.floor(nowMs / (240 * 60000)) * (240 * 60000);
+  const today00Utc = Math.floor(nowMs / 86400000) * 86400000;
   const cacheKey = 'STR4H_V195S_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 100) + '_' + cfg.poiFibMin + '_';
+  const utcRefKey = 'UTC_DAY_REF_V19_' + today00Utc + '_';
   let cachedStates = (!forceKlines) ? (cacheGetChunkedV19_(cacheKey) || {}) : {};
+  let utcRefMap = cacheGetChunkedV19_(utcRefKey) || {};
 
   // Удаляем делистинговые пары из кэша немедленно
   if (bx.openSet) {
@@ -2407,11 +2427,18 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const toFetch = [];
   const fromCache = [];
   scanList.forEach(item => {
-    if (cachedStates[item.sym]) fromCache.push(item);
-    else toFetch.push(item);
+    if (cachedStates[item.sym]) {
+      fromCache.push(item);
+      if (!utcRefMap[item.sym] && cachedStates[item.sym].utcRef > 0) {
+        utcRefMap[item.sym] = cachedStates[item.sym].utcRef;
+      }
+    } else {
+      toFetch.push(item);
+    }
   });
 
   let fetchedOk = 0;
+  let utcRefUpdated = false;
   const batchSize = 25;
   for (let i = 0; i < toFetch.length; i += batchSize) {
     if (Date.now() - t0 > 260000) break;
@@ -2431,10 +2458,16 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
       const item = chunk[j];
       try {
         const bars = parse4hClosedBarsV19_(r.getContentText());
+        const utcRef = extractUtcDayRefFromBarsV19_(bars, nowMs);
+        if (utcRef > 0) {
+          utcRefMap[item.sym] = utcRef;
+          utcRefUpdated = true;
+        }
         const st = extract4hStructureStateV19_(bars, cfg);
         if (item.sym !== 'BTCUSDT' && st.st !== 'ACTIVE' && st.st !== 'WAIT_BOS') {
-          cachedStates[item.sym] = { st: st.st };
+          cachedStates[item.sym] = utcRef > 0 ? { st: st.st, utcRef: utcRef } : { st: st.st };
         } else {
+          if (utcRef > 0) st.utcRef = utcRef;
           cachedStates[item.sym] = st;
         }
         fetchedOk++;
@@ -2446,6 +2479,32 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   if (fetchedOk > 0 || listInfo.delisted.length > 0) {
     const secLeft4h = Math.max(300, Math.min(14400, Math.ceil((cur4hOpen + 240 * 60000 - Date.now()) / 1000) + 60));
     cachePutChunkedV19_(cacheKey, cachedStates, secLeft4h);
+  }
+  if (utcRefUpdated && Object.keys(utcRefMap).length > 0) {
+    const secLeftDay = Math.max(600, Math.min(21600, Math.ceil((today00Utc + 86400000 - Date.now()) / 1000) + 120));
+    cachePutChunkedV19_(utcRefKey, utcRefMap, secLeftDay);
+  }
+
+  // Пересчитываем дневное % изменение строго от закрытия дневного бара 00:00 UTC (как в TradingView)
+  tickers.forEach(t => {
+    if (utcRefMap[t.sym] > 0) {
+      t.chgPct = calcUtcDayChgPctV19_(t.last, utcRefMap[t.sym], t.chgPct);
+    }
+  });
+  if (btcItem && utcRefMap['BTCUSDT'] > 0) {
+    btcItem.chgPct = calcUtcDayChgPctV19_(btcItem.price, utcRefMap['BTCUSDT'], btcItem.chgPct);
+  }
+
+  const liveInfo = writeLiveMarketSheetV19_(ss, tickers, ext, Boolean(forceStyleLive) || listInfo.changed, listInfo);
+  if (listInfo.changed) {
+    try {
+      const mSh = ss.getSheetByName(TAB_MANUAL_V19);
+      const lSh = ss.getSheetByName(TAB_LIVE_V19);
+      if (mSh && lSh) {
+        const symRule = SpreadsheetApp.newDataValidation().requireValueInRange(lSh.getRange('A4:A2500'), true).setAllowInvalid(true).build();
+        mSh.getRange('B2').setDataValidation(symRule);
+      }
+    } catch (ve) {}
   }
 
   const longPoi = [];
@@ -3085,6 +3144,9 @@ function runManualCheckV19_(ss, sh, silent) {
     }
   }
 
+  const utcRefManual = extractUtcDayRefFromBarsV19_(barsByTf['1d'] || [], Date.now()) || extractUtcDayRefFromBarsV19_(barsByTf['4h'] || [], Date.now());
+  if (utcRefManual > 0) chgPct = calcUtcDayChgPctV19_(livePrice, utcRefManual, chgPct);
+
   const ext = fetchExternalVolsV19_(false);
   const card = buildManualCardDataV19_(sym, rawDir, { price: livePrice, chgPct: chgPct, bv24: bv24 }, barsByTf, cfg, ext.map || {}, btcCtxText || 'BTC LuxAlgo: —', null);
   renderManualCardV19_(sh, card, nowStr);
@@ -3103,7 +3165,7 @@ function ensureLiveTabV19_(ss, forceStyle) {
     const hdr = [
       ['📡 РЫНОК BITUNIX LIVE — ВСЕ OPEN USDT-ФЬЮЧЕРСЫ + РЕАЛЬНЫЙ ОБЪЁМ 24Ч (7 БИРЖ: Bitunix, OKX, Gate, Bitget, MEXC, KuCoin, Hyperliquid)', '', '', '', '', '', '', '', '', '', ''],
       ['Загрузка...', '', '', '', '', '', '', '', '', '', ''],
-      ['Тикер', 'Рынок', 'Цена (Live)', 'Изм. 24ч (%)', 'Макс 24ч', 'Мин 24ч', 'Реал. объём 24ч (7 бирж, $)', 'Объём 24ч Bitunix ($)', 'Доля Bitunix (%)', 'Биржи (Реальный объём 24ч)', 'График Bitunix']
+      ['Тикер', 'Рынок', 'Цена (Live)', 'Изм. день UTC (%)', 'Макс 24ч', 'Мин 24ч', 'Реал. объём 24ч (7 бирж, $)', 'Объём 24ч Bitunix ($)', 'Доля Bitunix (%)', 'Биржи (Реальный объём 24ч)', 'График Bitunix']
     ];
     sh.getRange(1, 1, 3, LIVE_COLS_V19).setValues(hdr)
       .setFontFamily('Arial').setFontSize(10).setVerticalAlignment('middle')
@@ -3306,6 +3368,11 @@ function refreshLiveMarketMenuV195() {
   try {
     ss.toast('Обновляю все OPEN пары Bitunix + трекер листинга/делистинга + объём 7 бирж...', '📡 РЫНОК LIVE', 6);
     const bx = fetchBitunixTickersV19_();
+    const today00Utc = Math.floor(Date.now() / 86400000) * 86400000;
+    const utcRefMap = cacheGetChunkedV19_('UTC_DAY_REF_V19_' + today00Utc + '_') || {};
+    bx.tickers.forEach(t => {
+      if (utcRefMap[t.sym] > 0) t.chgPct = calcUtcDayChgPctV19_(t.last, utcRefMap[t.sym], t.chgPct);
+    });
     const ext = fetchExternalVolsV19_(true);
     const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
     const nowStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');

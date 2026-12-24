@@ -501,8 +501,8 @@
           <option value="Крипто">Крипто</option>
           <option value="TradFi">TradFi</option>
         </select>
-        <select id="fMove" class="f-select" title="Движение за 24ч">
-          <option value="all">24ч: Все</option>
+        <select id="fMove" class="f-select" title="Движение за день UTC (от закрытия 00:00 UTC, как в TradingView)">
+          <option value="all">День UTC: Все</option>
           <option value="up">Растут (&gt;0%)</option>
           <option value="down">Падают (&lt;0%)</option>
           <option value="big">Сильные (|Δ|≥5%)</option>
@@ -514,7 +514,7 @@
     <div class="col-hdr">
       <span title="Клик по флажку: Посмотреть → Лонг → Шорт → Убрать">⚑</span>
       <span class="sort-btn" data-sort="sym">Инструмент</span>
-      <span class="sort-btn right" data-sort="chg">Изм. %</span>
+      <span class="sort-btn right" data-sort="chg" title="Изм. % от закрытия дневного бара 00:00 UTC (как в TradingView)">Изм. %</span>
       <span class="sort-btn right active" data-sort="vol">Объём</span>
     </div>
 

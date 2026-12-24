@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 37;
+const TOTAL = 38;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -552,6 +552,37 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(unpacked.waitBos[0].sym, 'SOLUSDT');
   assert.strictEqual(unpacked.waitBos[0].dir, 'SHORT');
   pass('Sidebar wait_bos & wait_poi filter + compact pipeline packing verified');
+}
+
+// 38. Расчёт дневного % изменения строго от закрытия дневного бара 00:00 UTC (как в TradingView) + UTC-закрытие 1D
+{
+  const DAY_MS = 86400000;
+  const H4_MS = 4 * 3600000;
+  const today00 = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+  // 1) 4H свечи: последняя закрытая свеча вчера (20:00 UTC) имеет close = 100, сегодняшняя (00:00 UTC) open = 100.1
+  const bars4h = [
+    { ts: today00 - 2 * H4_MS, o: 96, h: 99, l: 95, c: 98 },
+    { ts: today00 - H4_MS, o: 98, h: 101, l: 97, c: 100 },
+    { ts: today00, o: 100.1, h: 104, l: 99.5, c: 103 }
+  ];
+  const ref4h = ctx.extractUtcDayRefFromBarsV19_(bars4h, today00 + 5 * 3600000);
+  assert.strictEqual(ref4h, 100, 'Ожидали закрытие 20:00–00:00 UTC = 100');
+  const pct = ctx.calcUtcDayChgPctV19_(102.75, ref4h, -1.5);
+  assert(Math.abs(pct - 2.75) < 1e-6, 'Ожидали +2.75% от 00:00 UTC, получили ' + pct);
+
+  // 2) parseClosedBarsV19_ для 1D строго отбрасывает незакрытый текущий дневной бар (>= 00:00 UTC)
+  const raw1d = JSON.stringify({
+    code: 0,
+    data: [
+      { time: today00 - DAY_MS, open: 95, high: 101, low: 94, close: 100 },
+      { time: today00, open: 100, high: 105, low: 99, close: 103 }
+    ]
+  });
+  const closed1d = ctx.parseClosedBarsV19_(raw1d, 1440);
+  assert.strictEqual(closed1d.length, 1, 'Текущий незакрытый UTC 1D бар должен отбрасываться');
+  assert.strictEqual(closed1d[0].c, 100);
+  assert.strictEqual(ctx.extractUtcDayRefFromBarsV19_(closed1d, today00 + 3600000), 100);
+  pass('UTC 00:00 daily bar close & TradingView-style daily % change verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

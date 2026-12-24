@@ -60,7 +60,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
 
 // Тест 3: Слом защищённого HL -> BROKEN
 {
-  const bars = buildBarsFromPivots([100, 120, 110, 140, 125, 170], 10, 0.8);
+  const bars = buildBarsFromPivots([100, 120, 110, 140, 125, 170, 152], 10, 0.8);
   const res = ctx.analyze4hLuxAlgoV19_(bars, 120, cfg);
   assert.strictEqual(res.status, 'BROKEN', 'Ожидался BROKEN при пробое HL, получено: ' + JSON.stringify(res));
   console.log('PASS [3/4] Broken HL rejected:', res.reason);

@@ -33,8 +33,8 @@ const KEEP_TABS_V19 = [
 
 const POI_COLS_V19 = 11;
 const LIVE_COLS_V19 = 11;
-const MANUAL_COLS_V19 = 8;
-const MANUAL_CARD_ROWS_V19 = 21;
+const MANUAL_COLS_V19 = 7;
+const MANUAL_CARD_ROWS_V19 = 18;
 
 const TRADFI_SET_V19 = {
   XAU: 1, XAG: 1, SPY: 1, QQQ: 1, IWM: 1, TLT: 1, GLD: 1, SLV: 1,
@@ -1886,6 +1886,8 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     sweep: sw.sweep || intr.sweep || null,
     subDir: subDir,
     subStatus: subStatus,
+    subLastTag: intr.lastTag,
+    subLastLvl: intr.lastTagLvl,
     subRangeStr: (intr.strongLvl && intr.weakLvl) ? (fmtPriceV19_(intr.strongLvl) + ' → ' + fmtPriceV19_(intr.weakLvl)) : '—',
     minorDir: minorDir,
     minorEvent: minorEvent,
@@ -2064,6 +2066,63 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     ? ('🔥 Свежий BOS: ' + freshBosTfs.map(r => r.label + ' ' + (r.freshBosDir === 'LONG' ? '↑' : '↓') + ' @ ' + fmtPriceV19_(r.freshBosLvl)).join(', '))
     : '';
 
+  // Понятные подписи на простом русском языке (без технического жаргона)
+  const dirWordRu = (d) => d === 'LONG' ? 'вверх' : (d === 'SHORT' ? 'вниз' : 'вбок');
+  w1.roleHuman = w1.isRange
+    ? ('📦 Неделя в боковике (' + w1.rangePosPct + '% от низа)')
+    : (w1.dir === 'NONE' ? 'Нет данных' : ('Недельный фон: идёт ' + dirWordRu(w1.dir) + ' (откат ' + w1.retracePct + '%)'));
+
+  if (d1IsRange) {
+    d1.roleHuman = '📦 День в боковике уже ' + d1.boxAge + ' дн. (ждём выход из границ)';
+  } else if (d1.dir === 'NONE') {
+    d1.roleHuman = 'Нет чёткого дневного тренда';
+  } else if (w1.dir !== 'NONE' && !w1.isRange && d1.dir !== w1.dir) {
+    d1.roleHuman = '⚠️ День идёт против недели (коррекция)';
+  } else {
+    d1.roleHuman = d1.inPoi
+      ? ('✅ Главный тренд ' + dirWordRu(d1.dir) + ' — цена в зоне отката!')
+      : ('✅ Главный тренд ' + dirWordRu(d1.dir) + ' (ждём откат в зону)');
+  }
+
+  if (d1IsRange) {
+    h4.roleHuman = h4.isRange ? '📦 4H тоже в боковике внутри дня' : ('📦 Локальная волна ' + dirWordRu(h4.dir) + ' внутри дневного боковика');
+  } else if (h4.isRange) {
+    h4.roleHuman = '📦 4H в боковике (' + h4.boxAge + ' св.) — ждём выход ' + dirWordRu(d1.dir);
+  } else if (h4.dir === 'NONE') {
+    h4.roleHuman = 'Нет чёткого 4H тренда';
+  } else if (h4FakeBos) {
+    h4.roleHuman = '⚠️ Откат против дневного тренда (риск ложного пробоя)';
+  } else if (d1.dir !== 'NONE' && h4.dir !== d1.dir) {
+    h4.roleHuman = '⚠️ 4H идёт против дня (ждём разворот)';
+  } else {
+    h4.roleHuman = h4.inPoi ? '✅ 4H совпадает с днём — цена в зоне отката!' : ('✅ 4H совпадает с днём (откат ' + h4.retracePct + '%)');
+  }
+
+  if (d1IsRange) {
+    h1.roleHuman = h1.isRange ? '📦 1H в боковике' : ('📦 Локально ' + dirWordRu(h1.dir) + ' внутри дневного боковика');
+    m15.roleHuman = m15.isRange ? '📦 15m в боковике (шум)' : ('📦 Микро-движение ' + dirWordRu(m15.dir) + ' внутри боковика');
+  } else if (!inHtfPoi) {
+    h1.roleHuman = h1FakeBos ? ('⏸ Идёт против старшего тренда (ждём зону на 1D/4H)') : '⏸ Ждём откат цены в зону 1D/4H';
+    m15.roleHuman = '⏸ Ждём откат в зону 1D/4H (сейчас шум)';
+  } else {
+    h1.roleHuman = h1.isRange ? '📦 1H в боковике — ждём выход' : ((h1.dir === htfDir || h1.subDir === htfDir) ? ('✅ 1H подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 1H ' + dirWordRu(htfDir)));
+    m15.roleHuman = m15.isRange ? '📦 15m в боковике — ждём выход' : ((m15.dir === htfDir || m15.minorDir === htfDir) ? ('✅ 15m подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 15m ' + dirWordRu(htfDir)));
+  }
+
+  let masterHuman = '⚪ Нет чёткого тренда';
+  if (d1IsRange) masterHuman = '📦 ' + labelSym + ': Дневной боковик (' + d1.rangePosPct + '% от низа)';
+  else if (h4FakeBos) masterHuman = '⚠️ 4H откатывает против дневного тренда (' + d1.dir + ')';
+  else if (inHtfPoi && ltfStatus === 'ACTIVE_CONFIRMED') masterHuman = (htfDir === 'LONG' ? '🟢 ' : '🔴 ') + 'Все таймфреймы смотрят ' + dirWordRu(htfDir) + ' и цена в зоне!';
+  else if (inHtfPoi) masterHuman = '🎯 Цена в старшей зоне (' + htfDir + ') — ждём подтверждение на 1H/15m';
+  else if (h4.dir === htfDir && htfDir !== 'NONE') masterHuman = '⏳ 1D и 4H смотрят ' + dirWordRu(htfDir) + ', но цена ещё вне зоны отката';
+  else if (d1.dir !== 'NONE') masterHuman = '⏳ День ' + dirWordRu(d1.dir) + ', а 4H пока ' + (h4.isRange ? 'в боковике' : dirWordRu(h4.dir));
+
+  let ltfHuman = '⏸ Младшие (1H/15m) пока не важны — ждём цену в старшей зоне';
+  if (d1IsRange) ltfHuman = '📦 Дневной боковик: смотрим только края коробки или выход из неё';
+  else if (ltfStatus === 'ACTIVE_CONFIRMED') ltfHuman = '✅ 1H и 15m уже подтверждают старший тренд ' + dirWordRu(htfDir);
+  else if (ltfStatus === 'ACTIVE_PARTIAL') ltfHuman = '⏳ Частичное подтверждение на 1H/15m';
+  else if (ltfStatus === 'ACTIVE_WAIT_CHOCH') ltfHuman = '⏳ Цена в зоне — ждём слом на 1H/15m ' + dirWordRu(htfDir);
+
   return {
     htfDir: htfDir,
     inHtfPoi: inHtfPoi,
@@ -2072,8 +2131,10 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     h1FakeBos: h1FakeBos,
     ltfStatus: ltfStatus,
     ltfBadge: ltfBadge,
+    ltfHuman: ltfHuman,
     masterCode: masterCode,
     masterBadge: masterBadge,
+    masterHuman: masterHuman,
     masterBg: masterBg,
     masterFc: masterFc,
     shortCtx: shortCtx,
@@ -2107,76 +2168,169 @@ function fetchBtcMtfChainV19_(livePrice, cfg) {
   return fetchSymbolMtfChainV19_('BTCUSDT', livePrice, cfg);
 }
 
+/**
+ * Единый форматтер строки MTF (1W → 15m) простым русским языком (7 колонок, без жаргона StructPro / Int LONG).
+ * Используется одновременно в «🎯 ПРОВЕРКА ВХОДА» и «₿ BTC 4H (Структура + POI)».
+ */
+function formatMtfRowHumanV19_(r, idx) {
+  const tfLabels = ['1W · Неделя', '1D · День', '4H · 4 часа', '1H · 1 час', '15m · 15 мин'];
+  const rowBg = (idx % 2 === 1) ? '#F8FAFC' : '#FFFFFF';
+  const bgs = [ '#E2E8F0', '#F1F5F9', rowBg, rowBg, rowBg, rowBg, rowBg ];
+  const fcs = [ '#0F172A', '#475569', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A' ];
+  const weights = [ 'bold', 'bold', 'normal', 'normal', 'normal', 'normal', 'normal' ];
+  const tfLabel = tfLabels[idx] || (r && (r.label || String(r.tf || '').toUpperCase())) || '—';
+
+  if (!r) {
+    return { vals: [tfLabel, '—', '—', '—', '—', '—', '—'], bgs: bgs, fcs: fcs, weights: weights };
+  }
+
+  // 2. Главный тренд
+  let dirTxt = '⚪ Нет тренда';
+  if (r.isRange) {
+    dirTxt = '📦 Боковик';
+    bgs[1] = '#E0E7FF'; fcs[1] = '#3730A3';
+  } else if (r.dir === 'LONG') {
+    dirTxt = '🟢 Вверх (LONG)';
+    bgs[1] = '#DCFCE7'; fcs[1] = '#166534';
+  } else if (r.dir === 'SHORT') {
+    dirTxt = '🔴 Вниз (SHORT)';
+    bgs[1] = '#FEE2E2'; fcs[1] = '#991B1B';
+  }
+
+  // 3. Где сейчас цена
+  let posTxt = '—';
+  if (r.isRange && r.boxLo != null && r.boxHi != null) {
+    const posWord = (r.rangePosPct >= 75) ? 'у верха' : (r.rangePosPct <= 25 ? 'у низа' : 'в середине');
+    posTxt = 'Коробка ' + fmtPriceV19_(r.boxLo) + ' – ' + fmtPriceV19_(r.boxHi) + ' · ' + posWord + ' (' + r.rangePosPct + '%)';
+  } else if (r.strongLvl != null && r.weakLvl != null) {
+    const zWord = (r.retracePct >= 50 && r.retracePct <= 88) ? 'зона отката' : (r.retracePct < 50 ? 'у края импульса' : 'глубокий откат');
+    posTxt = fmtPriceV19_(r.strongLvl) + ' → ' + fmtPriceV19_(r.weakLvl) + ' · откат ' + r.retracePct + '% (' + zWord + ')';
+  }
+
+  // 4. Что случилось (пробой / боковик)
+  let evTxt = '—';
+  if (r.isRange) {
+    evTxt = 'Стоим в боковике ' + (r.boxAge || 0) + ' св.';
+  } else if (r.isFreshBos) {
+    const agoTxt = (r.freshBosAgo === 0) ? 'только что!' : (r.freshBosAgo + ' св. назад');
+    evTxt = '🔥 Свежий пробой ' + (r.freshBosDir === 'LONG' ? '↑ вверх' : '↓ вниз') + ' за ' + fmtPriceV19_(r.freshBosLvl) + ' (' + agoTxt + ')';
+    bgs[3] = (r.freshBosDir === 'LONG') ? '#86EFAC' : '#FCA5A5';
+    fcs[3] = (r.freshBosDir === 'LONG') ? '#14532D' : '#7F1D1D';
+    weights[3] = 'bold';
+  } else if (r.lastEvent && r.lastEvent !== 'NONE') {
+    const evWord = (r.lastEvent === 'CHOCH') ? 'Разворот' : 'Пробой';
+    const arrow = (r.biasDir === 'LONG') ? '↑' : '↓';
+    const lvlStr = r.lastEventLvl ? (' ' + fmtPriceV19_(r.lastEventLvl)) : '';
+    const agoStr = (r.barsSinceEvent != null) ? (' (' + r.barsSinceEvent + ' св. назад)') : '';
+    const qStr = (r.hasDisp && r.hasFvg) ? ' · сильный импульс' : ((!r.hasDisp && !r.hasFvg) ? ' · слабый пробой' : '');
+    evTxt = evWord + ' ' + arrow + lvlStr + agoStr + qStr;
+  } else if (r.reason) {
+    evTxt = r.reason;
+  }
+  if (r.sweep && r.sweep.lvl != null) {
+    evTxt += ' · ⚡ сняли стопы у ' + fmtPriceV19_(r.sweep.lvl);
+  }
+
+  // 5. Куда идёт внутри (понятная замена колонки «Субструктура / Минор»)
+  let innerTxt = 'Спокойно (нет слома)';
+  if (r.subDir && r.subDir !== 'NONE' && r.subLastTag && r.subLastTag !== 'NONE') {
+    const arr = (r.subDir === 'LONG') ? '↑ вверх' : '↓ вниз';
+    const tagWord = (r.subLastTag === 'CHOCH') ? 'слом' : 'пробой';
+    const lvlPart = r.subLastLvl ? (' ' + fmtPriceV19_(r.subLastLvl)) : '';
+    if (r.isRange) {
+      innerTxt = 'Внутри боковика: тянет ' + arr + ' (' + tagWord + lvlPart + ')';
+    } else if (r.subDir === r.biasDir) {
+      innerTxt = 'Идёт по тренду ' + arr + ' (' + tagWord + lvlPart + ')';
+    } else {
+      innerTxt = 'Откат ' + arr + ' против тренда (' + tagWord + lvlPart + ')';
+    }
+  }
+
+  // 6. Зоны интереса (OB / FVG)
+  const hasOb = Boolean(r.obStr && r.obStr !== 'Нет');
+  const hasFvg = Boolean(r.fvgStr && r.fvgStr !== 'Нет');
+  const zParts = [];
+  if (hasOb) zParts.push('OB: ' + r.obStr);
+  if (hasFvg) zParts.push('FVG: ' + r.fvgStr);
+  const poiTxt = (r.inPoi ? '✅ Цена в зоне! ' : '') + (zParts.length ? zParts.join(' | ') : 'Нет активных зон');
+  if (r.inPoi) {
+    bgs[5] = '#DCFCE7'; fcs[5] = '#166534'; weights[5] = 'bold';
+  }
+
+  // 7. Что это значит
+  const roleTxt = r.roleHuman || r.role || '—';
+  if (roleTxt.indexOf('⚠️') >= 0) {
+    bgs[6] = '#FEF3C7'; fcs[6] = '#92400E'; weights[6] = 'bold';
+  } else if (roleTxt.indexOf('📦') >= 0) {
+    bgs[6] = '#E0E7FF'; fcs[6] = '#3730A3'; weights[6] = 'bold';
+  } else if (roleTxt.indexOf('✅') >= 0) {
+    bgs[6] = '#DCFCE7'; fcs[6] = '#166534'; weights[6] = 'bold';
+  } else if (roleTxt.indexOf('⏸') >= 0) {
+    bgs[6] = '#F1F5F9'; fcs[6] = '#64748B';
+  }
+
+  return {
+    vals: [tfLabel, dirTxt, posTxt, evTxt, innerTxt, poiTxt, roleTxt],
+    bgs: bgs,
+    fcs: fcs,
+    weights: weights
+  };
+}
+
 // ===================== ВКЛАДКА №1: «₿ BTC 4H (Структура + POI)» =====================
 function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   let sh = ss.getSheetByName(TAB_BTC_V19);
   if (!sh) sh = ss.insertSheet(TAB_BTC_V19, 0);
-  const NCOLS = 8;
-  safeClearSheetV19_(sh, 17, NCOLS);
+  const NCOLS = 7;
+  safeClearSheetV19_(sh, 15, NCOLS);
 
   const price = btcItem ? btcItem.price : 0;
   const chg24 = btcItem ? btcItem.chgPct : 0;
   const vol7 = btcItem ? btcItem.totalVol24 : 0;
 
   const mtf = btcMtf || {
-    masterBadge: '⚪ НЕТ ДАННЫХ MTF BTC', masterBg: '#F1F5F9', masterFc: '#475569',
-    htfDir: 'NONE', ltfBadge: '—', rows: [], byTf: {}
+    masterBadge: '⚪ Нет данных BTC', masterHuman: '⚪ Нет данных BTC',
+    masterBg: '#F1F5F9', masterFc: '#475569',
+    htfDir: 'NONE', ltfStatus: 'NONE', ltfBadge: '—', ltfHuman: '—', rows: [], byTf: {}
   };
-  const w1 = mtf.byTf['1w'] || {}, d1 = mtf.byTf['1d'] || {}, h4 = mtf.byTf['4h'] || {};
 
-  const d1SumTxt = d1.isRange ? ('📦 БОКОВИК [' + fmtPriceV19_(d1.boxLo) + '–' + fmtPriceV19_(d1.boxHi) + '] ' + d1.rangePosPct + '%') : ((d1.dir || '—') + ' (' + (d1.zone || '—') + ' ' + (d1.retracePct != null ? d1.retracePct + '%' : '—') + ')');
-  const htfSummary = '1W: ' + (w1.isRange ? '📦 БОКОВИК' : (w1.dir || '—')) + ' (' + (w1.retracePct != null ? w1.retracePct + '%' : '—') + ') · 1D: ' + d1SumTxt;
-  const h4Summary = h4.role || '—';
+  const mainVerdict = mtf.masterHuman || mtf.masterBadge || '—';
+  const ltfVerdict = (mtf.ltfHuman || mtf.ltfBadge || '—') + (mtf.freshBosBadge ? (' | ' + mtf.freshBosBadge) : '');
 
   const rows = [
-    ['₿ ВОРОНКА BTCUSDT — STRUCTPRO + LUXALGO MTF (1W → 1D → 4H → 1H → 15m) · БОКОВИК / SWING / FAKE BOS (' + VERSION_V19 + ')', '', '', '', '', '', '', ''],
-    ['Обновлено: ' + nowStr + ' (' + sec + 'с) | Цена LIVE: ' + fmtPriceV19_(price) + ' (' + (chg24 >= 0 ? '+' : '') + Number(chg24 || 0).toFixed(2) + '%) | Объём 24ч (7 бирж): ' + fmtVolV19_(vol7), '', '', '', '', '', '', ''],
-    ['ИТОГОВЫЙ СТАТУС СВЯЗКИ BTC (TOP-DOWN)', '', 'Главный Bias (1W / 1D)', '', 'Статус 4H против 1D (Боковик / Fake BOS)', '', 'Статус LTF (1H / 15m)', ''],
-    [mtf.masterBadge, '', htfSummary, '', h4Summary, '', mtf.ltfBadge, ''],
-    ['📊 МАТРИЦА СТРУКТУРЫ BTCUSDT ОТ СТАРШЕГО К МЛАДШЕМУ ТФ (STRUCTPRO ATR-SWING · БОКОВИК · INTERNAL / MINOR)', '', '', '', '', '', '', ''],
-    ['ТФ', 'Слой StructPro', 'Режим / Структура', 'Диапазон (Strong→Weak или [RL–RH] · Pos%)', 'Последний слом / Свип / Метрики', 'Субструктура / Минор', 'Зоны POI (OB / FVG)', 'Роль в связке (Top-Down)']
+    ['₿ BTCUSDT — ПОНЯТНАЯ КАРТИНА ПО ТАЙМФРЕЙМАМ (1W → 15m) И ЗОНЫ 4H (' + VERSION_V19 + ')', '', '', '', '', '', ''],
+    ['Обновлено: ' + nowStr + ' (' + sec + 'с) | Цена LIVE: ' + fmtPriceV19_(price) + ' (' + (chg24 >= 0 ? '+' : '') + Number(chg24 || 0).toFixed(2) + '%) | Объём 24ч (7 бирж): ' + fmtVolV19_(vol7), '', '', '', '', '', ''],
+    ['ГЛАВНЫЙ ИТОГ ПО BTC (СТАРШИЕ ТФ)', '', '', 'ЧТО ДЕЛАЮТ МЛАДШИЕ ТФ (1H / 15m)', '', '', ''],
+    [mainVerdict, '', '', ltfVerdict, '', '', ''],
+    ['📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ BTCUSDT (ОТ НЕДЕЛИ К 15 МИНУТАМ)', '', '', '', '', '', ''],
+    ['Таймфрейм', 'Главный тренд', 'Где сейчас цена', 'Что случилось (пробой / боковик)', 'Куда идёт внутри', 'Зоны интереса (OB / FVG)', 'Что это значит']
   ];
 
-  (mtf.rows || []).forEach(r => {
-    const dirTxt = r.isRange ? '📦 БОКОВИК' : ((r.dir === 'LONG') ? '🟢 LONG' : (r.dir === 'SHORT' ? '🔴 SHORT' : '⚪ НЕТ'));
-    const rangeTxt = r.rangeStr ? (r.rangeStr + ' | ' + r.retracePct + '% (' + r.zone + ')') : '—';
-    const evParts = [];
-    if (r.isRange) {
-      evParts.push('Боковик ' + r.boxAge + 'б (score ' + r.rangeScore + '/5)');
-      evParts.push('CHOP ' + r.chop14 + ' · ER ' + r.er14);
-    } else if (r.isFreshBos) {
-      const agoTxt = (r.freshBosAgo === 0) ? 'только что!' : (r.freshBosAgo + ' бар. назад');
-      evParts.push('🔥 НОВЫЙ BOS ' + (r.freshBosDir === 'LONG' ? '↑' : '↓') + ' @ ' + fmtPriceV19_(r.freshBosLvl) + ' (' + agoTxt + ')');
-      if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
-      else if (r.hasDisp) evParts.push('Disp');
-      else if (r.hasFvg) evParts.push('FVG');
-    } else if (r.lastEvent && r.lastEvent !== 'NONE') {
-      const lvlStr = r.lastEventLvl ? (' @ ' + fmtPriceV19_(r.lastEventLvl)) : '';
-      evParts.push(r.lastEvent + lvlStr + ' (' + (r.barsSinceEvent != null ? r.barsSinceEvent + ' бар.' : '') + ')');
-      if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
-      else if (r.hasDisp) evParts.push('Disp');
-      else if (r.hasFvg) evParts.push('FVG');
-      else evParts.push('⚠️ слабый (без Disp/FVG)');
-    }
-    if (r.sweep) evParts.push('⚡ ' + r.sweep.type + ' @ ' + fmtPriceV19_(r.sweep.lvl));
-    const evTxt = evParts.length ? evParts.join(' · ') : (r.reason || '—');
-    const subTxt = (r.tf === '15m' || r.tf === '1h')
-      ? ((r.subStatus || '—') + ' | ' + (r.minorEvent || '—'))
-      : (r.subStatus || '—');
-    const poiTxt = (r.inPoi ? '✅ В POI | ' : '') + 'OB: ' + (r.obStr || 'Нет') + ' | FVG: ' + (r.fvgStr || 'Нет');
-    rows.push([r.label || r.tf.toUpperCase(), r.layer || '', dirTxt, rangeTxt, evTxt, subTxt, poiTxt, r.role || '—']);
-  });
+  const mtfFormatted = [];
+  for (let idx = 0; idx < 5; idx++) {
+    const r = (mtf.rows && mtf.rows[idx]) ? mtf.rows[idx] : null;
+    const f = formatMtfRowHumanV19_(r, idx);
+    mtfFormatted.push(f);
+    rows.push(f.vals);
+  }
 
-  // Блок 4H LuxAlgo (5 свингов) для сверки с воронками альткоинов
-  let luxBadge = '⚪ ЗАПИЛ / НЕТ 5 СВИНГОВ';
-  if (btcRes.status === 'IN_POI') luxBadge = (btcRes.dir === 'LONG' ? '🟢 В ЗОНЕ POI (4H LONG)' : '🔴 В ЗОНЕ POI (4H SHORT)');
-  else if (btcRes.status === 'STRUCT_WAIT_POI') luxBadge = '⏳ 4H ' + btcRes.dir + ' — ЖДЁМ ОТКАТ В POI (' + btcRes.retracePct + '%)';
-  else if (btcRes.status === 'STRUCT_WAIT_BOS') luxBadge = '⏳ 4H ' + btcRes.dir + ' — ОТБОЙ ОТ POI, ЖДЁМ BOS';
-  else if (btcRes.status === 'BROKEN') luxBadge = '❌ СЛОМ 4H СТРУКТУРЫ';
+  // Компактный блок 4H (5 свингов) для сверки с воронками альткоинов
+  let luxBadge = '⚪ Боковик / нет 5 свингов';
+  if (btcRes.status === 'IN_POI') luxBadge = (btcRes.dir === 'LONG' ? '🟢 В зоне отката (4H LONG)' : '🔴 В зоне отката (4H SHORT)');
+  else if (btcRes.status === 'STRUCT_WAIT_POI') luxBadge = '⏳ 4H ' + btcRes.dir + ' — ждём откат (' + btcRes.retracePct + '%)';
+  else if (btcRes.status === 'STRUCT_WAIT_BOS') luxBadge = '⏳ 4H ' + btcRes.dir + ' — ждём новый пробой (BOS)';
+  else if (btcRes.status === 'BROKEN') luxBadge = '❌ Слом 4H структуры';
 
-  rows.push(['🔎 СВЕРКА С 4H LUXALGO (5 СВИНГОВ + ANTI-CHOP, ЕДИНЫЙ ДВИЖОК С АЛЬТКОИНАМИ)', '', '', '', '', '', '', '']);
-  rows.push(['Статус 4H LuxAlgo', luxBadge, 'Причина / Детали', btcRes.reason || '—', 'Чистота (Anti-Chop)', btcRes.eff ? btcRes.eff.toFixed(2) + ' (≥' + cfg.minEff + ')' : '—', 'Инвалидация 4H', btcRes.invLvl ? fmtPriceV19_(btcRes.invLvl) + ' (' + (btcRes.distInvPct || 0) + '%)' : '—']);
-  rows.push(['5 свингов 4H', btcRes.chain || '—', '', '', '4H OTE (' + cfg.poiFibMin + '–' + cfg.poiFibMax + '%)', btcRes.oteZoneStr || '—', '4H OB / FVG', 'OB: ' + (btcRes.obZoneStr || 'Нет') + ' | FVG: ' + (btcRes.fvgZoneStr || 'Нет')]);
+  rows.push(['🔎 СВЕРКА С 4H ВОРОНКОЙ (5 СВИНГОВ + ЗОНЫ ОТКАТА)', '', '', '', '', '', '']);
+  rows.push([
+    'Статус 4H', luxBadge, 'Пояснение', btcRes.reason || '—',
+    'Уровень слома 4H', btcRes.invLvl ? (fmtPriceV19_(btcRes.invLvl) + ' (до слома ' + (btcRes.distInvPct || 0) + '%)') : '—',
+    'Чистота: ' + (btcRes.eff ? btcRes.eff.toFixed(2) : '—') + ' (≥' + cfg.minEff + ')'
+  ]);
+  rows.push([
+    'Зона отката Fib', btcRes.oteZoneStr || '—', '4H OB', btcRes.obZoneStr || 'Нет',
+    '4H FVG', btcRes.fvgZoneStr || 'Нет', 'Диапазон Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '%'
+  ]);
 
   sh.getRange(1, 1, rows.length, NCOLS).setValues(rows)
     .setFontFamily('Arial').setFontSize(9.5).setVerticalAlignment('middle')
@@ -2184,68 +2338,51 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
     .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
 
   sh.getRange(1, 1, 1, NCOLS).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11);
-  sh.getRange(2, 1, 1, 7).merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold').setFontSize(9.5);
-  const btcLink = SpreadsheetApp.newRichTextValue().setText('📈 График BTCUSDT Bitunix').setLinkUrl('https://www.bitunix.com/contract-trade/BTCUSDT').build();
-  sh.getRange(2, 8).setBackground('#EFF6FF').setHorizontalAlignment('center').setRichTextValue(btcLink);
+  sh.getRange(2, 1, 1, 6).merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold').setFontSize(9.5);
+  const btcLink = SpreadsheetApp.newRichTextValue().setText('📈 График BTCUSDT').setLinkUrl('https://www.bitunix.com/contract-trade/BTCUSDT').build();
+  sh.getRange(2, 7).setBackground('#EFF6FF').setHorizontalAlignment('center').setRichTextValue(btcLink);
 
-  // Верхние 4 карточки вердикта (строки 3–4)
-  sh.getRange(3, 1, 1, 2).merge(); sh.getRange(3, 3, 1, 2).merge(); sh.getRange(3, 5, 1, 2).merge(); sh.getRange(3, 7, 1, 2).merge();
+  // Верхние 2 карточки вердикта (строки 3–4)
+  sh.getRange(3, 1, 1, 3).merge(); sh.getRange(3, 4, 1, 4).merge();
   sh.getRange(3, 1, 1, NCOLS).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
-  sh.getRange(4, 1, 1, 2).merge().setBackground(mtf.masterBg).setFontColor(mtf.masterFc).setFontWeight('bold').setHorizontalAlignment('center');
-  sh.getRange(4, 3, 1, 2).merge().setBackground(d1.isRange ? '#E0E7FF' : '#F8FAFC').setFontColor(d1.isRange ? '#3730A3' : '#0F172A').setFontWeight('bold').setHorizontalAlignment('center');
-  sh.getRange(4, 5, 1, 2).merge().setBackground(mtf.h4FakeBos ? '#FEF3C7' : (d1.isRange ? '#E0E7FF' : '#F8FAFC')).setFontColor(mtf.h4FakeBos ? '#92400E' : (d1.isRange ? '#3730A3' : '#0F172A')).setFontWeight('bold').setHorizontalAlignment('center');
-  sh.getRange(4, 7, 1, 2).merge().setBackground(mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : '#F8FAFC')).setFontWeight('bold').setHorizontalAlignment('center');
+  sh.getRange(4, 1, 1, 3).merge().setBackground(mtf.masterBg || '#F1F5F9').setFontColor(mtf.masterFc || '#475569').setFontWeight('bold').setHorizontalAlignment('center');
+  const ltfBg = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : (mtf.freshBosBadge ? '#FEF08A' : '#F8FAFC'));
+  const ltfFc = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : (mtf.freshBosBadge ? '#854D0E' : '#0F172A'));
+  sh.getRange(4, 4, 1, 4).merge().setBackground(ltfBg).setFontColor(ltfFc).setFontWeight('bold').setHorizontalAlignment('center');
 
   // Матрица 5 ТФ (строки 5–11)
   sh.getRange(5, 1, 1, NCOLS).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10);
   sh.getRange(6, 1, 1, NCOLS).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
 
   const tfStartRow = 7;
-  (mtf.rows || []).forEach((r, idx) => {
-    const rn = tfStartRow + idx;
-    const rowBg = (idx % 2 === 1) ? '#F8FAFC' : '#FFFFFF';
-    sh.getRange(rn, 1, 1, NCOLS).setBackground(rowBg);
-    sh.getRange(rn, 1).setFontWeight('bold').setHorizontalAlignment('center').setBackground('#E2E8F0');
-    sh.getRange(rn, 2).setHorizontalAlignment('center').setFontWeight('bold');
-    sh.getRange(rn, 3).setHorizontalAlignment('center').setFontWeight('bold')
-      .setBackground(r.isRange ? '#E0E7FF' : (r.dir === 'LONG' ? '#DCFCE7' : (r.dir === 'SHORT' ? '#FEE2E2' : '#F1F5F9')))
-      .setFontColor(r.isRange ? '#3730A3' : (r.dir === 'LONG' ? '#166534' : (r.dir === 'SHORT' ? '#991B1B' : '#475569')));
-    if (r.isFreshBos) {
-      sh.getRange(rn, 5)
-        .setBackground(r.freshBosDir === 'LONG' ? '#86EFAC' : '#FCA5A5')
-        .setFontColor(r.freshBosDir === 'LONG' ? '#14532D' : '#7F1D1D')
-        .setFontWeight('bold');
-    }
-    if (r.inPoi) sh.getRange(rn, 7).setBackground('#DCFCE7').setFontColor('#166534').setFontWeight('bold');
-    if (String(r.role || '').indexOf('FAKE BOS') >= 0) sh.getRange(rn, 8).setBackground('#FEF3C7').setFontColor('#92400E').setFontWeight('bold');
-    else if (String(r.role || '').indexOf('📦') >= 0) sh.getRange(rn, 8).setBackground('#E0E7FF').setFontColor('#3730A3').setFontWeight('bold');
-    else if (String(r.role || '').indexOf('✅') >= 0) sh.getRange(rn, 8).setBackground('#DCFCE7').setFontColor('#166534').setFontWeight('bold');
-    else if (String(r.role || '').indexOf('⏸') >= 0) sh.getRange(rn, 8).setBackground('#F1F5F9').setFontColor('#64748B');
-  });
+  sh.getRange(tfStartRow, 1, 5, NCOLS)
+    .setBackgrounds(mtfFormatted.map(x => x.bgs))
+    .setFontColors(mtfFormatted.map(x => x.fcs))
+    .setFontWeights(mtfFormatted.map(x => x.weights));
+  sh.getRange(tfStartRow, 1, 5, 2).setHorizontalAlignment('center');
 
-  // Блок сверки 4H LuxAlgo
-  const luxHdrRow = tfStartRow + (mtf.rows || []).length;
+  // Блок сверки 4H
+  const luxHdrRow = tfStartRow + 5;
   sh.getRange(luxHdrRow, 1, 1, NCOLS).merge().setBackground('#334155').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(9.5);
   sh.getRange(luxHdrRow + 1, 1).setBackground('#F8FAFC').setFontWeight('bold');
   sh.getRange(luxHdrRow + 1, 3).setBackground('#F8FAFC').setFontWeight('bold');
   sh.getRange(luxHdrRow + 1, 5).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 1, 7).setBackground('#F8FAFC').setFontWeight('bold');
+  sh.getRange(luxHdrRow + 1, 6).setBackground('#FEF3C7').setFontColor('#92400E').setFontWeight('bold');
   sh.getRange(luxHdrRow + 2, 1).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 2, 2, 1, 3).merge();
+  sh.getRange(luxHdrRow + 2, 3).setBackground('#F8FAFC').setFontWeight('bold');
   sh.getRange(luxHdrRow + 2, 5).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 2, 7).setBackground('#F8FAFC').setFontWeight('bold');
 
-  const widths = [62, 130, 105, 225, 225, 225, 225, 265];
+  const widths = [118, 128, 225, 220, 235, 220, 255];
   for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
   sh.setRowHeight(1, 32);
   sh.setRowHeight(2, 26);
   sh.setRowHeight(3, 26);
-  sh.setRowHeight(4, 40);
+  sh.setRowHeight(4, 36);
   sh.setRowHeight(5, 26);
   sh.setRowHeight(6, 30);
-  if (mtf.rows && mtf.rows.length) sh.setRowHeights(tfStartRow, mtf.rows.length, 44);
+  sh.setRowHeights(tfStartRow, 5, 44);
   sh.setRowHeight(luxHdrRow, 26);
-  sh.setRowHeights(luxHdrRow + 1, 2, 34);
+  sh.setRowHeights(luxHdrRow + 1, 2, 32);
   sh.setFrozenRows(2);
 
   try {
@@ -2708,12 +2845,15 @@ function getOpenSetFailClosedV19_() {
 function ensureManualTabV19_(ss, forceStyle) {
   let sh = ss.getSheetByName(TAB_MANUAL_V19);
   const isNew = !sh;
-  const isNewLayout = (!isNew) && String(sh.getRange('A2').getValue() || '') === 'Тикер:' && String(sh.getRange('A1').getValue() || '').indexOf(VERSION_V19) >= 0;
+  const isNewLayout = (!isNew) &&
+    sh.getMaxColumns() === MANUAL_COLS_V19 &&
+    String(sh.getRange('A2').getValue() || '') === 'Тикер:' &&
+    String(sh.getRange('A1').getValue() || '').indexOf(VERSION_V19) >= 0 &&
+    String(sh.getRange('A3').getValue() || '').indexOf('ГЛАВНОЕ ПО ИНСТРУМЕНТУ') >= 0;
   const needInit = isNew || forceStyle || !isNewLayout;
   if (!sh) sh = ss.insertSheet(TAB_MANUAL_V19);
 
   if (needInit) {
-    // Сохраняем выбранный тикер и направление (из B2/D2 новой раскладки или первую непустую строку A5:B34 старой)
     let savedSym = '';
     let savedDir = 'LONG';
     if (!isNew) {
@@ -2740,27 +2880,24 @@ function ensureManualTabV19_(ss, forceStyle) {
 
     safeClearSheetV19_(sh, MANUAL_CARD_ROWS_V19, MANUAL_COLS_V19);
     const skeleton = [
-      ['🎯 ДЕТАЛЬНАЯ ПРОВЕРКА ИНСТРУМЕНТА (' + VERSION_V19 + ') — 4H СТРУКТУРА LUXALGO (5 СВИНГОВ) + ЗОНЫ POI + MTF 1W→15m', '', '', '', '', '', '', ''],
-      ['Тикер:', savedSym, 'Направление:', savedDir, 'Введи тикер в жёлтую ячейку B2 (например, ETH или ETHUSDT) и выбери LONG/SHORT в D2', '', '', '—'],
-      ['🔎 КАРТОЧКА 4H СТРУКТУРЫ LUXALGO (5 СВИНГОВ) + ЗОНЫ POI + ANTI-CHOP', '', '', '', '', '', '', ''],
-      ['Параметр инструмента', '', 'Текущее значение', '', 'Статус / Пояснение', '', '', 'График Bitunix'],
-      ['Статус 4H структуры', '', '—', '', 'Введи тикер в ячейку B2 для мгновенного анализа', '', '', '—'],
-      ['Цена LIVE / Изм. день UTC', '', '—', '', 'Реальный объём 24ч (7 бирж): —', '', '', ''],
-      ['Направление 4H (5 свингов)', '', '—', '', 'Чистота Anti-Chop (Eff): —', '', '', ''],
-      ['Цепочка 5 свингов 4H', '', '—', '', 'Строго чередующиеся свинги LuxAlgo на закрытых 4H свечах', '', '', ''],
-      ['Последний импульс 4H', '', '—', '', 'Текущий откат от импульса: —', '', '', ''],
-      ['Уровень инвалидации (HL / LH)', '', '—', '', 'При закрытии 4H за этим уровнем структура ломается', '', '', ''],
-      ['Зона POI #1: OTE / Fib (50–88%)', '', '—', '', 'Вне зоны OTE/Fib', '', '', ''],
-      ['Зона POI #2: 4H Order Block (OB)', '', '—', '', 'Вне зоны 4H OB', '', '', ''],
-      ['Зона POI #3: 4H FVG (Imbalance)', '', '—', '', 'Вне зоны 4H FVG', '', '', ''],
-      ['📊 ПОЛНАЯ СВЯЗКА LUXALGO MTF: 1W → 1D → 4H → 1H → 15m (SWING / INTERNAL / MINOR + FAKE BOS)', '', '', '', '', '', '', ''],
-      ['⚪ ВВЕДИ ТИКЕР В ЯЧЕЙКУ B2', '', '', '', 'HTF Bias: — | LTF: —', '', '', ''],
-      ['ТФ', 'Слой SMC', 'Swing-структура', 'Диапазон (Strong → Weak) · Откат', 'Последний слом / Свип (Disp+FVG)', 'Субструктура / Минор', 'Зоны POI (OB / FVG)', 'Роль в связке (Top-Down)'],
-      ['1W', 'LuxAlgo 5/3 (Macro)', '—', '—', '—', '—', '—', '—'],
-      ['1D', 'LuxAlgo 20/10 (HTF Bias)', '—', '—', '—', '—', '—', '—'],
-      ['4H', 'LuxAlgo 5/3 (MTF OTE)', '—', '—', '—', '—', '—', '—'],
-      ['1H', 'LuxAlgo 10/5 (Sub 50–65%)', '—', '—', '—', '—', '—', '—'],
-      ['15m', 'LuxAlgo 20/5/3 (Minor 50–65%)', '—', '—', '—', '—', '—', '—']
+      ['🎯 ПРОВЕРКА ИНСТРУМЕНТА (' + VERSION_V19 + ') — ПОНЯТНАЯ КАРТОЧКА 4H + ОБЗОР 1W → 15m', '', '', '', '', '', ''],
+      ['Тикер:', savedSym, 'Направление:', savedDir, 'Введи тикер в жёлтую ячейку B2 (например, ETH или ETHUSDT) и выбери LONG/SHORT в D2', '', '—'],
+      ['🔎 ГЛАВНОЕ ПО ИНСТРУМЕНТУ (4H СТРУКТУРА И ЗОНЫ ИНТЕРЕСА)', '', '', '', '', '', ''],
+      ['Что проверяем', '', 'Результат', '', 'Пояснение простыми словами', '', ''],
+      ['Итог по 4H', '', '—', '', 'Введи тикер в жёлтую ячейку B2 для мгновенного анализа', '', ''],
+      ['Цена LIVE / Изм. день UTC', '', '—', '', 'Объём торгов за 24ч (7 бирж): —', '', ''],
+      ['Тренд 4H и чистота', '', '—', '', 'Насколько ровный тренд (без запила): —', '', ''],
+      ['Уровень слома (инвалидация 4H)', '', '—', '', 'Если 4H свеча закроется за этим уровнем — тренд сломан', '', ''],
+      ['Зона отката (Fib 50–88%)', '', '—', '', 'Зона выгодного отката после последнего импульса 4H', '', ''],
+      ['Зоны интереса (4H OB и FVG)', '', '—', '', 'Уровни крупных ордеров и дисбалансов на 4H', '', ''],
+      ['📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ (ОТ НЕДЕЛИ К 15 МИНУТАМ)', '', '', '', '', '', ''],
+      ['⚪ Введи тикер в ячейку B2', '', '', 'Главное по старшим и младшим таймфреймам появится здесь', '', '', ''],
+      ['Таймфрейм', 'Главный тренд', 'Где сейчас цена', 'Что случилось (пробой / боковик)', 'Куда идёт внутри', 'Зоны интереса (OB / FVG)', 'Что это значит'],
+      ['1W · Неделя', '—', '—', '—', '—', '—', '—'],
+      ['1D · День', '—', '—', '—', '—', '—', '—'],
+      ['4H · 4 часа', '—', '—', '—', '—', '—', '—'],
+      ['1H · 1 час', '—', '—', '—', '—', '—', '—'],
+      ['15m · 15 мин', '—', '—', '—', '—', '—', '—']
     ];
 
     sh.getRange(1, 1, MANUAL_CARD_ROWS_V19, MANUAL_COLS_V19).setValues(skeleton)
@@ -2776,29 +2913,27 @@ function ensureManualTabV19_(ss, forceStyle) {
     sh.getRange('B2').setBackground('#FEF08A').setFontColor('#0F172A').setFontWeight('bold').setFontSize(10.5).setHorizontalAlignment('center');
     sh.getRange('C2').setBackground('#B45309').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
     sh.getRange('D2').setBackground('#FEF08A').setFontColor('#0F172A').setFontWeight('bold').setFontSize(10.5).setHorizontalAlignment('center');
-    sh.getRange('E2:G2').merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold').setFontSize(9.5);
-    sh.getRange('H2').setBackground('#EFF6FF').setHorizontalAlignment('center').setFontWeight('bold');
+    sh.getRange('E2:F2').merge().setBackground('#EFF6FF').setFontColor('#1E3A8A').setFontWeight('bold').setFontSize(9.5);
+    sh.getRange('G2').setBackground('#EFF6FF').setHorizontalAlignment('center').setFontWeight('bold');
 
-    // Блок 1 (строки 3–13): детальная 4H карточка в стиле BTC-воронки
+    // Блок 1 (строки 3–10): компактная понятная карточка 4H (6 строк)
     sh.getRange(3, 1, 1, MANUAL_COLS_V19).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10);
     sh.getRange('A4:B4').merge(); sh.getRange('C4:D4').merge(); sh.getRange('E4:G4').merge();
     sh.getRange(4, 1, 1, MANUAL_COLS_V19).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
-    for (let r = 5; r <= 13; r++) {
+    for (let r = 5; r <= 10; r++) {
       sh.getRange(r, 1, 1, 2).merge().setBackground('#F8FAFC').setFontWeight('bold').setHorizontalAlignment('left');
       sh.getRange(r, 3, 1, 2).merge().setBackground('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
       sh.getRange(r, 5, 1, 3).merge().setBackground('#FFFFFF').setHorizontalAlignment('left');
     }
-    sh.getRange('C10:D10').setBackground('#FEF3C7').setFontColor('#92400E');
-    sh.getRange('H5:H13').merge().setBackground('#FFFFFF').setHorizontalAlignment('center').setVerticalAlignment('middle').setFontWeight('bold');
+    sh.getRange('C8:D8').setBackground('#FEF3C7').setFontColor('#92400E');
 
-    // Блок 2 (строки 14–21): полная 5-TF матрица LuxAlgo MTF
-    sh.getRange(14, 1, 1, MANUAL_COLS_V19).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10);
-    sh.getRange('A15:D15').merge().setBackground('#F1F5F9').setFontColor('#475569').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange('E15:H15').merge().setBackground('#F8FAFC').setFontColor('#0F172A').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange(16, 1, 1, MANUAL_COLS_V19).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange(17, 1, 5, 1).setBackground('#E2E8F0').setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange(17, 2, 5, 1).setFontWeight('bold').setHorizontalAlignment('center');
-    sh.getRange(17, 3, 5, 1).setFontWeight('bold').setHorizontalAlignment('center');
+    // Блок 2 (строки 11–18): понятная 7-колоночная матрица 1W → 15m
+    sh.getRange(11, 1, 1, MANUAL_COLS_V19).merge().setBackground('#0F172A').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(10);
+    sh.getRange('A12:C12').merge().setBackground('#F1F5F9').setFontColor('#475569').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange('D12:G12').merge().setBackground('#F8FAFC').setFontColor('#0F172A').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(13, 1, 1, MANUAL_COLS_V19).setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(14, 1, 5, 1).setBackground('#E2E8F0').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.getRange(14, 2, 5, 1).setFontWeight('bold').setHorizontalAlignment('center');
 
     // Валидация выпадающих списков в B2 и D2
     const dirRule = SpreadsheetApp.newDataValidation().requireValueInList(['LONG', 'SHORT'], true).setAllowInvalid(false).build();
@@ -2809,17 +2944,17 @@ function ensureManualTabV19_(ss, forceStyle) {
       sh.getRange('B2').setDataValidation(symRule);
     }
 
-    const widths = [78, 155, 118, 225, 225, 225, 225, 255];
+    const widths = [118, 128, 225, 220, 235, 220, 255];
     for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
     sh.setRowHeight(1, 32);
     sh.setRowHeight(2, 30);
     sh.setRowHeight(3, 26);
     sh.setRowHeight(4, 28);
-    sh.setRowHeights(5, 9, 32);
-    sh.setRowHeight(14, 26);
-    sh.setRowHeight(15, 34);
-    sh.setRowHeight(16, 30);
-    sh.setRowHeights(17, 5, 44);
+    sh.setRowHeights(5, 6, 32);
+    sh.setRowHeight(11, 26);
+    sh.setRowHeight(12, 34);
+    sh.setRowHeight(13, 30);
+    sh.setRowHeights(14, 5, 44);
     sh.setFrozenRows(2);
 
     try {
@@ -2833,8 +2968,8 @@ function ensureManualTabV19_(ss, forceStyle) {
 }
 
 /**
- * Чистый тестируемый билдер карточки инструмента для «🎯 ПРОВЕРКА ВХОДА».
- * Возвращает блок 1 (9-строчная 4H-карточка в стиле скриншота) + блок 2 (5-TF матрица LuxAlgo MTF).
+ * Чистый тестируемый билдер упрощённой карточки инструмента для «🎯 ПРОВЕРКА ВХОДА».
+ * Возвращает блок 1 (6 понятных строк) + блок 2 (5-TF матрица 1W → 15m).
  */
 function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcCtxText, errOverride) {
   const cleanSym = String(sym || '').toUpperCase().trim();
@@ -2852,19 +2987,17 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
       cfg: cfg,
       hasLink: isUsdtFuturesSymV19_(cleanSym),
       cardRows: [
-        { param: 'Статус 4H структуры (vs ' + cleanDir + ')', val: errOverride.verdict, valBg: errOverride.vBg || '#FEE2E2', valFc: errOverride.vFc || '#991B1B', exp: errOverride.reason || '—' },
-        { param: 'Цена LIVE / Изм. день UTC', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Реальный объём 24ч (7 бирж): —' },
-        { param: 'Направление 4H (5 свингов)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Чистота Anti-Chop (Eff): — (порог ≥ ' + minEff + ')' },
-        { param: 'Цепочка 5 свингов 4H', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Строго чередующиеся свинги LuxAlgo на закрытых 4H свечах' },
-        { param: 'Последний импульс 4H', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Текущий откат от импульса: —' },
-        { param: 'Уровень инвалидации (HL / LH)', val: '—', valBg: '#FEF3C7', valFc: '#92400E', exp: 'При закрытии 4H за этим уровнем структура ломается' },
-        { param: 'Зона POI #1: OTE / Fib (' + fibMin + '–' + fibMax + '%)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Вне зоны OTE/Fib' },
-        { param: 'Зона POI #2: 4H Order Block (OB)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Вне зоны 4H OB' },
-        { param: 'Зона POI #3: 4H FVG (Imbalance)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Вне зоны 4H FVG' }
+        { param: 'Итог по 4H (подходит под ' + cleanDir + '?)', val: errOverride.verdict, valBg: errOverride.vBg || '#FEE2E2', valFc: errOverride.vFc || '#991B1B', exp: errOverride.reason || '—' },
+        { param: 'Цена LIVE / Изм. день UTC', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Объём торгов за 24ч (7 бирж): —' },
+        { param: 'Тренд 4H и чистота', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Чистота тренда: — (нужно ≥ ' + minEff + ')' },
+        { param: 'Уровень слома (инвалидация 4H)', val: '—', valBg: '#FEF3C7', valFc: '#92400E', exp: 'Если 4H свеча закроется за этим уровнем — тренд сломан' },
+        { param: 'Зона отката (Fib ' + fibMin + '–' + fibMax + '%)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Вне зоны отката' },
+        { param: 'Зоны интереса (4H OB и FVG)', val: '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Вне зон 4H OB и FVG' }
       ],
       mtf: {
-        masterBadge: errOverride.verdict, masterBg: errOverride.vBg || '#FEE2E2', masterFc: errOverride.vFc || '#991B1B',
-        htfDir: 'NONE', ltfStatus: 'NONE', ltfBadge: errOverride.reason || '—', rows: []
+        masterBadge: errOverride.verdict, masterHuman: errOverride.verdict,
+        masterBg: errOverride.vBg || '#FEE2E2', masterFc: errOverride.vFc || '#991B1B',
+        htfDir: 'NONE', ltfStatus: 'NONE', ltfBadge: errOverride.reason || '—', ltfHuman: errOverride.reason || '—', rows: []
       }
     };
   }
@@ -2879,50 +3012,75 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   const h4Bars = (barsByTf && barsByTf['4h']) ? barsByTf['4h'] : [];
   const a = h4Bars.length ? analyze4hLuxAlgoV19_(h4Bars, livePrice, cfg) : { status: 'NO_DATA', reason: 'Пара OPEN на Bitunix, но история 4H свечей ещё не накопилась' };
   const mtf = buildBtcMtfChainV19_(barsByTf || {}, livePrice, cfg, cleanSym);
+  const h4Mtf = mtf && mtf.byTf ? mtf.byTf['4h'] : null;
 
   let verdict, vBg, vFc, statusExp;
   if (a.status === 'IN_POI' && a.dir === cleanDir) {
     verdict = (cleanDir === 'LONG' ? '🟢 ' : '🔴 ') + 'В ЗОНЕ POI (ЧИСТАЯ 4H ' + cleanDir + ')';
     vBg = '#DCFCE7'; vFc = '#166534';
-    statusExp = a.reason + ' — совпадает с выбранным ' + cleanDir;
+    statusExp = 'Цена пришла в зону отката 4H — направление совпадает с ' + cleanDir;
   } else if ((a.status === 'STRUCT_WAIT_POI' || a.status === 'STRUCT_WAIT_BOS') && a.dir === cleanDir) {
-    verdict = (a.status === 'STRUCT_WAIT_BOS') ? ('⏳ 4H ' + cleanDir + ' — ОТБОЙ ОТ POI, ЖДЁМ BOS') : ('⏳ 4H ' + cleanDir + ' — СТРУКТУРА ЕСТЬ, ЖДЁМ POI (' + a.retracePct + '%)');
+    verdict = (a.status === 'STRUCT_WAIT_BOS')
+      ? ('⏳ 4H ' + cleanDir + ' — УЖЕ ОТСКОЧИЛА, ЖДЁМ НОВЫЙ ПРОБОЙ (BOS)')
+      : ('⏳ 4H ' + cleanDir + ' — ТРЕНД ЕСТЬ, ЖДЁМ ОТКАТ В ЗОНУ (' + a.retracePct + '%)');
     vBg = '#FEF3C7'; vFc = '#92400E';
-    statusExp = a.reason;
+    statusExp = (a.status === 'STRUCT_WAIT_BOS')
+      ? 'Отбой от зоны уже произошёл — ждём новый пробой по тренду'
+      : ('Тренд чистый, но цена ещё не откатила в зону ' + fibMin + '–' + fibMax + '%');
   } else if ((a.status === 'IN_POI' || a.status === 'STRUCT_WAIT_POI' || a.status === 'STRUCT_WAIT_BOS') && a.dir !== cleanDir) {
     verdict = '❌ ПРОТИВ 4H (СТРУКТУРА ' + a.dir + ')';
     vBg = '#FEE2E2'; vFc = '#991B1B';
-    statusExp = 'Выбран ' + cleanDir + ', но 4H LuxAlgo направлен в ' + a.dir + ' (' + (a.poiLabel || a.reason) + ')';
+    statusExp = 'Выбран ' + cleanDir + ', но 4H тренд сейчас направлен в ' + a.dir;
   } else if (a.status === 'BROKEN') {
     verdict = '❌ СЛОМ 4H СТРУКТУРЫ';
     vBg = '#FEE2E2'; vFc = '#991B1B';
-    statusExp = a.reason || 'Слом уровня инвалидации на 4H';
+    statusExp = a.reason || 'Цена пробила уровень слома на 4H';
   } else if (a.status === 'NO_DATA') {
     verdict = '⏳ МАЛО 4H СВЕЧЕЙ (НОВЫЙ ЛИСТИНГ)';
     vBg = '#FEF3C7'; vFc = '#92400E';
     statusExp = a.reason || 'Недостаточно закрытых 4H свечей';
   } else {
-    verdict = '⚪ ЗАПИЛ / НЕТ ЧИСТОЙ 4H СТРУКТУРЫ';
+    verdict = '⚪ БОКОВИК / НЕТ ЧИСТОГО 4H ТРЕНДА';
     vBg = '#F1F5F9'; vFc = '#475569';
-    statusExp = a.reason || 'Нет 5 чётких чередующихся свингов LuxAlgo';
+    statusExp = a.reason || 'Нет ровной 4H структуры (идёт запил)';
+  }
+
+  // Явное пояснение, если 5-свинговая воронка 4H видит тренд, а MTF 4H фиксирует локальный боковик
+  if (h4Mtf && h4Mtf.isRange && (a.status === 'IN_POI' || a.status === 'STRUCT_WAIT_POI' || a.status === 'STRUCT_WAIT_BOS')) {
+    statusExp += ' · (внутри 4H сейчас боковик)';
   }
 
   const priceLine = fmtPriceV19_(livePrice) + '  (' + (chgPct >= 0 ? '+' : '') + chgPct.toFixed(2) + '%)';
-  const volExp = 'Реальный объём 24ч (7 бирж): ' + fmtVolV19_(totalVol24) + (bv24 > 0 ? (' (Bitunix: ' + fmtVolV19_(bv24) + ')') : '');
+  const volExp = 'Объём за 24ч (7 бирж): ' + fmtVolV19_(totalVol24) + (bv24 > 0 ? (' (Bitunix: ' + fmtVolV19_(bv24) + ')') : '');
   const effStr = (a.eff != null && a.eff > 0) ? a.eff.toFixed(2) : '—';
-  const invStr = (a.invLvl != null) ? (fmtPriceV19_(a.invLvl) + (a.distInvPct != null ? (' (' + a.distInvPct + '%)') : '')) : '—';
-  const retraceExp = 'Текущий откат от импульса: ' + (a.retracePct != null ? (a.retracePct + '%') : '—');
+  const trendVal = a.dir
+    ? ((a.dir === 'LONG' ? '🟢 ВВЕРХ (LONG)' : '🔴 ВНИЗ (SHORT)') + (a.eff > 0 ? (' · чистота ' + effStr) : ''))
+    : '⚪ Нет тренда';
+  const trendExp = (a.impBoundsStr && a.impBoundsStr !== '—')
+    ? ('Последний импульс: ' + a.impBoundsStr + (a.retracePct != null ? (' · откат ' + a.retracePct + '%') : '') + ' (порог чистоты ≥ ' + minEff + ')')
+    : ('Чистота тренда: ' + effStr + ' (нужно ≥ ' + minEff + ')');
+  const invStr = (a.invLvl != null) ? (fmtPriceV19_(a.invLvl) + (a.distInvPct != null ? (' (до слома ' + a.distInvPct + '%)') : '')) : '—';
+
+  const hasOb = Boolean(a.obZoneStr && a.obZoneStr !== '—' && a.obZoneStr !== 'Нет');
+  const hasFvg = Boolean(a.fvgZoneStr && a.fvgZoneStr !== '—' && a.fvgZoneStr !== 'Нет');
+  const poiParts = [];
+  if (hasOb) poiParts.push('OB: ' + a.obZoneStr);
+  if (hasFvg) poiParts.push('FVG: ' + a.fvgZoneStr);
+  const obFvgVal = poiParts.length ? poiParts.join(' | ') : 'Нет активных зон';
+  const obFvgHit = Boolean(a.hitOb || a.hitFvg);
+  let obFvgExp = 'Цена сейчас вне 4H OB и FVG';
+  if (a.hitOb && a.hitFvg) obFvgExp = '✅ Цена прямо в 4H OB и FVG';
+  else if (a.hitOb) obFvgExp = '✅ Цена прямо в 4H Order Block';
+  else if (a.hitFvg) obFvgExp = '✅ Цена прямо в 4H FVG';
+  else if (!poiParts.length) obFvgExp = 'На текущем импульсе нет свободных OB/FVG';
 
   const cardRows = [
-    { param: 'Статус 4H структуры (vs ' + cleanDir + ')', val: verdict, valBg: vBg, valFc: vFc, exp: statusExp },
+    { param: 'Итог по 4H (подходит под ' + cleanDir + '?)', val: verdict, valBg: vBg, valFc: vFc, exp: statusExp },
     { param: 'Цена LIVE / Изм. день UTC', val: priceLine, valBg: '#FFFFFF', valFc: '#0F172A', exp: volExp },
-    { param: 'Направление 4H (5 свингов)', val: a.dir || '—', valBg: '#FFFFFF', valFc: a.dir === 'LONG' ? '#166534' : (a.dir === 'SHORT' ? '#991B1B' : '#475569'), exp: 'Чистота Anti-Chop (Eff): ' + effStr + ' (порог ≥ ' + minEff + ')' },
-    { param: 'Цепочка 5 свингов 4H', val: a.chain || '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: 'Строго чередующиеся свинги LuxAlgo на закрытых 4H свечах' },
-    { param: 'Последний импульс 4H', val: a.impBoundsStr || '—', valBg: '#FFFFFF', valFc: '#0F172A', exp: retraceExp },
-    { param: 'Уровень инвалидации (HL / LH)', val: invStr, valBg: '#FEF3C7', valFc: '#92400E', exp: 'При закрытии 4H за этим уровнем структура ломается' },
-    { param: 'Зона POI #1: OTE / Fib (' + fibMin + '–' + fibMax + '%)', val: a.oteZoneStr || '—', valBg: a.hitOte ? '#DCFCE7' : '#FFFFFF', valFc: a.hitOte ? '#166534' : '#0F172A', exp: a.hitOte ? '✅ Цена в зоне OTE/Fib' : 'Вне зоны OTE/Fib' },
-    { param: 'Зона POI #2: 4H Order Block (OB)', val: a.obZoneStr || '—', valBg: a.hitOb ? '#DCFCE7' : '#FFFFFF', valFc: a.hitOb ? '#166534' : '#0F172A', exp: a.hitOb ? '✅ Цена в зоне 4H OB' : 'Вне зоны 4H OB' },
-    { param: 'Зона POI #3: 4H FVG (Imbalance)', val: a.fvgZoneStr || '—', valBg: a.hitFvg ? '#DCFCE7' : '#FFFFFF', valFc: a.hitFvg ? '#166534' : '#0F172A', exp: a.hitFvg ? '✅ Цена в зоне 4H FVG' : 'Вне зоны 4H FVG' }
+    { param: 'Тренд 4H и чистота', val: trendVal, valBg: '#FFFFFF', valFc: a.dir === 'LONG' ? '#166534' : (a.dir === 'SHORT' ? '#991B1B' : '#475569'), exp: trendExp },
+    { param: 'Уровень слома (инвалидация 4H)', val: invStr, valBg: '#FEF3C7', valFc: '#92400E', exp: 'Если 4H свеча закроется за этим уровнем — тренд сломан' },
+    { param: 'Зона отката (Fib ' + fibMin + '–' + fibMax + '%)', val: a.oteZoneStr || '—', valBg: a.hitOte ? '#DCFCE7' : '#FFFFFF', valFc: a.hitOte ? '#166534' : '#0F172A', exp: a.hitOte ? '✅ Цена в зоне выгодного отката' : 'Цена пока вне зоны отката' },
+    { param: 'Зоны интереса (4H OB и FVG)', val: obFvgVal, valBg: obFvgHit ? '#DCFCE7' : '#FFFFFF', valFc: obFvgHit ? '#166534' : '#0F172A', exp: obFvgExp }
   ];
 
   return { sym: cleanSym, dir: cleanDir, btcCtx: btcCtx, cfg: cfg, hasLink: true, cardRows: cardRows, mtf: mtf };
@@ -2931,108 +3089,54 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
 function renderManualCardV19_(sh, card, nowStr) {
   const sym = card.sym || 'ИНСТРУМЕНТ';
   const cfg = card.cfg || { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-  const mtf = card.mtf || { masterBadge: '—', masterBg: '#F1F5F9', masterFc: '#475569', htfDir: 'NONE', ltfBadge: '—', rows: [] };
+  const mtf = card.mtf || { masterBadge: '—', masterHuman: '—', masterBg: '#F1F5F9', masterFc: '#475569', htfDir: 'NONE', ltfBadge: '—', ltfHuman: '—', rows: [] };
 
-  const metaStr = 'Обновлено: ' + nowStr + ' | ' + (card.btcCtx || 'BTC LuxAlgo: —') +
-    ' | Настройки: Lux=' + cfg.swingLen + ' · Anti-Chop≥' + cfg.minEff + ' · Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '%';
+  const metaStr = 'Обновлено: ' + nowStr + ' | ' + (card.btcCtx || 'BTC: —');
   sh.getRange('E2').setValue(metaStr);
 
   const url = card.hasLink ? ('https://www.bitunix.com/contract-trade/' + encodeURIComponent(sym)) : null;
   if (url) {
-    sh.getRange('H2').setRichTextValue(SpreadsheetApp.newRichTextValue().setText('📈 График ' + sym).setLinkUrl(url).build());
+    sh.getRange('G2').setRichTextValue(SpreadsheetApp.newRichTextValue().setText('📈 График ' + sym).setLinkUrl(url).build());
   } else {
-    sh.getRange('H2').setValue('—');
+    sh.getRange('G2').setValue('—');
   }
 
-  // Блок 1 (строки 3–13)
-  sh.getRange('A3').setValue('🔎 КАРТОЧКА 4H СТРУКТУРЫ LUXALGO (5 СВИНГОВ) + ЗОНЫ POI + ANTI-CHOP — ' + sym + ' (' + card.dir + ')');
-  sh.getRange('A4').setValue('Параметр ' + sym);
+  // Блок 1 (строки 3–10): 6 главных строк
+  sh.getRange('A3').setValue('🔎 ГЛАВНОЕ ПО ИНСТРУМЕНТУ — ' + sym + ' (' + card.dir + ')');
+  sh.getRange('A4').setValue('Что проверяем по ' + sym);
 
   const block1Vals = [];
   const block1Bgs = [];
   const block1Fcs = [];
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 6; i++) {
     const cr = card.cardRows[i];
-    block1Vals.push([cr.param, '', cr.val, '', cr.exp, '', '', '']);
-    block1Bgs.push(['#F8FAFC', '#F8FAFC', cr.valBg || '#FFFFFF', cr.valBg || '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']);
-    block1Fcs.push(['#0F172A', '#0F172A', cr.valFc || '#0F172A', cr.valFc || '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#1D4ED8']);
+    block1Vals.push([cr.param, '', cr.val, '', cr.exp, '', '']);
+    block1Bgs.push(['#F8FAFC', '#F8FAFC', cr.valBg || '#FFFFFF', cr.valBg || '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']);
+    block1Fcs.push(['#0F172A', '#0F172A', cr.valFc || '#0F172A', cr.valFc || '#0F172A', '#0F172A', '#0F172A', '#0F172A']);
   }
-  sh.getRange(5, 1, 9, 7).setValues(block1Vals.map(r => r.slice(0, 7)));
-  sh.getRange(5, 1, 9, 7).setBackgrounds(block1Bgs.map(r => r.slice(0, 7))).setFontColors(block1Fcs.map(r => r.slice(0, 7)));
-  if (url) {
-    sh.getRange('H5').setRichTextValue(SpreadsheetApp.newRichTextValue().setText('Открыть ' + sym + ' на Bitunix').setLinkUrl(url).build());
-  } else {
-    sh.getRange('H5').setValue('—');
-  }
+  sh.getRange(5, 1, 6, MANUAL_COLS_V19).setValues(block1Vals).setBackgrounds(block1Bgs).setFontColors(block1Fcs);
 
-  // Блок 2 (строки 14–21): 5-TF StructPro + LuxAlgo MTF
-  sh.getRange('A14').setValue('📊 ПОЛНАЯ СВЯЗКА STRUCTPRO + LUXALGO MTF (' + sym + '): 1W → 1D → 4H → 1H → 15m (БОКОВИК / SWING / INTERNAL / FAKE BOS)');
-  sh.getRange('A15').setValue(mtf.masterBadge || '—').setBackground(mtf.masterBg || '#F1F5F9').setFontColor(mtf.masterFc || '#475569');
-  const e15Text = 'HTF Bias: ' + (mtf.htfDir === 'RANGE' ? '📦 БОКОВИК' : (mtf.htfDir || '—')) + ' | ' + (mtf.ltfBadge || '—') + (mtf.freshBosBadge ? (' | ' + mtf.freshBosBadge) : '');
-  const e15Bg = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : (mtf.freshBosBadge ? '#FEF08A' : '#F8FAFC'));
-  const e15Fc = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : (mtf.freshBosBadge ? '#854D0E' : '#0F172A'));
-  sh.getRange('E15').setValue(e15Text).setBackground(e15Bg).setFontColor(e15Fc);
+  // Блок 2 (строки 11–18): понятная 7-колоночная матрица 1W → 15m
+  sh.getRange('A11').setValue('📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ (' + sym + '): ОТ НЕДЕЛИ К 15 МИНУТАМ');
+  sh.getRange('A12').setValue(mtf.masterHuman || mtf.masterBadge || '—').setBackground(mtf.masterBg || '#F1F5F9').setFontColor(mtf.masterFc || '#475569');
+  const d12Text = (mtf.ltfHuman || mtf.ltfBadge || '—') + (mtf.freshBosBadge ? (' | ' + mtf.freshBosBadge) : '');
+  const d12Bg = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : (mtf.freshBosBadge ? '#FEF08A' : '#F8FAFC'));
+  const d12Fc = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : (mtf.freshBosBadge ? '#854D0E' : '#0F172A'));
+  sh.getRange('D12').setValue(d12Text).setBackground(d12Bg).setFontColor(d12Fc);
 
-  const tfDefaults = [['1W', 'StructPro 3/3 · 1.2×ATR'], ['1D', 'StructPro 3/3 · 1.3×ATR'], ['4H', 'StructPro 4/4 · 1.3×ATR'], ['1H', 'StructPro 5/5 · 1.4×ATR'], ['15m', 'StructPro 3/3 · 2.0×ATR']];
   const mtfRows = (mtf.rows && mtf.rows.length === 5) ? mtf.rows : null;
   const mtfVals = [];
   const mtfBgs = [];
   const mtfFcs = [];
   const mtfWeights = [];
   for (let idx = 0; idx < 5; idx++) {
-    const r = mtfRows ? mtfRows[idx] : null;
-    const rowBg = (idx % 2 === 1) ? '#F8FAFC' : '#FFFFFF';
-    const rb = [ '#E2E8F0', rowBg, '#F1F5F9', rowBg, rowBg, rowBg, rowBg, rowBg ];
-    const rf = [ '#0F172A', '#0F172A', '#475569', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A' ];
-    const rw = [ 'bold', 'bold', 'bold', 'normal', 'normal', 'normal', 'normal', 'normal' ];
-    if (!r) {
-      mtfVals.push([tfDefaults[idx][0], tfDefaults[idx][1], '—', '—', '—', '—', '—', '—']);
-      mtfBgs.push(rb); mtfFcs.push(rf); mtfWeights.push(rw);
-      continue;
-    }
-    const dirTxt = r.isRange ? '📦 БОКОВИК' : ((r.dir === 'LONG') ? '🟢 LONG' : (r.dir === 'SHORT' ? '🔴 SHORT' : '⚪ НЕТ'));
-    const rangeTxt = r.rangeStr ? (r.rangeStr + ' | ' + r.retracePct + '% (' + r.zone + ')') : '—';
-    const evParts = [];
-    if (r.isRange) {
-      evParts.push('Боковик ' + r.boxAge + 'б (score ' + r.rangeScore + '/5)');
-      evParts.push('CHOP ' + r.chop14 + ' · ER ' + r.er14);
-    } else if (r.isFreshBos) {
-      const agoTxt = (r.freshBosAgo === 0) ? 'только что!' : (r.freshBosAgo + ' бар. назад');
-      evParts.push('🔥 НОВЫЙ BOS ' + (r.freshBosDir === 'LONG' ? '↑' : '↓') + ' @ ' + fmtPriceV19_(r.freshBosLvl) + ' (' + agoTxt + ')');
-      if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
-      else if (r.hasDisp) evParts.push('Disp');
-      else if (r.hasFvg) evParts.push('FVG');
-    } else if (r.lastEvent && r.lastEvent !== 'NONE') {
-      const lvlStr = r.lastEventLvl ? (' @ ' + fmtPriceV19_(r.lastEventLvl)) : '';
-      evParts.push(r.lastEvent + lvlStr + ' (' + (r.barsSinceEvent != null ? r.barsSinceEvent + ' бар.' : '') + ')');
-      if (r.hasDisp && r.hasFvg) evParts.push('✅ Disp+FVG');
-      else if (r.hasDisp) evParts.push('Disp');
-      else if (r.hasFvg) evParts.push('FVG');
-      else evParts.push('⚠️ слабый (без Disp/FVG)');
-    }
-    if (r.sweep) evParts.push('⚡ ' + r.sweep.type + ' @ ' + fmtPriceV19_(r.sweep.lvl));
-    const evTxt = evParts.length ? evParts.join(' · ') : (r.reason || '—');
-    const subTxt = (r.tf === '15m' || r.tf === '1h') ? ((r.subStatus || '—') + ' | ' + (r.minorEvent || '—')) : (r.subStatus || '—');
-    const poiTxt = (r.inPoi ? '✅ В POI | ' : '') + 'OB: ' + (r.obStr || 'Нет') + ' | FVG: ' + (r.fvgStr || 'Нет');
-    mtfVals.push([r.label || r.tf.toUpperCase(), r.layer || '', dirTxt, rangeTxt, evTxt, subTxt, poiTxt, r.role || '—']);
-
-    rb[2] = r.isRange ? '#E0E7FF' : ((r.dir === 'LONG') ? '#DCFCE7' : (r.dir === 'SHORT' ? '#FEE2E2' : '#F1F5F9'));
-    rf[2] = r.isRange ? '#3730A3' : ((r.dir === 'LONG') ? '#166534' : (r.dir === 'SHORT' ? '#991B1B' : '#475569'));
-    if (r.isFreshBos) {
-      rb[4] = (r.freshBosDir === 'LONG') ? '#86EFAC' : '#FCA5A5';
-      rf[4] = (r.freshBosDir === 'LONG') ? '#14532D' : '#7F1D1D';
-      rw[4] = 'bold';
-    }
-    if (r.inPoi) { rb[6] = '#DCFCE7'; rf[6] = '#166534'; rw[6] = 'bold'; }
-    if (String(r.role || '').indexOf('FAKE BOS') >= 0) { rb[7] = '#FEF3C7'; rf[7] = '#92400E'; rw[7] = 'bold'; }
-    else if (String(r.role || '').indexOf('📦') >= 0) { rb[7] = '#E0E7FF'; rf[7] = '#3730A3'; rw[7] = 'bold'; }
-    else if (String(r.role || '').indexOf('✅') >= 0) { rb[7] = '#DCFCE7'; rf[7] = '#166534'; rw[7] = 'bold'; }
-    else if (String(r.role || '').indexOf('⏸') >= 0) { rb[7] = '#F1F5F9'; rf[7] = '#64748B'; }
-    mtfBgs.push(rb);
-    mtfFcs.push(rf);
-    mtfWeights.push(rw);
+    const f = formatMtfRowHumanV19_(mtfRows ? mtfRows[idx] : null, idx);
+    mtfVals.push(f.vals);
+    mtfBgs.push(f.bgs);
+    mtfFcs.push(f.fcs);
+    mtfWeights.push(f.weights);
   }
-  sh.getRange(17, 1, 5, MANUAL_COLS_V19).setValues(mtfVals).setBackgrounds(mtfBgs).setFontColors(mtfFcs).setFontWeights(mtfWeights);
+  sh.getRange(14, 1, 5, MANUAL_COLS_V19).setValues(mtfVals).setBackgrounds(mtfBgs).setFontColors(mtfFcs).setFontWeights(mtfWeights);
 }
 
 function runManualCheckV19_(ss, sh, silent) {

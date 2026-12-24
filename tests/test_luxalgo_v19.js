@@ -378,13 +378,16 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const h1Bars = buildBarsFromPivots([120, 132, 125, 140, 134, 136], 38, 0.3);
   const barsByTf = { '1w': w1Bars, '1d': d1Bars, '4h': h4Bars, '1h': h1Bars, '15m': h1Bars };
   const cardOk = ctx.buildManualCardDataV19_('ETHUSDT', 'LONG', { price: 155, chgPct: 2.45, bv24: 50000000 }, barsByTf, cfg, {}, 'BTC LuxAlgo: 1D LONG', null);
-  assert.strictEqual(cardOk.cardRows.length, 9, 'В карточке должно быть ровно 9 диагностических строк');
+  assert.strictEqual(cardOk.cardRows.length, 6, 'В упрощённой карточке должно быть ровно 6 главных строк');
   assert(cardOk.cardRows[0].val.includes('В ЗОНЕ POI') && cardOk.cardRows[0].valBg === '#DCFCE7', 'Ожидался зелёный статус В ЗОНЕ POI: ' + JSON.stringify(cardOk.cardRows[0]));
-  assert.strictEqual(cardOk.cardRows[5].valBg, '#FEF3C7', 'Строка инвалидации должна быть подсвечена жёлтым #FEF3C7');
+  assert.strictEqual(cardOk.cardRows[3].valBg, '#FEF3C7', 'Строка уровня слома (инвалидации) должна быть подсвечена жёлтым #FEF3C7');
   assert.strictEqual(cardOk.mtf.rows.length, 5, 'Матрица MTF должна содержать 5 таймфреймов (1W→15m)');
   assert(cardOk.mtf.shortCtx.startsWith('ETHUSDT LuxAlgo:'), 'MTF должен использовать тикер инструмента, а не BTC: ' + cardOk.mtf.shortCtx);
   const cardOpp = ctx.buildManualCardDataV19_('ETHUSDT', 'SHORT', { price: 155, chgPct: 2.45, bv24: 50000000 }, barsByTf, cfg, {}, 'BTC LuxAlgo: 1D LONG', null);
   assert(cardOpp.cardRows[0].val.includes('ПРОТИВ 4H'), 'При выборе SHORT против 4H LONG должен быть статус ПРОТИВ 4H: ' + cardOpp.cardRows[0].val);
+  const hRow = ctx.formatMtfRowHumanV19_(cardOk.mtf.rows[2], 2);
+  assert.strictEqual(hRow.vals.length, 7, 'Упрощённая MTF строка должна содержать 7 колонок');
+  assert(!hRow.vals.join(' ').includes('StructPro') && !hRow.vals.join(' ').includes('Int LONG'), 'В понятной таблице не должно быть технического жаргона StructPro / Int LONG');
   const cardErr = ctx.buildManualCardDataV19_('BTCUSDC', 'LONG', null, null, cfg, {}, 'BTC LuxAlgo: —', { verdict: '❌ ТОЛЬКО USDT-ФЬЮЧЕРСЫ', vBg: '#FEE2E2', vFc: '#991B1B', reason: 'Только USDT' });
   assert.strictEqual(cardErr.hasLink, false, 'Для не-USDT тикера не должно быть ссылки на Bitunix');
   assert.strictEqual(cardErr.cardRows[0].val, '❌ ТОЛЬКО USDT-ФЬЮЧЕРСЫ');
@@ -602,7 +605,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(code.includes('Цена LIVE / Изм. день UTC'), 'Нет обновлённой подписи Цена LIVE / Изм. день UTC');
 
   const assertCleanCard = (card, label) => {
-    assert.strictEqual(card.cardRows.length, 9, label + ': должно быть 9 строк');
+    assert.strictEqual(card.cardRows.length, 6, label + ': должно быть 6 строк');
     for (const r of card.cardRows) {
       for (const f of [r.param, r.val, r.exp]) {
         const s = String(f);

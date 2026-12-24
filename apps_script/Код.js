@@ -2169,6 +2169,29 @@ function fetchBtcMtfChainV19_(livePrice, cfg) {
 }
 
 /**
+ * Быстрый 1D Top-Down анализ для фильтрации контр-трендовых 4H сетапов (единые правила StructPro 1D).
+ */
+function analyze1dBiasForScanV19_(bars1d, livePrice) {
+  if (!bars1d || bars1d.length < 20) return { dir: 'NONE', isRange: false };
+  const d1 = analyzeSmcTfV19_(bars1d, livePrice, {
+    tf: '1d', swingLen: 20, internalLen: 10, minorLen: 3,
+    poiFibMin: 50, poiFibMax: 85,
+    enableRangeDetect: true, strictLR: 3, minSwingAtr: 1.3,
+    staleExtBars: 10, staleBosBars: 14, boxWin: 20, freshBosBars: 1
+  });
+  return { dir: d1.dir, isRange: Boolean(d1.isRange), biasDir: d1.biasDir };
+}
+
+/**
+ * Возвращает true, если 4H структура идёт СТРОГО ПРОТИВ подтверждённого дневного тренда 1D
+ * (например, 4H LONG-отскок внутри 1D SHORT). При 1D боковике или нехватке данных (NONE) — false.
+ */
+function isCounterTrend1dV19_(dir4h, d1Info) {
+  if (!dir4h || !d1Info || d1Info.isRange) return false;
+  return (d1Info.dir === 'LONG' || d1Info.dir === 'SHORT') && d1Info.dir !== dir4h;
+}
+
+/**
  * Единый форматтер строки MTF (1W → 15m) простым русским языком (7 колонок, без жаргона StructPro / Int LONG).
  * Используется одновременно в «🎯 ПРОВЕРКА ВХОДА» и «₿ BTC 4H (Структура + POI)».
  */
@@ -2651,12 +2674,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     } catch (ve) {}
   }
 
-  const longPoi = [];
-  const shortPoi = [];
-  const waitPoiItems = [];
-  const waitBosItems = [];
-  let longWaitPoi = 0, longWaitBos = 0;
-  let shortWaitPoi = 0, shortWaitBos = 0;
+  const rawPassed = [];
   let btcRes = { status: 'NO_DATA', reason: 'Нет данных BTCUSDT' };
   let btcCtxText = 'BTC 4H: —';
   let scannedOk = 0;
@@ -2677,28 +2695,79 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     }
 
     const volOk = (item.totalVol24 >= cfg.minVol24 && item.qv >= cfg.minBitunixVol24);
-    if (volOk) {
-      if (res.status === 'IN_POI') {
-        const rowObj = Object.assign({ sym: item.sym, mkt: item.mkt, price: item.price, totalVol24: item.totalVol24 }, res);
-        if (res.dir === 'LONG') longPoi.push(rowObj);
-        else if (res.dir === 'SHORT') shortPoi.push(rowObj);
-      } else if (res.status === 'STRUCT_WAIT_POI') {
-        if (res.dir === 'LONG') longWaitPoi++;
-        else if (res.dir === 'SHORT') shortWaitPoi++;
-        waitPoiItems.push({
-          sym: item.sym, dir: res.dir, price: item.price, retrace: res.retracePct,
-          inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + (res.distInvPct || 0) + '%)') : '',
-          eff: res.eff || 0, totalVol24: item.totalVol24
-        });
-      } else if (res.status === 'STRUCT_WAIT_BOS') {
-        if (res.dir === 'LONG') longWaitBos++;
-        else if (res.dir === 'SHORT') shortWaitBos++;
-        waitBosItems.push({
-          sym: item.sym, dir: res.dir, price: item.price, retrace: null,
-          inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + (res.distInvPct || 0) + '%)') : '',
-          eff: res.eff || 0, totalVol24: item.totalVol24
-        });
-      }
+    if (volOk && (res.status === 'IN_POI' || res.status === 'STRUCT_WAIT_POI' || res.status === 'STRUCT_WAIT_BOS')) {
+      rawPassed.push({ item: item, res: res });
+    }
+  });
+
+  // Top-Down фильтр 1D: проверяем дневной тренд ТОЛЬКО для ~15–50 пар с чистой 4H структурой (кэш на весь день UTC)
+  const d1BiasKey = 'D1_BIAS_V19_' + today00Utc + '_';
+  let d1BiasMap = (!forceKlines) ? (cacheGetChunkedV19_(d1BiasKey) || {}) : {};
+  const d1ToFetch = rawPassed.filter(x => !d1BiasMap[x.item.sym]);
+  let d1Fetched = 0;
+  for (let i = 0; i < d1ToFetch.length; i += batchSize) {
+    if (Date.now() - t0 > 280000) break;
+    const chunk = d1ToFetch.slice(i, i + batchSize);
+    const reqs = chunk.map(x => ({
+      url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(x.item.sym) + '&interval=1d&limit=120',
+      method: 'get',
+      muteHttpExceptions: true
+    }));
+    let resps = [];
+    try { resps = UrlFetchApp.fetchAll(reqs); } catch (e) { continue; }
+    for (let j = 0; j < resps.length; j++) {
+      const r = resps[j];
+      if (!r || r.getResponseCode() !== 200) continue;
+      const item = chunk[j].item;
+      try {
+        const d1Bars = parseClosedBarsV19_(r.getContentText(), 1440);
+        d1BiasMap[item.sym] = analyze1dBiasForScanV19_(d1Bars, item.price);
+        d1Fetched++;
+      } catch (pe) {}
+    }
+    if (i + batchSize < d1ToFetch.length) Utilities.sleep(100);
+  }
+  if (d1Fetched > 0) {
+    const secLeftDayD1 = Math.max(600, Math.min(21600, Math.ceil((today00Utc + 86400000 - Date.now()) / 1000) + 120));
+    cachePutChunkedV19_(d1BiasKey, d1BiasMap, secLeftDayD1);
+  }
+
+  const longPoi = [];
+  const shortPoi = [];
+  const waitPoiItems = [];
+  const waitBosItems = [];
+  let longWaitPoi = 0, longWaitBos = 0, longCounter1d = 0;
+  let shortWaitPoi = 0, shortWaitBos = 0, shortCounter1d = 0;
+
+  rawPassed.forEach(entry => {
+    const item = entry.item;
+    const res = entry.res;
+    const d1Info = d1BiasMap[item.sym];
+    if (isCounterTrend1dV19_(res.dir, d1Info)) {
+      if (res.dir === 'LONG') longCounter1d++;
+      else if (res.dir === 'SHORT') shortCounter1d++;
+      return;
+    }
+    if (res.status === 'IN_POI') {
+      const rowObj = Object.assign({ sym: item.sym, mkt: item.mkt, price: item.price, totalVol24: item.totalVol24 }, res);
+      if (res.dir === 'LONG') longPoi.push(rowObj);
+      else if (res.dir === 'SHORT') shortPoi.push(rowObj);
+    } else if (res.status === 'STRUCT_WAIT_POI') {
+      if (res.dir === 'LONG') longWaitPoi++;
+      else if (res.dir === 'SHORT') shortWaitPoi++;
+      waitPoiItems.push({
+        sym: item.sym, dir: res.dir, price: item.price, retrace: res.retracePct,
+        inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + (res.distInvPct || 0) + '%)') : '',
+        eff: res.eff || 0, totalVol24: item.totalVol24
+      });
+    } else if (res.status === 'STRUCT_WAIT_BOS') {
+      if (res.dir === 'LONG') longWaitBos++;
+      else if (res.dir === 'SHORT') shortWaitBos++;
+      waitBosItems.push({
+        sym: item.sym, dir: res.dir, price: item.price, retrace: null,
+        inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + (res.distInvPct || 0) + '%)') : '',
+        eff: res.eff || 0, totalVol24: item.totalVol24
+      });
     }
   });
 
@@ -2719,11 +2788,11 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
 
   const sec = ((Date.now() - t0) / 1000).toFixed(1);
   const metaCommon = ' | ' + btcCtxText + ' | Проверено 4H: ' + scannedOk + ' из ' + liveInfo.count + ' OPEN (API:' + fetchedOk + '/кэш:' + fromCache.length + ')' +
-    ' | Lux=' + cfg.swingLen + ', Anti-Chop≥' + cfg.minEff + ', Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%) | ' + nowStr + ' (' + sec + 'с)';
+    ' | Фильтр 1D: ВКЛ | Lux=' + cfg.swingLen + ', Anti-Chop≥' + cfg.minEff + ', Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%) | ' + nowStr + ' (' + sec + 'с)';
 
   renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec);
-  renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (в 4H структуре: ждут POI ' + longWaitPoi + ' · ждут BOS ' + longWaitBos + ')' + metaCommon);
-  renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (в 4H структуре: ждут POI ' + shortWaitPoi + ' · ждут BOS ' + shortWaitBos + ')' + metaCommon);
+  renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (ждут POI ' + longWaitPoi + ' · ждут BOS ' + longWaitBos + ' · отсеяно против 1D: ' + longCounter1d + ')' + metaCommon);
+  renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (ждут POI ' + shortWaitPoi + ' · ждут BOS ' + shortWaitBos + ' · отсеяно против 1D: ' + shortCounter1d + ')' + metaCommon);
 
   if (cfg.emailEnabled) {
     if (longPoi.length || shortPoi.length) {
@@ -3012,10 +3081,21 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   const h4Bars = (barsByTf && barsByTf['4h']) ? barsByTf['4h'] : [];
   const a = h4Bars.length ? analyze4hLuxAlgoV19_(h4Bars, livePrice, cfg) : { status: 'NO_DATA', reason: 'Пара OPEN на Bitunix, но история 4H свечей ещё не накопилась' };
   const mtf = buildBtcMtfChainV19_(barsByTf || {}, livePrice, cfg, cleanSym);
+  const d1Mtf = mtf && mtf.byTf ? mtf.byTf['1d'] : null;
   const h4Mtf = mtf && mtf.byTf ? mtf.byTf['4h'] : null;
+  const has4hStruct = (a.status === 'IN_POI' || a.status === 'STRUCT_WAIT_POI' || a.status === 'STRUCT_WAIT_BOS');
+  const counter1d = has4hStruct && isCounterTrend1dV19_(a.dir, d1Mtf);
 
   let verdict, vBg, vFc, statusExp;
-  if (a.status === 'IN_POI' && a.dir === cleanDir) {
+  if (counter1d && a.dir === cleanDir) {
+    verdict = '⚠️ ПРОТИВ 1D (4H ' + a.dir + ', НО ДЕНЬ 1D ' + d1Mtf.dir + ')';
+    vBg = '#FEE2E2'; vFc = '#991B1B';
+    statusExp = 'Осторожно: на 4H идёт отскок в ' + a.dir + ', но старший дневной тренд (1D) направлен в ' + d1Mtf.dir + ' — это контр-тренд (риск ложного пробоя)';
+  } else if (counter1d && d1Mtf.dir === cleanDir) {
+    verdict = '⏳ 1D ' + d1Mtf.dir + ', НО 4H В ОТКАТЕ (' + a.dir + ')';
+    vBg = '#FEF3C7'; vFc = '#92400E';
+    statusExp = 'Дневной тренд совпадает с ' + cleanDir + ', но на 4H ещё идёт коррекция в ' + a.dir + ' — ждём слом 4H в сторону 1D';
+  } else if (a.status === 'IN_POI' && a.dir === cleanDir) {
     verdict = (cleanDir === 'LONG' ? '🟢 ' : '🔴 ') + 'В ЗОНЕ POI (ЧИСТАЯ 4H ' + cleanDir + ')';
     vBg = '#DCFCE7'; vFc = '#166534';
     statusExp = 'Цена пришла в зону отката 4H — направление совпадает с ' + cleanDir;
@@ -3027,7 +3107,7 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
     statusExp = (a.status === 'STRUCT_WAIT_BOS')
       ? 'Отбой от зоны уже произошёл — ждём новый пробой по тренду'
       : ('Тренд чистый, но цена ещё не откатила в зону ' + fibMin + '–' + fibMax + '%');
-  } else if ((a.status === 'IN_POI' || a.status === 'STRUCT_WAIT_POI' || a.status === 'STRUCT_WAIT_BOS') && a.dir !== cleanDir) {
+  } else if (has4hStruct && a.dir !== cleanDir) {
     verdict = '❌ ПРОТИВ 4H (СТРУКТУРА ' + a.dir + ')';
     vBg = '#FEE2E2'; vFc = '#991B1B';
     statusExp = 'Выбран ' + cleanDir + ', но 4H тренд сейчас направлен в ' + a.dir;
@@ -3046,7 +3126,7 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   }
 
   // Явное пояснение, если 5-свинговая воронка 4H видит тренд, а MTF 4H фиксирует локальный боковик
-  if (h4Mtf && h4Mtf.isRange && (a.status === 'IN_POI' || a.status === 'STRUCT_WAIT_POI' || a.status === 'STRUCT_WAIT_BOS')) {
+  if (h4Mtf && h4Mtf.isRange && has4hStruct) {
     statusExp += ' · (внутри 4H сейчас боковик)';
   }
 

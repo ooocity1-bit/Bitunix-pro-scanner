@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 39;
+const TOTAL = 40;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -632,6 +632,25 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assertCleanCard(ctx.buildManualCardDataV19_('NEWUSDT', 'SHORT', { price: 0, chgPct: NaN, bv24: NaN }, {}, cfg, {}, '', null), 'empty');
 
   pass('Manual check stress-test invariants + TV/OKX/KuCoin ticker normalization + full sidebar refresh verified');
+}
+
+// 40. Регрессия AAPLUSDT: 1D SHORT + 4H LONG (контр-тренд) отсекается 1D-фильтром и предупреждает в ПРОВЕРКА ВХОДА
+{
+  const d1ShortBars = buildBarsFromPivots([362, 342, 355, 325], 22, 1.2).concat(buildBarsFromPivots([325, 345], 6, 1.0));
+  const h4LongBounce = buildBarsFromPivots([318, 330, 324, 341, 336, 346, 341], 10, 0.4);
+  const d1Bias = ctx.analyze1dBiasForScanV19_(d1ShortBars, 345);
+  assert.strictEqual(d1Bias.dir, 'SHORT', 'Ожидался дневной тренд 1D SHORT: ' + JSON.stringify(d1Bias));
+  assert.strictEqual(ctx.isCounterTrend1dV19_('LONG', d1Bias), true, '4H LONG против 1D SHORT обязан помечаться как контр-тренд!');
+  assert.strictEqual(ctx.isCounterTrend1dV19_('SHORT', d1Bias), false, '4H SHORT по тренду 1D SHORT не должен отсекаться');
+  assert.strictEqual(ctx.isCounterTrend1dV19_('LONG', { dir: 'RANGE', isRange: true }), false, 'При 1D боковике 4H не должен отсекаться');
+  assert.strictEqual(ctx.isCounterTrend1dV19_('LONG', { dir: 'NONE', isRange: false }), false, 'При нехватке данных 1D (NONE) 4H не должен отсекаться');
+
+  const cardLong = ctx.buildManualCardDataV19_('AAPLUSDT', 'LONG', { price: 345.09, chgPct: 0.8, bv24: 5000000 }, { '1w': d1ShortBars, '1d': d1ShortBars, '4h': h4LongBounce, '1h': h4LongBounce, '15m': h4LongBounce }, cfg, {}, 'BTC', null);
+  assert(cardLong.cardRows[0].val.includes('ПРОТИВ 1D') && cardLong.cardRows[0].valBg === '#FEE2E2', 'Для AAPLUSDT LONG при 1D SHORT должно быть красное предупреждение ПРОТИВ 1D: ' + JSON.stringify(cardLong.cardRows[0]));
+
+  const cardShort = ctx.buildManualCardDataV19_('AAPLUSDT', 'SHORT', { price: 345.09, chgPct: 0.8, bv24: 5000000 }, { '1w': d1ShortBars, '1d': d1ShortBars, '4h': h4LongBounce, '1h': h4LongBounce, '15m': h4LongBounce }, cfg, {}, 'BTC', null);
+  assert(cardShort.cardRows[0].val.includes('1D SHORT') && cardShort.cardRows[0].val.includes('ОТКАТЕ'), 'Для AAPLUSDT SHORT при 1D SHORT + 4H откате должно быть пояснение про откат 4H: ' + JSON.stringify(cardShort.cardRows[0]));
+  pass('AAPLUSDT 1D-vs-4H Top-Down counter-trend filter & manual card warning verified:', cardLong.cardRows[0].val);
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

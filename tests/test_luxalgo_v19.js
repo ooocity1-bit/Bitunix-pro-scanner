@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 18;
+const TOTAL = 19;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -247,6 +247,19 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(ctx.normalizeSymV19_('eth/usdt'), 'ETHUSDT');
   assert.strictEqual(ctx.normalizeSymV19_('RLUSD', { RLUSDUSDT: true }), 'RLUSDUSDT');
   pass('M1: Strict symbol regex & *USD stablecoin normalization verified');
+}
+
+// Тест 19 (ALLOUSDT): Свип ликвидности в хвосте (1 свеча выше HH + мгновенный SFP возврат телом внутрь) -> CHOP
+{
+  const bars = buildBarsFromPivots([0.160, 0.117, 0.152, 0.139, 0.192, 0.167, 0.176], 10, 0.001);
+  const last = bars[bars.length - 1];
+  bars.push({ ts: last.ts + 4 * 3600 * 1000, o: 0.1778, h: 0.1981, l: 0.1776, c: 0.1971 }); // 1 свеча выше 0.192
+  bars.push({ ts: last.ts + 8 * 3600 * 1000, o: 0.1971, h: 0.2010, l: 0.1781, c: 0.1830 }); // SFP-свип и возврат ниже 0.192
+  bars.push({ ts: last.ts + 12 * 3600 * 1000, o: 0.1830, h: 0.1860, l: 0.1790, c: 0.1810 });
+  const res = ctx.analyze4hLuxAlgoV19_(bars, 0.1773, cfg);
+  assert.strictEqual(res.status, 'CHOP', 'Свип ликвидности (1 свеча + SFP возврат) обязан отсеиваться как CHOP, получено: ' + JSON.stringify(res));
+  assert(res.reason.includes('Свип ликвидности'), 'Ожидалась причина Свип ликвидности, получено: ' + res.reason);
+  pass('ALLOUSDT liquidity sweep / SFP rejected:', res.reason);
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

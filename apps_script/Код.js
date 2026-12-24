@@ -755,29 +755,51 @@ function extract4hStructureStateV19_(bars, cfg) {
 
   const dir = isLongStruct ? 'LONG' : 'SHORT';
 
-  // 2B. Обязательный истинный BOS ЗАКРЫТИЕМ ТЕЛА 4H свечи на всей волне до следующего свинга (не тенью!)
+  // 2B. Обязательный истинный BOS с закреплением (≥ 2 закрытия 4H подряд + без SFP-свипа на пике)
+  const checkBosAcceptance = (fromIdx, toIdx, breakLvl) => {
+    let consec = 0, maxConsec = 0, totalCloses = 0, lastBeyondIdx = -1;
+    let extIdx = -1, extP = (dir === 'LONG') ? -Infinity : Infinity;
+    for (let m = fromIdx; m <= toIdx; m++) {
+      const beyond = (dir === 'LONG') ? (bars[m].c > breakLvl) : (bars[m].c < breakLvl);
+      if (beyond) {
+        consec++;
+        totalCloses++;
+        lastBeyondIdx = m;
+        if (consec > maxConsec) maxConsec = consec;
+      } else {
+        consec = 0;
+      }
+      if (dir === 'LONG' && bars[m].h > extP) { extP = bars[m].h; extIdx = m; }
+      if (dir === 'SHORT' && bars[m].l < extP) { extP = bars[m].l; extIdx = m; }
+    }
+    const sfpPeak = (extIdx >= 0) &&
+      (dir === 'LONG' ? (extP > breakLvl && bars[extIdx].c <= breakLvl) : (extP < breakLvl && bars[extIdx].c >= breakLvl)) &&
+      (lastBeyondIdx < extIdx);
+    return { ok: maxConsec >= 2 && !sfpPeak, totalCloses: totalCloses, maxConsec: maxConsec, sfpPeak: sfpPeak, extIdx: extIdx, extP: extP };
+  };
+
   if (dir === 'LONG') {
     for (let i = 1; i < highs.length; i++) {
       const hiPos = sw.indexOf(highs[i]);
       const endM = (hiPos >= 0 && hiPos + 1 < sw.length) ? sw[hiPos + 1].i : (bars.length - 1);
-      let bodyBos = false;
-      for (let m = highs[i - 1].i + 1; m <= endM; m++) {
-        if (bars[m].c > highs[i - 1].p) { bodyBos = true; break; }
-      }
-      if (!bodyBos) {
-        return { st: 'CHOP', dir: dir, reason: 'Нет BOS закрытием 4H выше ' + fmtPriceV19_(highs[i - 1].p) + ' (прокол тенью)', chain: chainStr, eff: 0 };
+      const bos = checkBosAcceptance(highs[i - 1].i + 1, endM, highs[i - 1].p);
+      if (!bos.ok) {
+        const msg = bos.totalCloses === 0
+          ? ('Нет BOS закрытием 4H выше ' + fmtPriceV19_(highs[i - 1].p) + ' (прокол тенью)')
+          : ('Свип ликвидности выше ' + fmtPriceV19_(highs[i - 1].p) + ' без закрепления (SFP)');
+        return { st: 'CHOP', dir: dir, reason: msg, chain: chainStr, eff: 0 };
       }
     }
   } else {
     for (let i = 1; i < lows.length; i++) {
       const loPos = sw.indexOf(lows[i]);
       const endM = (loPos >= 0 && loPos + 1 < sw.length) ? sw[loPos + 1].i : (bars.length - 1);
-      let bodyBos = false;
-      for (let m = lows[i - 1].i + 1; m <= endM; m++) {
-        if (bars[m].c < lows[i - 1].p) { bodyBos = true; break; }
-      }
-      if (!bodyBos) {
-        return { st: 'CHOP', dir: dir, reason: 'Нет BOS закрытием 4H ниже ' + fmtPriceV19_(lows[i - 1].p) + ' (прокол тенью)', chain: chainStr, eff: 0 };
+      const bos = checkBosAcceptance(lows[i - 1].i + 1, endM, lows[i - 1].p);
+      if (!bos.ok) {
+        const msg = bos.totalCloses === 0
+          ? ('Нет BOS закрытием 4H ниже ' + fmtPriceV19_(lows[i - 1].p) + ' (прокол тенью)')
+          : ('Свип ликвидности ниже ' + fmtPriceV19_(lows[i - 1].p) + ' без закрепления (SFP)');
+        return { st: 'CHOP', dir: dir, reason: msg, chain: chainStr, eff: 0 };
       }
     }
   }
@@ -806,9 +828,6 @@ function extract4hStructureStateV19_(bars, cfg) {
   const isFreshImpulse = (dir === 'LONG') ? (sw[4].t === 'H') : (sw[4].t === 'L');
   if (!isFreshImpulse) {
     const freshInv = sw[4].p;
-    let tailBos = false;
-    let tailExtIdx = sw[4].i;
-    let tailExtP = sw[3].p;
     for (let k = sw[4].i + 1; k < bars.length; k++) {
       if (dir === 'LONG' && bars[k].l <= freshInv) {
         return { st: 'BROKEN', dir: dir, reason: 'Слом свежего HL (' + fmtPriceV19_(freshInv) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: freshInv };
@@ -816,16 +835,21 @@ function extract4hStructureStateV19_(bars, cfg) {
       if (dir === 'SHORT' && bars[k].h >= freshInv) {
         return { st: 'BROKEN', dir: dir, reason: 'Слом свежего LH (' + fmtPriceV19_(freshInv) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: freshInv };
       }
-      if (dir === 'LONG') {
-        if (bars[k].c > sw[3].p) tailBos = true;
-        if (bars[k].h > tailExtP) { tailExtP = bars[k].h; tailExtIdx = k; }
-      } else {
-        if (bars[k].c < sw[3].p) tailBos = true;
-        if (bars[k].l < tailExtP) { tailExtP = bars[k].l; tailExtIdx = k; }
-      }
     }
-    const hasValidTailBos = tailBos && (dir === 'LONG' ? (tailExtP > sw[3].p + 0.5 * atr) : (tailExtP < sw[3].p - 0.5 * atr));
+    const tailCheck = checkBosAcceptance(sw[4].i + 1, bars.length - 1, sw[3].p);
+    const sweptBeyond = tailCheck.extIdx >= 0 && (dir === 'LONG' ? (tailCheck.extP > sw[3].p) : (tailCheck.extP < sw[3].p));
+    const hasValidTailBos = tailCheck.ok && (dir === 'LONG' ? (tailCheck.extP > sw[3].p + 0.5 * atr) : (tailCheck.extP < sw[3].p - 0.5 * atr));
     if (!hasValidTailBos) {
+      if (sweptBeyond) {
+        return {
+          st: 'CHOP',
+          dir: dir,
+          reason: 'Свип ликвидности за ' + fmtPriceV19_(sw[3].p) + ' без закрепления (SFP)',
+          chain: chainStr,
+          eff: Number(eff.toFixed(2)),
+          invLvl: freshInv
+        };
+      }
       return {
         st: 'WAIT_BOS',
         dir: dir,
@@ -836,12 +860,12 @@ function extract4hStructureStateV19_(bars, cfg) {
         impBoundsStr: fmtPriceV19_(sw[2].p) + ' → ' + fmtPriceV19_(sw[3].p)
       };
     }
-    // Свежий закрытый BOS в хвосте после HL/LH -> переводим в активный импульс
+    // Свежий подтверждённый BOS (≥ 2 свечи 4H без SFP) в хвосте после HL/LH -> активный импульс
     impStartIdx = sw[4].i;
-    impEndIdx = tailExtIdx;
+    impEndIdx = tailCheck.extIdx;
     invLvl = freshInv;
-    impLow = (dir === 'LONG') ? freshInv : tailExtP;
-    impHigh = (dir === 'LONG') ? tailExtP : freshInv;
+    impLow = (dir === 'LONG') ? freshInv : tailCheck.extP;
+    impHigh = (dir === 'LONG') ? tailCheck.extP : freshInv;
   } else {
     impStartIdx = sw[3].i;
     impEndIdx = sw[4].i;
@@ -1344,7 +1368,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
 
   // Кэш закрытых 4H свечей до закрытия текущей 4H свечи (защита от квоты GAS и таймаута 6 мин)
   const cur4hOpen = Math.floor(Date.now() / (240 * 60000)) * (240 * 60000);
-  const cacheKey = 'STR4H_V195_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 100) + '_' + cfg.poiFibMin + '_';
+  const cacheKey = 'STR4H_V195S_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 100) + '_' + cfg.poiFibMin + '_';
   let cachedStates = (!forceKlines) ? (cacheGetChunkedV19_(cacheKey) || {}) : {};
 
   // Удаляем делистинговые пары из кэша немедленно

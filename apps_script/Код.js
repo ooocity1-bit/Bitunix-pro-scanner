@@ -2154,7 +2154,24 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     shortCtx: shortCtx,
     freshBosTfs: freshBosTfs,
     freshBosBadge: freshBosBadge,
-    liq1d: analyzeLiquidityTfV19_(barsByTf['1d'] || [], livePrice, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: true }),
+    liq1d: (function() {
+      const b1d = barsByTf['1d'] || [];
+      const b4h = barsByTf['4h'] || [];
+      let intraH = 0, intraL = 0;
+      if (b1d.length && b4h.length) {
+        const last1dTs = Number(b1d[b1d.length - 1].ts || 0);
+        if (last1dTs > 0) {
+          const todayUtcStart = last1dTs + 86400000;
+          for (let i = 0; i < b4h.length; i++) {
+            if (Number(b4h[i].ts || 0) >= todayUtcStart) {
+              if (!(intraH > 0) || b4h[i].h > intraH) intraH = b4h[i].h;
+              if (!(intraL > 0) || b4h[i].l < intraL) intraL = b4h[i].l;
+            }
+          }
+        }
+      }
+      return analyzeLiquidityTfV19_(b1d, livePrice, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: true, intradayHigh: intraH, intradayLow: intraL });
+    })(),
     liq4h: analyzeLiquidityTfV19_(barsByTf['4h'] || [], livePrice, { tf: '4h', pivotLR: 3, lookbackBars: 8, includePrevBar: false }),
     rows: [w1, d1, h4, h1, m15],
     byTf: byTf
@@ -2217,6 +2234,8 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
   const pivotLR = o.pivotLR || (tf === '1d' ? 2 : 3);
   const lookbackBars = o.lookbackBars || (tf === '1d' ? 5 : 8);
   const includePrevBar = (o.includePrevBar !== undefined) ? Boolean(o.includePrevBar) : (tf === '1d');
+  const intradayHigh = Number(o.intradayHigh || 0);
+  const intradayLow = Number(o.intradayLow || 0);
 
   if (!bars || bars.length < 10) {
     return {
@@ -2380,9 +2399,9 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     }
 
     if (!pool.forSweepOnly && !broken && !everSwept && !everClosedBeyond) {
-      if (pool.side === 'BSL' && lvl > lp) {
+      if (pool.side === 'BSL' && lvl > lp && !(intradayHigh > 0 && intradayHigh > lvl)) {
         untouchedBsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lvl - lp) / lp) * 100).toFixed(2)) });
-      } else if (pool.side === 'SSL' && lvl < lp) {
+      } else if (pool.side === 'SSL' && lvl < lp && !(intradayLow > 0 && intradayLow < lvl)) {
         untouchedSsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lp - lvl) / lp) * 100).toFixed(2)) });
       }
     }

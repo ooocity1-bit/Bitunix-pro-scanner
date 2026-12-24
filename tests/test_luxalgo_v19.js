@@ -782,7 +782,11 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const rMicro = ctx.analyzeLiquidityTfV19_(microPierceBars, 102.0, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
   assert.strictEqual(rMicro.swept, false, 'Микро-прокол (<0.05% / <0.05×ATR) должен отсеиваться как тиковый шум: ' + JSON.stringify(rMicro.sweep));
 
-  pass('1D & 4H Liquidity Pools (BSL/SSL, EQH/EQL, PDH/PDL), Sweeps vs true breakouts, noise filters, and card rows verified');
+  // 8) Внутридневной фильтр 1D магнитов: если сегодня на 4H уже прокололи вчерашний PDH (103.5), он НЕ должен оставаться в нетронутых 1D магнитах
+  const rIntra = ctx.analyzeLiquidityTfV19_(d1Bars, 102.5, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: true, intradayHigh: 104.2, intradayLow: 101.0 });
+  assert(rIntra.nearestBsl && rIntra.nearestBsl.kind === 'Swing H' && rIntra.nearestBsl.lvl === 112.0, 'Уже снятый сегодня на 4H PDH (103.5) должен исключаться из 1D магнитов, уступая Swing H 112.0: ' + JSON.stringify(rIntra.nearestBsl));
+
+  pass('1D & 4H Liquidity Pools (BSL/SSL, EQH/EQL, PDH/PDL), Sweeps vs true breakouts, intraday magnet filter, and card rows verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

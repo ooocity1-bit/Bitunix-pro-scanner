@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 25;
+const TOTAL = 27;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -348,6 +348,25 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(mtfIn.ltfStatus, 'ACTIVE_CONFIRMED');
   assert.strictEqual(mtfIn.masterCode, 'FULL_SYNC_POI');
   pass('LTF Gating rule verified (inactive outside POI -> FULL_SYNC_POI inside POI)');
+}
+
+// Тест 26 (Email POI Alert): формирование письма при появлении нового инструмента на листах 4H LONG/SHORT POI
+{
+  const p = ctx.buildPoiEmailPayloadV19_([
+    { dir: 'LONG', sym: 'ETHUSDT', price: 2450, poiLabel: 'Fib 62% (Discount) + 4H OB', invLvl: 2300, distInvPct: 6.12, eff: 0.48, totalVol24: 1200000000 }
+  ], '2026-12-24 03:20', 'BTC LuxAlgo: 1D SHORT', 'https://docs.google.com/spreadsheets/d/test');
+  assert(p && p.subject.includes('ETHUSDT') && p.body.includes('ETHUSDT') && p.body.includes('2300'), 'Некорректное письмо POI: ' + JSON.stringify(p));
+  assert.strictEqual(ctx.buildPoiEmailPayloadV19_([], '2026-12-24 03:20', '', ''), null);
+  pass('Email POI alert payload verified:', p.subject);
+}
+
+// Тест 27 (Email Listing/Delisting Alert): формирование письма при листинге/делистинге OPEN *USDT пар Bitunix
+{
+  const p = ctx.buildListingEmailPayloadV19_({ changed: true, listed: ['NEWCOINUSDT'], delisted: ['OLDCOINUSDT'] }, '2026-12-24 03:20', 'https://docs.google.com/spreadsheets/d/test');
+  assert(p && p.subject.includes('Листинг +1') && p.subject.includes('Делистинг -1'), 'Некорректная тема письма листинга: ' + JSON.stringify(p));
+  assert(p.body.includes('NEWCOINUSDT') && p.body.includes('OLDCOINUSDT'), 'Некорректное тело письма листинга');
+  assert.strictEqual(ctx.buildListingEmailPayloadV19_({ changed: false, listed: [], delisted: [] }, '2026-12-24 03:20', ''), null);
+  pass('Email Listing/Delisting alert payload verified:', p.subject);
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

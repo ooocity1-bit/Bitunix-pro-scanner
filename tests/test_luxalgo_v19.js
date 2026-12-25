@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 57;
+const TOTAL = 62;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -1491,8 +1491,245 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   // Синхронизация текстов 45–92%
   assert(code.includes("OB/FVG 45–92%"), 'Подписи OB/FVG 45–92% должны быть синхронизированы');
 
-  // Заглушка для S3A-06 (переносится в Волну 2B — StructPro MTF analyzeSmcTfV19_)
-  pass('S2-06+S2-07: deep 4H FVG array preserved & 45% OB/FVG bounce threshold verified (S3A-06 deferred to Wave 2B)');
+  // 3) S3A-06: в analyzeSmcTfV19_ глубокий FVG также не перезаписывается более верхним FVG
+  const smcRes = ctx.analyzeSmcTfV19_(bars, 159.0, {
+    tf: '4h', swingLen: 5, internalLen: 3, minorLen: 2,
+    poiFibMin: 62, poiFibMax: 82, strictLR: 3, minSwingAtr: 1.2
+  });
+  assert(Array.isArray(smcRes.fvgs) && smcRes.fvgs.length >= 2, 'S3A-06: analyzeSmcTfV19_ должен сохранять массив активных FVG: ' + JSON.stringify(smcRes.fvgs));
+  assert.strictEqual(smcRes.hitFvg, true, 'S3A-06: цена внутри глубокого FVG должна давать hitFvg=true: ' + JSON.stringify(smcRes));
+  assert.strictEqual(smcRes.inPoi, true, 'S3A-06: глубокий FVG в зоне 45–92% должен давать inPoi=true: ' + JSON.stringify(smcRes));
+
+  pass('S2-06+S3A-06+S2-07: deep FVG array preserved in 4H & MTF cores + 45% OB/FVG bounce threshold verified');
+}
+
+// ---------- TEST 58 (S3A-01, S3A-05): свежий CHOCH обнуляет застой в detectRangeRegimeV19_; barsSinceExt=1 ----------
+{
+  const h4Ms = 4 * 3600 * 1000;
+  let t = 1700000000000;
+  const pushB = (arr, o, h, l, c) => { arr.push({ ts: t, o, h, l, c }); t += h4Ms; };
+
+  // 1) S3A-01: свежий CHOCH (2 бара назад) сбрасывает barsSinceStrictBos в detectRangeRegimeV19_
+  const bars = [];
+  for (let i = 0; i < 6; i++) pushB(bars, 100, 102, 99, 101);
+  pushB(bars, 101, 103, 95, 96); // Swing L @ 95
+  for (let i = 0; i < 6; i++) pushB(bars, 100, 102, 99, 101);
+  pushB(bars, 101, 108, 100, 106); // Swing H @ 108
+  for (let i = 0; i < 16; i++) pushB(bars, 101, 103, 99, 101); // плоский застой
+  // Резкий пробой вниз (CHOCH 2 бара назад)
+  pushB(bars, 100, 101, 90, 91);
+  pushB(bars, 91, 93, 89, 92);
+  pushB(bars, 92, 94, 90, 91);
+
+  const atr = ctx.calcAtr14V19_(bars);
+  const strictSwings = ctx.extractStrictSwingsV19_(bars, 3, 3, 1.0, atr);
+  const strictBos = ctx.runStrictBosCheckV19_(bars, strictSwings, atr, { strictLR: 3 });
+  const rngAfterChoch = ctx.detectRangeRegimeV19_(bars, strictBos, strictSwings, strictBos, 91, atr, {
+    boxWin: 20, staleExtBars: 10, staleBosBars: 14
+  });
+  assert(rngAfterChoch.barsSinceStrictBos <= 5,
+    'S3A-01: свежий CHOCH/BOS обязан сбрасывать barsSinceStrictBos (а не тянуть старый BOS): ' + JSON.stringify(rngAfterChoch));
+
+  // 2) S3A-05: при barsSinceExt = 1 (свежий экстремум на краю коробки) isRange === false и boxAge унифицирован
+  const freshExtSw = { dir: 'LONG', weakIdx: bars.length - 2, weakLvl: bars[bars.length - 2].l, barsSinceEvent: 1 };
+  const rngFreshExt = ctx.detectRangeRegimeV19_(bars, freshExtSw, strictSwings, { barsSinceBos: 25, barsSinceEvent: 25 }, 91, atr, {
+    boxWin: 20, staleExtBars: 10, staleBosBars: 14
+  });
+  assert.strictEqual(rngFreshExt.barsSinceExt, 1, 'S3A-05: ожидался barsSinceExt=1: ' + JSON.stringify(rngFreshExt));
+  assert.strictEqual(rngFreshExt.isRange, false, 'S3A-05: свежий экстремум 1 бар назад не должен давать isRange=true');
+  assert.strictEqual(rngFreshExt.boxAge, 1, 'S3A-05: boxAge должен совпадать с ageForCheck (=1)');
+
+  pass('S3A-01+S3A-05: fresh CHOCH resets range staleness & barsSinceExt=1 prevents false RANGE');
+}
+
+// ---------- TEST 59 (S3A-02): runLuxAlgoLegV19_ не пропускает бар i+1 после SFP (обновление противоположного trail) ----------
+{
+  const h4Ms = 4 * 3600 * 1000;
+  let t = 1700000000000;
+  const bars = [];
+  const pushB = (o, h, l, c) => { bars.push({ ts: t, o, h, l, c }); t += h4Ms; };
+  // Создаём валидный пивот H @ 110 и пивот L @ 95
+  for (let i = 0; i < 4; i++) pushB(100, 102, 98, 101);
+  pushB(105, 110, 104, 108); // pivH @ 110
+  for (let i = 0; i < 4; i++) pushB(104, 106, 102, 103);
+  pushB(98, 100, 95, 97);   // pivL @ 95
+  for (let i = 0; i < 4; i++) pushB(102, 106, 101, 105);
+  // Бар i: закрывается выше pivH (110) -> кандидат на пробой
+  pushB(108, 112, 107, 111.5);
+  // Бар i+1: BSL_SFP (h > 112, c <= 110), НО одновременно глубоко пробивает вниз trailBot (l=80 << 95)!
+  pushB(111, 115, 80, 109);
+  // Бар i+2: спокойная свеча внутри диапазона (не должна перезаписывать trailBot ниже 80)
+  pushB(108, 109, 100, 105);
+
+  const leg = ctx.runLuxAlgoLegV19_(bars, 3, 2.0);
+  assert(leg.sweep && leg.sweep.type === 'SSL_SWEEP' && leg.sweep.idx === 15, 'S3A-02: на баре i+1 после BSL_SFP должен обработаться SSL_SWEEP на idx=15: ' + JSON.stringify(leg));
+  assert.strictEqual(leg.trailBot, 80, 'S3A-02: после BSL_SFP бар i+1 обязан обработаться и обновить trailBot=80: ' + JSON.stringify(leg));
+  assert.strictEqual(leg.trailTop, 115, 'S3A-02: trailTop должен обновиться на 115');
+  pass('S3A-02: runLuxAlgoLegV19_ processes bar i+1 trail & pivots after SFP without i++ skip');
+}
+
+// ---------- TEST 60 (S3A-03, S3A-04): согласованность masterCode/masterHuman/ltfStatus при FAKE_BOS_4H и 1D NONE && 1W LONG ----------
+{
+  // 1) S3A-03: FAKE_BOS_4H (1D SHORT вне POI, 4H LONG в 4H POI) -> ltfStatus НЕ может быть ACTIVE_CONFIRMED
+  const w1Short = buildBarsFromPivots([100, 75, 88, 50], 18, 0.5).concat(buildBarsFromPivots([50, 58], 3, 0.5));
+  const d1Short = buildBarsFromPivots([100, 75, 88, 50], 26, 0.5).concat(buildBarsFromPivots([50, 58], 4, 0.5));
+  const h4LongPoi = buildBarsFromPivots([50, 56, 52, 60, 56, 63, 58], 10, 0.2);
+  const mtfFake = ctx.buildBtcMtfChainV19_({ '1w': w1Short, '1d': d1Short, '4h': h4LongPoi, '1h': d1Short, '15m': d1Short }, 58, cfg);
+  assert.strictEqual(mtfFake.masterCode, 'FAKE_BOS_4H', 'Ожидался FAKE_BOS_4H: ' + JSON.stringify(mtfFake.masterCode));
+  assert.strictEqual(mtfFake.ltfStatus, 'INACTIVE_OUTSIDE_POI', 'S3A-03: при FAKE_BOS_4H && !d1.inPoi ltfStatus не должен быть ACTIVE_*: ' + mtfFake.ltfStatus);
+  assert.strictEqual(mtfFake.inHtfPoi, false, 'S3A-03: контр-трендовая 4H POI не должна засчитываться как inHtfPoi');
+
+  // 2) S3A-04: 1D = NONE (мало свечей), 1W = LONG, 4H = SHORT -> masterHuman согласован с masterBadge (не "Нет чёткого тренда")
+  const w1Long = buildBarsFromPivots([100, 125, 112, 160], 18, 0.5).concat(buildBarsFromPivots([160, 152], 3, 0.5));
+  const h4Short = buildBarsFromPivots([160, 145, 152, 138, 146, 130, 136], 10, 0.3);
+  const mtfD1None = ctx.buildBtcMtfChainV19_({ '1w': w1Long, '1d': [], '4h': h4Short, '1h': h4Short, '15m': h4Short }, 136, cfg);
+  assert.strictEqual(mtfD1None.byTf['1d'].dir, 'NONE');
+  assert.strictEqual(mtfD1None.byTf['1w'].dir, 'LONG');
+  assert.strictEqual(mtfD1None.masterCode, 'MIXED');
+  assert(mtfD1None.masterHuman.includes('1D без тренда') && mtfD1None.masterHuman.includes('1W вверх'),
+    'S3A-04: masterHuman обязан отражать 1D без тренда и 1W вверх: ' + mtfD1None.masterHuman);
+
+  pass('S3A-03+S3A-04: FAKE_BOS_4H ltfStatus consistency & 1D NONE / 1W LONG masterHuman verified');
+}
+
+// ---------- TEST 61 (S3B-01, S3B-02, S3B-04): сырые Swing H/L + EQH brokenBetween по теням + dedupePools 0.30% ----------
+{
+  const mkBar = (o, h, l, c, i) => ({ ts: 1700000000000 + i * 14400000, o, h, l, c, v: 1000 });
+
+  // 1) S3B-01: промежуточный Swing H2 (101.5) после H1 (105.0) НЕ теряется и его свип фиксируется;
+  //    а уже зафиксированный свип H1=100.0 НЕ исчезает после подтверждения нового более высокого PH=101.4
+  const vanishBars = [
+    mkBar(95, 96, 94, 95.5, 0),
+    mkBar(95.5, 97, 95, 96.5, 1),
+    mkBar(96.5, 98, 96, 97.5, 2),
+    mkBar(97.5, 100.0, 97, 98.5, 3), // rawH1 @ 100.0 (confirmIdx=6)
+    mkBar(98.5, 99, 96, 97, 4),
+    mkBar(97, 98, 95, 96, 5),
+    mkBar(96, 97.5, 94.5, 95.5, 6),
+    mkBar(95.5, 96.5, 93, 95, 7),
+    mkBar(95, 97, 94, 96.5, 8),
+    mkBar(96.5, 98, 95.5, 97.5, 9),
+    mkBar(97.5, 99, 96.5, 98.5, 10),
+    mkBar(98.5, 99.5, 97.5, 99.0, 11),
+    mkBar(99.0, 101.4, 98.0, 99.0, 12), // WICK-свип H1=100.0 (на 16-й свече сам станет PH=101.4)
+    mkBar(99.0, 99.5, 97.0, 98.0, 13),
+    mkBar(98.0, 98.5, 96.5, 97.5, 14),
+    mkBar(97.5, 98.0, 96.0, 97.0, 15)
+  ];
+  const rBefore = ctx.analyzeLiquidityTfV19_(vanishBars.slice(0, 15), 97.5, { tf: '4h', pivotLR: 3, lookbackBars: 8, includePrevBar: false });
+  const rAfter = ctx.analyzeLiquidityTfV19_(vanishBars, 97.0, { tf: '4h', pivotLR: 3, lookbackBars: 8, includePrevBar: false });
+  assert.strictEqual(rBefore.swept, true, 'До подтверждения PH=101.4 свип H1=100.0 должен быть виден');
+  assert.strictEqual(rAfter.swept, true, 'S3B-01: после подтверждения PH=101.4 свип H1=100.0 НЕ должен исчезать!');
+
+  // 2) S3B-02: тень выше refLvl между двумя пивотами разрушает EQH
+  const eqhWickBetween = [
+    mkBar(90, 92, 89, 91, 0),
+    mkBar(91, 95, 90, 94, 1),
+    mkBar(94, 100.0, 93, 98, 2),   // H1 @ 100.0
+    mkBar(98, 99, 94, 95, 3),
+    mkBar(95, 96, 92, 93, 4),
+    mkBar(93, 104.5, 92.5, 99.4, 5), // вынос тенью 104.5 > 100.0 (закрытие 99.4 <= 100.0!)
+    mkBar(99.4, 99.5, 94, 95, 6),
+    mkBar(95, 97, 92, 96, 7),
+    mkBar(96, 99.9, 94, 97, 8),    // H2 @ 99.9
+    mkBar(97, 98, 93, 94, 9),
+    mkBar(94, 96, 92, 93, 10),
+    mkBar(93, 95, 92, 94, 11)
+  ];
+  const rWickBet = ctx.analyzeLiquidityTfV19_(eqhWickBetween, 94, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
+  assert(rWickBet.nearestBsl && rWickBet.nearestBsl.kind !== 'EQH',
+    'S3B-02: прокол тенью между свингами обязан отменять EQH: ' + JSON.stringify(rWickBet.nearestBsl));
+
+  // 3) S3B-04: EQH (100.24 vs 100.00, разница 0.24%) не прячется за Swing H (100.00) в dedupePools
+  const eqh024 = [
+    mkBar(90, 92, 89, 91, 0),
+    mkBar(91, 95, 90, 94, 1),
+    mkBar(94, 100.00, 93, 98, 2),
+    mkBar(98, 99, 94, 95, 3),
+    mkBar(95, 96, 92, 93, 4),
+    mkBar(93, 95, 91, 92, 5),
+    mkBar(92, 96, 91.5, 95, 6),
+    mkBar(95, 100.24, 94, 98, 7), // 0.24% от 100.00 -> EQH @ 100.24 (priority 3)
+    mkBar(98, 99, 94, 95, 8),
+    mkBar(95, 96, 93, 94, 9),
+    mkBar(94, 96, 93, 95, 10)
+  ];
+  const r024 = ctx.analyzeLiquidityTfV19_(eqh024, 95, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
+  assert(r024.nearestBsl && r024.nearestBsl.kind === 'EQH',
+    'S3B-04: EQH с разницей 0.24% должен побеждать Swing H в dedupePools: ' + JSON.stringify(r024.nearestBsl));
+  assert.strictEqual(r024.untouchedBslCount, 1, 'S3B-04: EQH и его составляющий Swing H должны склеиваться в 1 пул');
+
+  pass('S3B-01+S3B-02+S3B-04: raw pivots keep sweeps, EQH checks wicks between, dedupePools matches 0.30%');
+}
+
+// ---------- TEST 62 (S3B-03, S3B-05, S3B-07): инвалидация 1D-свипа по 4H и close за lvl; 00:00–04:00 UTC; outside-bar tie-break ----------
+{
+  const DAY_MS = 86400000;
+  const H1_MS = 3600000;
+  const mkBarTs = (ts, o, h, l, c) => ({ ts, o, h, l, c, v: 1000 });
+
+  // 1) S3B-03a: 1D SSL-свип (PDL=100000, sweepExt=99200) инвалидируется при внутридневном проливе на 4H / lp=93000
+  const baseTs = 1760000000000;
+  const d1Sweep = [
+    mkBarTs(baseTs + 0 * DAY_MS, 105000, 106000, 104000, 105500),
+    mkBarTs(baseTs + 1 * DAY_MS, 105500, 106000, 103000, 103500),
+    mkBarTs(baseTs + 2 * DAY_MS, 103500, 104000, 102000, 102500),
+    mkBarTs(baseTs + 3 * DAY_MS, 102500, 103000, 101000, 101500),
+    mkBarTs(baseTs + 4 * DAY_MS, 101500, 102000, 100500, 101000),
+    mkBarTs(baseTs + 5 * DAY_MS, 101000, 101500, 100200, 100800),
+    mkBarTs(baseTs + 6 * DAY_MS, 100800, 101200, 100100, 100500),
+    mkBarTs(baseTs + 7 * DAY_MS, 100500, 101000, 100050, 100400),
+    mkBarTs(baseTs + 8 * DAY_MS, 100400, 101500, 100000, 101200), // PDL @ 100000
+    mkBarTs(baseTs + 9 * DAY_MS, 101200, 102000, 99200, 101400)   // ieri SSL wick sweep PDL=100000 (ext=99200)
+  ];
+  const rInv4h = ctx.analyzeLiquidityTfV19_(d1Sweep, 93000, {
+    tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: true,
+    intradayHigh: 101400, intradayLow: 92800, intradayCloseHigh: 101000, intradayCloseLow: 93000
+  });
+  assert.strictEqual(rInv4h.swept, false, 'S3B-03: 1D SSL-свип обязан инвалидироваться при пробое sweepExt на 4H / lp: ' + JSON.stringify(rInv4h.sweep));
+
+  // 2) S3B-03b: закрытие существенно выше lvl (104.5 при lvl=100, sweepExt=105) инвалидирует BSL-свип
+  const wideWick = [
+    mkBarTs(baseTs + 0 * DAY_MS, 95, 96, 94, 95.5),
+    mkBarTs(baseTs + 1 * DAY_MS, 95.5, 97, 95, 96.5),
+    mkBarTs(baseTs + 2 * DAY_MS, 96.5, 100.0, 96, 97.5), // Swing H @ 100.0
+    mkBarTs(baseTs + 3 * DAY_MS, 97.5, 98.5, 95, 96),
+    mkBarTs(baseTs + 4 * DAY_MS, 96, 97, 94, 95),
+    mkBarTs(baseTs + 5 * DAY_MS, 95, 96.5, 94, 95.5),
+    mkBarTs(baseTs + 6 * DAY_MS, 95.5, 98, 95, 97.5),
+    mkBarTs(baseTs + 7 * DAY_MS, 97.5, 105.0, 97, 99.0), // широкий свип BSL до 105.0
+    mkBarTs(baseTs + 8 * DAY_MS, 99.0, 104.8, 98.5, 104.5), // закрытие 104.5 существенно выше lvl=100 (внутри тени 105)
+    mkBarTs(baseTs + 9 * DAY_MS, 104.5, 104.9, 102.0, 103.5)
+  ];
+  const rInvClose = ctx.analyzeLiquidityTfV19_(wideWick, 103.5, { tf: '4h', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
+  assert.strictEqual(rInvClose.swept, false, 'S3B-03: закрытие 104.5 существенно выше lvl=100 должно инвалидировать BSL-свип: ' + JSON.stringify(rInvClose.sweep));
+
+  // 3) S3B-05: в окне 00:00–04:00 UTC (нет закрытых 4H свечей дня) 1h/15m свечи снимают PDH из liq1d.nearestBsl
+  const d1Today = d1Sweep.slice(0, 9).concat([mkBarTs(baseTs + 9 * DAY_MS, 100500, 100000, 98000, 99000)]); // PDH = 100000
+  const todayStart = (baseTs + 9 * DAY_MS) + DAY_MS;
+  const h1Early = [mkBarTs(todayStart + 0 * H1_MS, 99000, 101500, 98800, 99200)]; // снял PDH=100000 в 00:00–01:00 UTC!
+  const mtfEarly = ctx.buildBtcMtfChainV19_({ '1w': [], '1d': d1Today, '4h': [], '1h': h1Early, '15m': [] }, 99200, cfg, 'BTC');
+  assert(!mtfEarly.liq1d.nearestBsl || mtfEarly.liq1d.nearestBsl.kind !== 'PDH',
+    'S3B-05: снятый в 00:00–04:00 UTC на 1h PDH не должен оставаться в нетронутых 1D магнитах: ' + JSON.stringify(mtfEarly.liq1d.nearestBsl));
+
+  // 4) S3B-07: outside-bar свеча с глубоким проколом SSL (-5.0) и мелким проколом BSL (+0.25) -> побеждает SSL
+  const outsideBar = [
+    mkBarTs(baseTs + 0 * DAY_MS, 95, 96, 94, 95),
+    mkBarTs(baseTs + 1 * DAY_MS, 95, 97, 94.5, 96.5),
+    mkBarTs(baseTs + 2 * DAY_MS, 96.5, 100.0, 96, 98),  // Swing H @ 100.0
+    mkBarTs(baseTs + 3 * DAY_MS, 98, 99, 95, 96),
+    mkBarTs(baseTs + 4 * DAY_MS, 96, 97, 94, 95),
+    mkBarTs(baseTs + 5 * DAY_MS, 95, 96, 93.0, 94.5),   // Swing L @ 93.0
+    mkBarTs(baseTs + 6 * DAY_MS, 94.5, 97, 94, 96.5),
+    mkBarTs(baseTs + 7 * DAY_MS, 96.5, 98, 95, 97),
+    mkBarTs(baseTs + 8 * DAY_MS, 97, 98.5, 96, 97.5),
+    mkBarTs(baseTs + 9 * DAY_MS, 97.5, 100.25, 88.0, 99.95) // outside-bar: BSL +0.25 vs SSL -5.0
+  ];
+  const rOut = ctx.analyzeLiquidityTfV19_(outsideBar, 99.95, { tf: '4h', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
+  assert.strictEqual(rOut.swept, true);
+  assert.strictEqual(rOut.sweep.side, 'SSL', 'S3B-07: на outside-bar свече должен победить более глубокий прокол SSL (-5.0 vs +0.25): ' + JSON.stringify(rOut.sweep));
+
+  pass('S3B-03+S3B-05+S3B-07: 1D sweep 4H/close invalidation, 00:00–04:00 UTC 1h/15m magnet filter & outside-bar tie-break verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

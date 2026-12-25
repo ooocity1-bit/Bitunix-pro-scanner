@@ -4275,7 +4275,8 @@ function toggleWatchlistListV19_(list, sym) {
   return clean.slice(0, 200);
 }
 
-function setSidebarBucketMapV19_(rawMap, sym, bucket) {
+function setSidebarBucketMapV19_(rawMap, sym, bucket, explicit) {
+  const isExplicit = (explicit && typeof explicit === 'object') ? Boolean(explicit.explicit) : Boolean(explicit);
   const allowed = { long: 1, short: 1, watch: 1 };
   const out = {};
   if (rawMap && typeof rawMap === 'object') {
@@ -4293,7 +4294,7 @@ function setSidebarBucketMapV19_(rawMap, sym, bucket) {
     const b = String(bucket || '').toLowerCase().trim();
     if (!b || b === 'none' || !allowed[b]) {
       delete out[s];
-    } else if (out[s] === b) {
+    } else if (!isExplicit && out[s] === b) {
       delete out[s];
     } else {
       out[s] = b;
@@ -4340,7 +4341,7 @@ function saveSidebarBucketsV19_(bucketsMap) {
     return clean;
   } catch (e) {
     Logger.log('saveSidebarBucketsV19_ err: ' + e);
-    return bucketsMap || {};
+    throw e;
   }
 }
 
@@ -4349,16 +4350,17 @@ function readWatchlistV19_() {
   return Object.keys(b).filter(k => b[k] === 'watch').slice(0, 200);
 }
 
-function setSidebarBucketV195(sym, bucket) {
+function setSidebarBucketV195(sym, bucket, explicit) {
   const lock = LockService.getScriptLock();
   const locked = lock.tryLock(5000);
+  if (!locked) {
+    throw new Error('Список корзин занят другим обновлением — повтори через пару секунд');
+  }
   try {
-    const next = setSidebarBucketMapV19_(readSidebarBucketsV19_(), sym, bucket);
+    const next = setSidebarBucketMapV19_(readSidebarBucketsV19_(), sym, bucket, explicit);
     return saveSidebarBucketsV19_(next);
   } finally {
-    if (locked) {
-      try { lock.releaseLock(); } catch (le) {}
-    }
+    try { lock.releaseLock(); } catch (le) {}
   }
 }
 
@@ -4478,18 +4480,27 @@ function getSidebarDataV195() {
     const rLive = UrlFetchApp.fetch('https://fapi.bitunix.com/api/v1/futures/market/tickers', { muteHttpExceptions: true });
     if (rLive && rLive.getResponseCode() === 200) {
       const jLive = JSON.parse(rLive.getContentText());
-      if ((jLive.code === undefined || Number(jLive.code) === 0) && Array.isArray(jLive.data)) {
-        livePriceMap = {};
+      const codeOk = (jLive.code === undefined) || (jLive.code !== null && String(jLive.code).trim() !== '' && Number(jLive.code) === 0);
+      if (codeOk && Array.isArray(jLive.data)) {
+        const tmpMap = {};
+        let liveCount = 0;
         for (let i = 0; i < jLive.data.length; i++) {
           const t = jLive.data[i];
-          const s = String(t.symbol || '').toUpperCase();
+          if (!t || typeof t !== 'object') continue;
+          const s = String(t.symbol || '').toUpperCase().trim();
           if (!isUsdtFuturesSymV19_(s)) continue;
           const lp = firstPosNumV19_(t.lastPrice, t.last, t.markPrice);
-          if (lp > 0) livePriceMap[s] = lp;
+          if (lp > 0) {
+            tmpMap[s] = lp;
+            liveCount++;
+          }
         }
+        if (liveCount > 0) livePriceMap = tmpMap;
       }
     }
-  } catch (le) {}
+  } catch (le) {
+    Logger.log('getSidebarDataV195 live fetch err: ' + le);
+  }
 
   const today00Utc = Math.floor(Date.now() / 86400000) * 86400000;
   const utcRefMap = cacheGetChunkedV19_('UTC_DAY_REF_V19_' + today00Utc + '_') || {};

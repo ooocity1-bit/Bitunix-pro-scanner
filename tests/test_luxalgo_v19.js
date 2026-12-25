@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 49;
+const TOTAL = 51;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -1033,6 +1033,312 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(selBody.indexOf('tryLock(8000)') < selBody.indexOf('setActiveSheet('), 'selectSidebarSymbolV195 должен переключать вкладку строго ПОСЛЕ tryLock');
 
   pass('S4-01+S4-02+S4-03+S4-06: unified ScriptLock, trigger ordering, onEdit coalescing, and selectSidebarSymbol lock order verified');
+}
+
+// ---------- TEST 50 (S5-01): явное целевое состояние корзины (explicit), отказ при !locked и проброс ошибки записи ----------
+{
+  // 1) setSidebarBucketMapV19_ с explicit=true (идемпотентная установка без нежелательного toggle)
+  let m = ctx.setSidebarBucketMapV19_({}, 'BTCUSDT', 'long', true);
+  assert.strictEqual(m.BTCUSDT, 'long');
+  m = ctx.setSidebarBucketMapV19_(m, 'BTCUSDT', 'long', true);
+  assert.strictEqual(m.BTCUSDT, 'long', 'При explicit=true повторная запись long НЕ должна снимать метку');
+  m = ctx.setSidebarBucketMapV19_(m, 'BTCUSDT', 'short', { explicit: true });
+  assert.strictEqual(m.BTCUSDT, 'short');
+  m = ctx.setSidebarBucketMapV19_(m, 'BTCUSDT', 'none', true);
+  assert.strictEqual(m.BTCUSDT, undefined, 'explicit none обязан удалять ключ');
+  m = ctx.setSidebarBucketMapV19_(m, 'BTCUSDT', 'none', true);
+  assert.strictEqual(m.BTCUSDT, undefined);
+
+  // 2) setSidebarBucketV195: штатная запись при locked=true, отказ без мутации при !locked и проброс ошибки setProperty
+  const store = {};
+  let lockAllowed = true;
+  let throwOnSave = false;
+  let releaseCount = 0;
+  let setPropCount = 0;
+  const bucketCtx = vm.createContext({
+    console,
+    Logger: { log: () => {} },
+    LockService: {
+      getScriptLock: () => ({
+        tryLock: () => lockAllowed,
+        releaseLock: () => { releaseCount++; }
+      })
+    },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+        setProperty: (k, v) => {
+          if (throwOnSave) throw new Error('Quota exceeded');
+          setPropCount++;
+          store[k] = String(v);
+        }
+      })
+    }
+  });
+  vm.runInContext(code, bucketCtx);
+
+  const r1 = bucketCtx.setSidebarBucketV195('BTCUSDT', 'long', true);
+  assert.strictEqual(r1.BTCUSDT, 'long');
+  assert.strictEqual(releaseCount, 1);
+  // Повторный explicit 'long' остаётся идемпотентным в PropertiesService
+  const r2 = bucketCtx.setSidebarBucketV195('BTCUSDT', 'long', true);
+  assert.strictEqual(r2.BTCUSDT, 'long');
+  const r3 = bucketCtx.setSidebarBucketV195('ETHUSDT', 'watch', { explicit: true });
+  assert.strictEqual(r3.BTCUSDT, 'long');
+  assert.strictEqual(r3.ETHUSDT, 'watch');
+  assert.strictEqual(store.WATCHLIST_V19, 'ETHUSDT');
+
+  // При !locked обязан выбрасывать ошибку и НЕ изменять PropertiesService
+  const snapBeforeLockFail = store.SIDEBAR_BUCKETS_V19;
+  const writesBeforeLockFail = setPropCount;
+  lockAllowed = false;
+  let lockThrew = false;
+  try {
+    bucketCtx.setSidebarBucketV195('BTCUSDT', 'none', true);
+  } catch (e) {
+    lockThrew = true;
+  }
+  assert.strictEqual(lockThrew, true, 'При !locked setSidebarBucketV195 обязан выбрасывать ошибку');
+  assert.strictEqual(setPropCount, writesBeforeLockFail, 'При !locked запись в PropertiesService запрещена');
+  assert.strictEqual(store.SIDEBAR_BUCKETS_V19, snapBeforeLockFail, 'Данные корзин при !locked не должны изменяться');
+
+  // При сбое PropertiesService.setProperty ошибка обязана пробрасываться клиенту, а lock — освобождаться
+  lockAllowed = true;
+  throwOnSave = true;
+  const releasesBeforeSaveErr = releaseCount;
+  let saveThrew = false;
+  try {
+    bucketCtx.setSidebarBucketV195('SOLUSDT', 'short', true);
+  } catch (e) {
+    saveThrew = /Quota exceeded/.test(String(e));
+  }
+  assert.strictEqual(saveThrew, true, 'saveSidebarBucketsV19_ обязан пробрасывать ошибку записи');
+  assert.strictEqual(releaseCount, releasesBeforeSaveErr + 1, 'Lock должен освобождаться в finally при ошибке записи');
+
+  pass('S5-01: explicit bucket state, fail-closed tryLock guard, and save error propagation verified');
+}
+
+// ---------- TEST 51 (S5-02, S5-03, S5-04, S5-06 + S5-01/S5-05/S5-16): VM-тест клиентского JS из Sidebar.html ----------
+{
+  const sidebarHtml = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Sidebar.html'), 'utf8');
+  const scriptMatch = sidebarHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert(scriptMatch && scriptMatch[1], 'Не найден блок <script> в Sidebar.html');
+  const sidebarJs = scriptMatch[1] + '\n;this.__state = state;';
+  // Проверка синтаксиса клиентского JS
+  new vm.Script(sidebarJs, { filename: 'Sidebar.html' });
+
+  const els = {};
+  const docListeners = {};
+  function mkEl(tag, id) {
+    const classes = new Set();
+    const listeners = {};
+    const el = {
+      id: id || '',
+      tagName: String(tag || 'DIV').toUpperCase(),
+      textContent: '',
+      _innerHTML: '',
+      get innerHTML() { return this._innerHTML; },
+      set innerHTML(v) {
+        this._innerHTML = String(v);
+        if (v === '') this.children = [];
+      },
+      _cls: '',
+      get className() { return this._cls; },
+      set className(v) {
+        this._cls = String(v || '');
+        classes.clear();
+        this._cls.split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
+      },
+      value: '',
+      disabled: false,
+      href: '',
+      dataset: {},
+      style: {},
+      children: [],
+      classList: {
+        add: (c) => { classes.add(c); el._cls = Array.from(classes).join(' '); },
+        remove: (c) => { classes.delete(c); el._cls = Array.from(classes).join(' '); },
+        toggle: (c, force) => {
+          const on = (force === undefined) ? !classes.has(c) : Boolean(force);
+          if (on) classes.add(c); else classes.delete(c);
+          el._cls = Array.from(classes).join(' ');
+          return on;
+        },
+        contains: (c) => classes.has(c)
+      },
+      addEventListener: (ev, fn) => {
+        if (!listeners[ev]) listeners[ev] = [];
+        listeners[ev].push(fn);
+      },
+      appendChild: (child) => {
+        if (child && child._isFrag) child.children.forEach(c => el.children.push(c));
+        else if (child) el.children.push(child);
+      },
+      focus: () => { doc.activeElement = el; },
+      select: () => {},
+      scrollIntoView: () => {}
+    };
+    return el;
+  }
+
+  const tabs = ['long', 'short', 'watch', 'all'].map(t => {
+    const b = mkEl('BUTTON', 'tab_' + t);
+    b.dataset.tab = t;
+    return b;
+  });
+  const doc = {
+    activeElement: mkEl('DIV', 'list'),
+    getElementById: (id) => {
+      if (!els[id]) els[id] = mkEl(id === 'searchInput' ? 'INPUT' : 'DIV', id);
+      return els[id];
+    },
+    createElement: (tag) => mkEl(tag, ''),
+    createDocumentFragment: () => ({
+      _isFrag: true,
+      children: [],
+      appendChild(c) { this.children.push(c); }
+    }),
+    querySelector: (sel) => {
+      const listChildren = (els.list && els.list.children) || [];
+      if (sel === '#list .row.selected') return listChildren.find(r => r.classList.contains('selected')) || null;
+      const m = sel.match(/^#list \.row\[data-idx="(\d+)"\]$/);
+      if (m) return listChildren.find(r => String(r.dataset.idx) === m[1]) || null;
+      return null;
+    },
+    querySelectorAll: (sel) => (sel === '.tab' ? tabs : []),
+    addEventListener: (ev, fn) => {
+      if (!docListeners[ev]) docListeners[ev] = [];
+      docListeners[ev].push(fn);
+    }
+  };
+
+  let timerSeq = 0;
+  const timers = new Map();
+  const rpcCalls = [];
+  function makeRunner(onSuccess, onFailure) {
+    return {
+      withSuccessHandler: (fn) => makeRunner(fn, onFailure),
+      withFailureHandler: (fn) => makeRunner(onSuccess, fn),
+      getSidebarDataV195: (...args) => { rpcCalls.push({ method: 'getSidebarDataV195', args, onSuccess, onFailure }); },
+      selectSidebarSymbolV195: (...args) => { rpcCalls.push({ method: 'selectSidebarSymbolV195', args, onSuccess, onFailure }); },
+      setSidebarBucketV195: (...args) => { rpcCalls.push({ method: 'setSidebarBucketV195', args, onSuccess, onFailure }); },
+      refreshAllFromSidebarV195: (...args) => { rpcCalls.push({ method: 'refreshAllFromSidebarV195', args, onSuccess, onFailure }); }
+    };
+  }
+
+  const sbCtx = vm.createContext({
+    console,
+    document: doc,
+    google: { script: { run: makeRunner(null, null) } },
+    setTimeout: (fn, ms) => { const id = ++timerSeq; timers.set(id, { fn, ms }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    encodeURIComponent
+  });
+  vm.runInContext(sidebarJs, sbCtx);
+  const st = sbCtx.__state;
+
+  // Стартовый loadData() отправил getSidebarDataV195
+  assert.strictEqual(rpcCalls.length, 1);
+  assert.strictEqual(rpcCalls.shift().method, 'getSidebarDataV195');
+
+  // 1) S5-03: applyData(null) и applyData(undefined) не падают с TypeError
+  assert.doesNotThrow(() => sbCtx.applyData(null), 'applyData(null) не должен бросать исключение');
+  assert.doesNotThrow(() => sbCtx.applyData(undefined), 'applyData(undefined) не должен бросать исключение');
+  assert.strictEqual(st.all.length, 0);
+
+  // 2) S5-04 + S5-05: escHtml экранирует XSS-символы, applyData фильтрует не-*USDT, статус показывает livePricesOk=false и utcSyncedCount=0
+  const escaped = sbCtx.escHtml('<img src=x onerror="alert(1)">&\'');
+  assert.strictEqual(escaped, '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&amp;&#39;');
+
+  sbCtx.applyData({
+    all: [
+      { sym: 'SYM1USDT', price: 10, chg: 1.5, vol: 30000000 },
+      { sym: 'SYM2USDT', price: 20, chg: -2.1, vol: 20000000 },
+      { sym: 'SYM3USDT', price: 30, chg: 0.4, vol: 10000000 },
+      { sym: '<script>evil()</script>USDT', price: 1, chg: 0, vol: 99999999 },
+      { sym: 'BTCUSDC', price: 90000, chg: 0, vol: 99999999 }
+    ],
+    shorts: [{ sym: 'SYM2USDT', price: 20, poiLabel: '4H OB', retrace: 65, inv: '22', eff: 0.5 }],
+    buckets: { SYM2USDT: 'long', BAD_XSS: 'watch' },
+    livePricesOk: false,
+    utcSyncedCount: 0
+  });
+  assert.strictEqual(st.all.length, 3, 'Клиентская валидация обязана отсеять XSS и не-*USDT тикеры');
+  assert(els.statusTxt.textContent.includes('LIVE API недоступен') && els.statusTxt.textContent.includes('% дня: кэш листа'),
+    'S5-05: статус обязан предупреждать о livePricesOk=false и utcSyncedCount=0: ' + els.statusTxt.textContent);
+
+  // Прямая проверка экранирования item.sym внутри renderList (defense-in-depth)
+  st.filtered.push({ sym: '<svg onload="x">', price: 1, chg: 0, vol: 1 });
+  sbCtx.renderList();
+  const xssRowHtml = els.list.children[els.list.children.length - 1].innerHTML;
+  assert(!xssRowHtml.includes('<svg') && xssRowHtml.includes('&lt;svg onload=&quot;x&quot;&gt;'),
+    'renderList обязан экранировать item.sym через escHtml: ' + xssRowHtml);
+  sbCtx.rebuildFiltered(false);
+
+  // 3) S5-06: приоритет направления в getDirHintForSym (SYM2USDT в ручной корзине long И в 4H SHORT POI)
+  st.tab = 'short';
+  assert.strictEqual(sbCtx.getDirHintForSym('SYM2USDT'), 'SHORT', 'На вкладке short обязан возвращаться SHORT даже при ручной корзине long');
+  st.tab = 'long';
+  assert.strictEqual(sbCtx.getDirHintForSym('SYM2USDT'), 'LONG');
+  st.tab = 'all';
+  assert.strictEqual(sbCtx.getDirHintForSym('SYM2USDT'), 'SHORT', 'На вкладке all автоматический 4H POI должен быть приоритетнее ручной корзины');
+
+  // 4) S5-02: гонка scheduleAutoSync + syncToSheet (клик SYM1 -> клик SYM2 -> ArrowDown SYM3, завершение RPC #1 до 200ms)
+  sbCtx.rebuildFiltered(false); // filtered = [SYM1USDT, SYM2USDT, SYM3USDT]
+  rpcCalls.length = 0;
+  timers.clear();
+
+  sbCtx.selectIndex(0, true, true);  // стартует RPC #1 (SYM1USDT)
+  assert.strictEqual(rpcCalls.length, 1);
+  const rpc1 = rpcCalls.shift();
+  assert.strictEqual(rpc1.args[0], 'SYM1USDT');
+
+  sbCtx.selectIndex(1, true, true);  // в полёте -> SYM2USDT в очередь
+  sbCtx.selectIndex(2, true, false); // ArrowDown на SYM3USDT -> scheduleAutoSync
+  assert.strictEqual(st.selectedSym, 'SYM3USDT');
+
+  // RPC #1 завершается раньше 200ms
+  rpc1.onSuccess({ ok: true, sym: 'SYM1USDT' });
+  assert.strictEqual(rpcCalls.length, 1, 'Должен сразу отправиться запрос для актуальной пары SYM3USDT');
+  const rpc2 = rpcCalls.shift();
+  assert.strictEqual(rpc2.args[0], 'SYM3USDT', 'Таблица НЕ должна оставаться на устаревшей SYM2USDT');
+  rpc2.onSuccess({ ok: true, sym: 'SYM3USDT' });
+  assert.strictEqual(els.statusTxt.textContent, '✅ Открыт в таблице: SYM3USDT');
+
+  // 5) S5-01 (клиент): сериализованная очередь assignBucket/cycleBucket + явный target + откат в withFailureHandler
+  rpcCalls.length = 0;
+  sbCtx.cycleBucket('SYM1USDT'); // '' -> 'watch' (RPC B1 в полёте)
+  sbCtx.cycleBucket('SYM1USDT'); // 'watch' -> 'long' (в очереди pendingBuckets)
+  assert.strictEqual(st.buckets.SYM1USDT, 'long');
+  assert.strictEqual(rpcCalls.length, 1, 'Второй запрос корзины не должен уходить параллельно первому');
+  const bRpc1 = rpcCalls.shift();
+  assert.deepStrictEqual(bRpc1.args, ['SYM1USDT', 'watch', true]);
+  bRpc1.onSuccess({ SYM1USDT: 'watch', SYM2USDT: 'long' });
+  assert.strictEqual(rpcCalls.length, 1, 'После завершения B1 обязан отправиться B2 из очереди');
+  const bRpc2 = rpcCalls.shift();
+  assert.deepStrictEqual(bRpc2.args, ['SYM1USDT', 'long', true]);
+  assert.strictEqual(st.buckets.SYM1USDT, 'long', 'Оптимистичное состояние не должно мигать старым ответом B1');
+  bRpc2.onSuccess({ SYM1USDT: 'long', SYM2USDT: 'long' });
+
+  // Снятие метки нажатием L отправляет явный 'none', а при ошибке откатывает обратно в 'long'
+  sbCtx.assignBucket('SYM1USDT', 'long');
+  assert.strictEqual(st.buckets.SYM1USDT, undefined);
+  const bRpcFail = rpcCalls.shift();
+  assert.deepStrictEqual(bRpcFail.args, ['SYM1USDT', 'none', true]);
+  bRpcFail.onFailure(new Error('Lock busy'));
+  assert.strictEqual(st.buckets.SYM1USDT, 'long', 'При ошибке RPC состояние корзины обязано откатиться к подтверждённому');
+  assert(els.statusTxt.textContent.includes('Lock busy'));
+
+  // 6) S5-16: модификаторы Cmd/Ctrl/Alt не перехватываются глобальным keydown
+  rpcCalls.length = 0;
+  st.selectedSym = 'SYM3USDT';
+  let prevented = false;
+  (docListeners.keydown || []).forEach(fn => fn({ key: 'f', metaKey: true, ctrlKey: false, altKey: false, preventDefault: () => { prevented = true; } }));
+  assert.strictEqual(prevented, false, 'Cmd+F не должен перехватываться горячими клавишами сайдбара');
+  assert.strictEqual(st.buckets.SYM3USDT, undefined);
+  assert.strictEqual(rpcCalls.length, 0);
+
+  pass('S5-02+S5-03+S5-04+S5-06 (+S5-01/S5-05/S5-16): Sidebar.html VM tests passed');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

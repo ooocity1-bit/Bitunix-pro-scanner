@@ -599,7 +599,12 @@
       pendingSync: null,
       syncReqSeq: 0,
       initialized: false,
-      bucketReqSeq: 0
+      bucketReqSeq: 0,
+      bucketInFlight: false,
+      pendingBuckets: [],
+      bucketConfirmed: {},
+      livePricesOk: true,
+      utcSyncedCount: 0
     };
 
     function fmtPrice(p) {
@@ -627,6 +632,45 @@
       el.className = cls || '';
     }
 
+    function isValidUsdtSym(sym) {
+      const s = String(sym || '').toUpperCase().trim();
+      return s.length > 4 && /^[A-Z0-9]+USDT$/.test(s);
+    }
+
+    function escHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function sanitizeBucketsMap(raw) {
+      const clean = {};
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        Object.keys(raw).forEach(k => {
+          const sym = String(k || '').toUpperCase().trim();
+          const v = raw[k];
+          if (isValidUsdtSym(sym) && (v === 'long' || v === 'short' || v === 'watch')) {
+            clean[sym] = v;
+          }
+        });
+      }
+      return clean;
+    }
+
+    function mapsEqual(a, b) {
+      const ka = Object.keys(a || {});
+      const kb = Object.keys(b || {});
+      if (ka.length !== kb.length) return false;
+      for (let i = 0; i < ka.length; i++) {
+        const k = ka[i];
+        if (a[k] !== b[k]) return false;
+      }
+      return true;
+    }
+
     function getMergedCount(tabName) {
       const set = {};
       if (tabName === 'long') {
@@ -646,39 +690,66 @@
     }
 
     function applyData(data) {
-      state.all = (data && data.all) ? data.all : [];
+      const d = (data && typeof data === 'object') ? data : {};
+      state.all = [];
       state.allMap = {};
-      state.all.forEach(x => { state.allMap[x.sym] = x; });
+      (Array.isArray(d.all) ? d.all : []).forEach(x => {
+        if (!x || typeof x !== 'object') return;
+        const sym = String(x.sym || '').toUpperCase().trim();
+        if (!isValidUsdtSym(sym)) return;
+        const item = Object.assign({}, x, { sym: sym });
+        state.all.push(item);
+        state.allMap[sym] = item;
+      });
 
       state.longPoiSet = {};
       state.shortPoiSet = {};
       state.poiMeta = {};
       state.waitPoiMap = {};
       state.waitBosMap = {};
-      (data.longs || []).forEach(x => {
-        state.longPoiSet[x.sym] = true;
-        state.poiMeta[x.sym] = Object.assign({ dir: 'LONG' }, x);
+      (Array.isArray(d.longs) ? d.longs : []).forEach(x => {
+        if (!x || typeof x !== 'object') return;
+        const sym = String(x.sym || '').toUpperCase().trim();
+        if (!isValidUsdtSym(sym)) return;
+        state.longPoiSet[sym] = true;
+        state.poiMeta[sym] = Object.assign({ dir: 'LONG' }, x, { sym: sym });
       });
-      (data.shorts || []).forEach(x => {
-        state.shortPoiSet[x.sym] = true;
-        state.poiMeta[x.sym] = Object.assign({ dir: 'SHORT' }, x);
+      (Array.isArray(d.shorts) ? d.shorts : []).forEach(x => {
+        if (!x || typeof x !== 'object') return;
+        const sym = String(x.sym || '').toUpperCase().trim();
+        if (!isValidUsdtSym(sym)) return;
+        state.shortPoiSet[sym] = true;
+        state.poiMeta[sym] = Object.assign({ dir: 'SHORT' }, x, { sym: sym });
       });
-      (data.waitPoi || []).forEach(x => { if (x && x.sym) state.waitPoiMap[x.sym] = x; });
-      (data.waitBos || []).forEach(x => { if (x && x.sym) state.waitBosMap[x.sym] = x; });
+      (Array.isArray(d.waitPoi) ? d.waitPoi : []).forEach(x => {
+        if (!x || typeof x !== 'object') return;
+        const sym = String(x.sym || '').toUpperCase().trim();
+        if (isValidUsdtSym(sym)) state.waitPoiMap[sym] = Object.assign({}, x, { sym: sym });
+      });
+      (Array.isArray(d.waitBos) ? d.waitBos : []).forEach(x => {
+        if (!x || typeof x !== 'object') return;
+        const sym = String(x.sym || '').toUpperCase().trim();
+        if (isValidUsdtSym(sym)) state.waitBosMap[sym] = Object.assign({}, x, { sym: sym });
+      });
       const optWb = document.getElementById('optWaitBos');
       const optWp = document.getElementById('optWaitPoi');
       if (optWb) optWb.textContent = '⏳ Ждут BOS (' + Object.keys(state.waitBosMap).length + ')';
       if (optWp) optWp.textContent = '🎯 Ждут POI (' + Object.keys(state.waitPoiMap).length + ')';
 
       state.buckets = {};
-      if (data && data.buckets && typeof data.buckets === 'object') {
-        Object.keys(data.buckets).forEach(k => {
-          const v = data.buckets[k];
-          if (v === 'long' || v === 'short' || v === 'watch') state.buckets[k] = v;
+      if (d.buckets && typeof d.buckets === 'object' && !Array.isArray(d.buckets)) {
+        state.buckets = sanitizeBucketsMap(d.buckets);
+      } else if (Array.isArray(d.watchlist)) {
+        d.watchlist.forEach(s => {
+          const sym = String(s || '').toUpperCase().trim();
+          if (isValidUsdtSym(sym)) state.buckets[sym] = 'watch';
         });
-      } else if (data && Array.isArray(data.watchlist)) {
-        data.watchlist.forEach(s => { if (s) state.buckets[s] = 'watch'; });
       }
+      state.bucketConfirmed = Object.assign({}, state.buckets);
+      state.pendingBuckets.forEach(p => {
+        if (p.target === 'none') delete state.buckets[p.sym];
+        else state.buckets[p.sym] = p.target;
+      });
 
       if (!state.initialized) {
         state.initialized = true;
@@ -689,10 +760,21 @@
         }
       }
 
+      state.livePricesOk = Boolean(d.livePricesOk);
+      state.utcSyncedCount = Number(d.utcSyncedCount || 0);
+
       updateTabCounters();
       renderTabs();
       rebuildFiltered(true);
-      setStatus('Обновлено: ' + state.all.length + ' OPEN пар', 'ok');
+
+      const utcWarn = (state.all.length > 0 && d.utcSyncedCount === 0) ? ' · % дня: кэш листа' : '';
+      if (!d.livePricesOk) {
+        setStatus('⚠️ Цены с листа (LIVE API недоступен)' + utcWarn, 'syncing');
+      } else if (utcWarn) {
+        setStatus('Обновлено: ' + state.all.length + ' OPEN пар' + utcWarn, 'syncing');
+      } else {
+        setStatus('Обновлено: ' + state.all.length + ' OPEN пар', 'ok');
+      }
       document.getElementById('list').focus();
     }
 
@@ -874,9 +956,10 @@
         const chgStr = (chgVal > 0 ? '+' : '') + chgVal.toFixed(2) + '%';
         const chgCls = chgVal >= 0 ? 'chg-cell pos' : 'chg-cell neg';
 
+        const safeSym = escHtml(item.sym);
         row.innerHTML =
-          '<button class="' + flagCls + '" data-cycle="' + item.sym + '" title="' + flagTitle + '">⚑</button>' +
-          '<div class="sym-cell"><span class="' + dotCls + '"></span><span class="sym-name">' + item.sym + '</span>' + tagHtml + '</div>' +
+          '<button class="' + flagCls + '" data-cycle="' + safeSym + '" title="' + escHtml(flagTitle) + '">⚑</button>' +
+          '<div class="sym-cell"><span class="' + dotCls + '"></span><span class="sym-name">' + safeSym + '</span>' + tagHtml + '</div>' +
           '<div class="price-cell">' + fmtPrice(item.price) + '</div>' +
           '<div class="' + chgCls + '">' + chgStr + '</div>' +
           '<div class="vol-cell">' + fmtVol(item.vol) + '</div>';
@@ -1006,27 +1089,45 @@
     }
 
     function scheduleAutoSync() {
-      if (state.debounceTimer) clearTimeout(state.debounceTimer);
+      if (state.debounceTimer) {
+        clearTimeout(state.debounceTimer);
+        state.debounceTimer = null;
+      }
       const sym = state.selectedSym;
       if (!sym) return;
+      if (state.syncInFlight) {
+        state.pendingSync = { sym: sym, dirHint: getDirHintForSym(sym), force: false };
+        setStatus('⏳ В очереди: ' + sym + '...', 'syncing');
+        return;
+      }
       setStatus('Выбран ' + sym + '...', 'syncing');
       state.debounceTimer = setTimeout(() => {
+        state.debounceTimer = null;
         syncToSheet(false);
       }, 200);
     }
 
     function getDirHintForSym(sym) {
-      if (state.tab === 'long' || state.buckets[sym] === 'long' || state.longPoiSet[sym]) return 'LONG';
-      if (state.tab === 'short' || state.buckets[sym] === 'short' || state.shortPoiSet[sym]) return 'SHORT';
-      if (state.waitBosMap[sym]) return state.waitBosMap[sym].dir;
-      if (state.waitPoiMap[sym]) return state.waitPoiMap[sym].dir;
+      if (state.tab === 'long') return 'LONG';
+      if (state.tab === 'short') return 'SHORT';
+      if (state.longPoiSet[sym] && !state.shortPoiSet[sym]) return 'LONG';
+      if (state.shortPoiSet[sym] && !state.longPoiSet[sym]) return 'SHORT';
+      if (state.longPoiSet[sym]) return 'LONG';
+      if (state.shortPoiSet[sym]) return 'SHORT';
+      if (state.waitBosMap[sym] && state.waitBosMap[sym].dir) return state.waitBosMap[sym].dir;
+      if (state.waitPoiMap[sym] && state.waitPoiMap[sym].dir) return state.waitPoiMap[sym].dir;
+      if (state.buckets[sym] === 'long') return 'LONG';
+      if (state.buckets[sym] === 'short') return 'SHORT';
       return '';
     }
 
     function syncToSheet(force, overrideSym, overrideDir) {
-      if (state.debounceTimer) { clearTimeout(state.debounceTimer); state.debounceTimer = null; }
       const sym = overrideSym || state.selectedSym;
       if (!sym) return;
+      if (state.debounceTimer && (!overrideSym || overrideSym === state.selectedSym)) {
+        clearTimeout(state.debounceTimer);
+        state.debounceTimer = null;
+      }
       const dirHint = (overrideDir !== undefined) ? overrideDir : getDirHintForSym(sym);
       const syncKey = sym + '|' + dirHint;
       if (!force && !state.syncInFlight && syncKey === state.lastSyncedKey) {
@@ -1054,7 +1155,7 @@
               return;
             }
           }
-          if (reqSeq === state.syncReqSeq) {
+          if (reqSeq === state.syncReqSeq && (!state.selectedSym || sym === state.selectedSym) && !state.debounceTimer) {
             setStatus('✅ Открыт в таблице: ' + sym, 'ok');
           }
         })
@@ -1073,32 +1174,78 @@
         .selectSidebarSymbolV195(sym, dirHint);
     }
 
+    function flushBucketQueue() {
+      if (state.bucketInFlight || !state.pendingBuckets.length) return;
+      const task = state.pendingBuckets.shift();
+      state.bucketInFlight = true;
+      ++state.bucketReqSeq;
+      google.script.run
+        .withSuccessHandler((map) => {
+          state.bucketInFlight = false;
+          if (map && typeof map === 'object') {
+            state.bucketConfirmed = sanitizeBucketsMap(map);
+          } else {
+            if (task.target === 'none') delete state.bucketConfirmed[task.sym];
+            else state.bucketConfirmed[task.sym] = task.target;
+          }
+          if (state.pendingBuckets.length > 0) {
+            flushBucketQueue();
+            return;
+          }
+          if (!mapsEqual(state.buckets, state.bucketConfirmed)) {
+            state.buckets = Object.assign({}, state.bucketConfirmed);
+            updateTabCounters();
+            rebuildFiltered(true);
+          } else {
+            updateTabCounters();
+          }
+        })
+        .withFailureHandler((err) => {
+          state.bucketInFlight = false;
+          const rebuilt = Object.assign({}, state.bucketConfirmed);
+          state.pendingBuckets.forEach(p => {
+            if (p.target === 'none') delete rebuilt[p.sym];
+            else rebuilt[p.sym] = p.target;
+          });
+          state.buckets = rebuilt;
+          updateTabCounters();
+          rebuildFiltered(true);
+          setStatus('Ошибка сохранения корзины: ' + (err && err.message ? err.message : err), '');
+          if (state.pendingBuckets.length > 0) {
+            flushBucketQueue();
+          }
+        })
+        .setSidebarBucketV195(task.sym, task.target, true);
+    }
+
     function assignBucket(sym, bucket) {
-      if (!sym) return;
-      const cur = state.buckets[sym] || '';
+      const cleanSym = String(sym || '').toUpperCase().trim();
+      if (!isValidUsdtSym(cleanSym)) return;
+      if (!state.bucketInFlight && state.pendingBuckets.length === 0) {
+        state.bucketConfirmed = Object.assign({}, state.buckets);
+      }
+      const cur = state.buckets[cleanSym] || '';
       let nextVal = bucket;
       if (!bucket || bucket === 'none' || cur === bucket) {
-        delete state.buckets[sym];
+        delete state.buckets[cleanSym];
         nextVal = '';
       } else {
-        state.buckets[sym] = bucket;
+        state.buckets[cleanSym] = bucket;
       }
+      const targetBucket = nextVal || 'none';
       const labels = { long: '🟢 Лонг', short: '🔴 Шорт', watch: '👁 Посмотреть' };
-      setStatus(nextVal ? ('Перенесено в ' + labels[nextVal] + ': ' + sym) : ('Метка снята: ' + sym), 'ok');
+      setStatus(nextVal ? ('Перенесено в ' + labels[nextVal] + ': ' + cleanSym) : ('Метка снята: ' + cleanSym), 'ok');
 
       updateTabCounters();
       rebuildFiltered(true);
 
-      const reqSeq = ++state.bucketReqSeq;
-      google.script.run
-        .withSuccessHandler((map) => {
-          if (reqSeq !== state.bucketReqSeq) return;
-          if (map && typeof map === 'object') {
-            state.buckets = map;
-            updateTabCounters();
-          }
-        })
-        .setSidebarBucketV195(sym, bucket || 'none');
+      const existIdx = state.pendingBuckets.findIndex(p => p.sym === cleanSym);
+      if (existIdx >= 0) {
+        state.pendingBuckets[existIdx].target = targetBucket;
+      } else {
+        state.pendingBuckets.push({ sym: cleanSym, target: targetBucket });
+      }
+      flushBucketQueue();
     }
 
     function cycleBucket(sym) {
@@ -1223,6 +1370,7 @@
     document.addEventListener('keydown', (e) => {
       const tag = (document.activeElement && document.activeElement.tagName) ? document.activeElement.tagName.toUpperCase() : '';
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       const k = e.key;
       if (k === 'ArrowDown' || k === ' ') {

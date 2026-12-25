@@ -1,0 +1,42 @@
+name: Deploy to Google Apps Script (Test-Gated)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'apps_script/**'
+      - 'tests/test_luxalgo_v19.js'
+  workflow_dispatch:
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Mandatory Pre-Deploy Gate (Syntax + 42 Unit Tests)
+        run: |
+          node --check "apps_script/Код.js"
+          node tests/test_luxalgo_v19.js
+
+      - name: Deploy apps_script to Google Apps Script via clasp
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          if [ -z "$CLASPRC_JSON" ]; then
+            echo "ERROR: GitHub Secret CLASPRC_JSON is not set."
+            echo "Add your ~/.clasprc.json content to Repository Settings -> Secrets and variables -> Actions -> CLASPRC_JSON."
+            exit 1
+          fi
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          chmod 600 "$HOME/.clasprc.json"
+          npm install -g @google/clasp
+          cd apps_script
+          clasp push --force
+          rm -f "$HOME/.clasprc.json"

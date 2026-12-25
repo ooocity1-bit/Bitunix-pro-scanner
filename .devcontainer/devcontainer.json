@@ -1,0 +1,13 @@
+{
+  "name": "Voronka Bitunix Cloud Dev",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:20",
+  "postCreateCommand": "npm install -g @google/clasp && node --check \"apps_script/Код.js\" && node tests/test_luxalgo_v19.js",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "files.encoding": "utf8",
+        "files.eol": "\n"
+      }
+    }
+  }
+}

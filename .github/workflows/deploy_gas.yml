@@ -37,6 +37,9 @@ jobs:
           printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
           chmod 600 "$HOME/.clasprc.json"
           npm install -g @google/clasp
+          if [ ! -f apps_script/.clasp.json ]; then
+            printf '{"scriptId":"1SpyreY6OHdw4uk3NwvtVrNVL-zOuYhjme1R_jk-Xme9xXGPc996sXNcs","rootDir":"."}\n' > apps_script/.clasp.json
+          fi
           cd apps_script
           clasp push --force
-          rm -f "$HOME/.clasprc.json"
+          rm -f "$HOME/.clasprc.json" .clasp.json

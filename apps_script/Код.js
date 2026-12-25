@@ -889,6 +889,17 @@ function extract4hStructureStateV19_(bars, cfg) {
     if (!(lows[i].p < lows[i - 1].p - 0.5 * atr)) isShortStruct = false;
   }
 
+  // S2-02: Проверка взаимного порядка соседних экстремумов H > L (отбраковка инвертированных свингов вроде HL >= prev HH)
+  for (let k = 1; k < sw.length; k++) {
+    const hiSwing = (sw[k].t === 'H') ? sw[k] : sw[k - 1];
+    const loSwing = (sw[k].t === 'L') ? sw[k] : sw[k - 1];
+    if (!(hiSwing.p > loSwing.p)) {
+      isLongStruct = false;
+      isShortStruct = false;
+      break;
+    }
+  }
+
   if (!isLongStruct && !isShortStruct) {
     return { st: 'CHOP', reason: 'Нет чётких HH/HL или LH/LL (запил / равные хаи-лои)', chain: chainStr, eff: 0 };
   }
@@ -912,10 +923,14 @@ function extract4hStructureStateV19_(bars, cfg) {
       if (dir === 'LONG' && bars[m].h > extP) { extP = bars[m].h; extIdx = m; }
       if (dir === 'SHORT' && bars[m].l < extP) { extP = bars[m].l; extIdx = m; }
     }
-    const sfpPeak = (extIdx >= 0) &&
+    const lastClose = (toIdx >= fromIdx && toIdx >= 0 && toIdx < bars.length) ? bars[toIdx].c : NaN;
+    const returnedInside = isFinite(lastClose) && (dir === 'LONG' ? (lastClose <= breakLvl) : (lastClose >= breakLvl));
+    const rawSfpPeak = (extIdx >= 0) &&
       (dir === 'LONG' ? (extP > breakLvl && bars[extIdx].c <= breakLvl) : (extP < breakLvl && bars[extIdx].c >= breakLvl)) &&
       (lastBeyondIdx < extIdx);
-    return { ok: maxConsec >= 2 && !sfpPeak, totalCloses: totalCloses, maxConsec: maxConsec, sfpPeak: sfpPeak, extIdx: extIdx, extP: extP };
+    // S2-04: подтверждённое закрепление (maxConsec >= 2) не затирается одиночной тенью на пике
+    const sfpPeak = rawSfpPeak && maxConsec < 2;
+    return { ok: maxConsec >= 2 && !sfpPeak, totalCloses: totalCloses, maxConsec: maxConsec, sfpPeak: sfpPeak, extIdx: extIdx, extP: extP, returnedInside: returnedInside };
   };
 
   if (dir === 'LONG') {
@@ -980,7 +995,8 @@ function extract4hStructureStateV19_(bars, cfg) {
     const sweptBeyond = tailCheck.extIdx >= 0 && (dir === 'LONG' ? (tailCheck.extP > sw[3].p) : (tailCheck.extP < sw[3].p));
     const hasValidTailBos = tailCheck.ok && (dir === 'LONG' ? (tailCheck.extP > sw[3].p + 0.5 * atr) : (tailCheck.extP < sw[3].p - 0.5 * atr));
     if (!hasValidTailBos) {
-      if (sweptBeyond) {
+      // S2-04: помечаем хвост WAIT_BOS как SFP только если цена реально вернулась внутрь уровня sw[3].p
+      if (sweptBeyond && tailCheck.returnedInside) {
         return {
           st: 'CHOP',
           dir: dir,
@@ -1013,7 +1029,7 @@ function extract4hStructureStateV19_(bars, cfg) {
     impLow = (dir === 'LONG') ? sw[3].p : sw[4].p;
     impHigh = (dir === 'LONG') ? sw[4].p : sw[3].p;
 
-    // Учитываем продолжение импульса в хвосте (последние закрытые свечи после sw[4])
+    // Учитываем продолжение импульса в хвосте (только при закрытии за impHigh/impLow — S2-01, защита от 1-барного SFP-прокола)
     for (let k = impEndIdx + 1; k < bars.length; k++) {
       if (dir === 'LONG' && bars[k].l <= invLvl) {
         return { st: 'BROKEN', dir: dir, reason: 'Слом HL (' + fmtPriceV19_(invLvl) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: invLvl };
@@ -1021,48 +1037,14 @@ function extract4hStructureStateV19_(bars, cfg) {
       if (dir === 'SHORT' && bars[k].h >= invLvl) {
         return { st: 'BROKEN', dir: dir, reason: 'Слом LH (' + fmtPriceV19_(invLvl) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: invLvl };
       }
-      if (dir === 'LONG' && bars[k].h > impHigh) { impHigh = bars[k].h; impEndIdx = k; }
-      if (dir === 'SHORT' && bars[k].l < impLow) { impLow = bars[k].l; impEndIdx = k; }
+      if (dir === 'LONG' && bars[k].c > impHigh) { impHigh = Math.max(impHigh, bars[k].h); impEndIdx = k; }
+      if (dir === 'SHORT' && bars[k].c < impLow) { impLow = Math.min(impLow, bars[k].l); impEndIdx = k; }
     }
   }
 
   const impRange = impHigh - impLow;
   if (impRange < 2.0 * atr) {
     return { st: 'CHOP', dir: dir, reason: 'Слабый импульс < 2.0×ATR', chain: chainStr, eff: Number(eff.toFixed(2)) };
-  }
-
-  // Проверка слома по теням на закрытых 4H свечах + проверка уже отработанного отбоя от POI в хвосте
-  const fibMin = cfg.poiFibMin || 50;
-  let tailMinL = Infinity, tailMaxH = -Infinity;
-  let tailHitPoi = false;
-  for (let k = impEndIdx + 1; k < bars.length; k++) {
-    if (dir === 'LONG' && bars[k].l <= invLvl) {
-      return { st: 'BROKEN', dir: dir, reason: 'Слом HL (' + fmtPriceV19_(invLvl) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: invLvl };
-    }
-    if (dir === 'SHORT' && bars[k].h >= invLvl) {
-      return { st: 'BROKEN', dir: dir, reason: 'Слом LH (' + fmtPriceV19_(invLvl) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: invLvl };
-    }
-    if (dir === 'LONG') {
-      if (bars[k].l < tailMinL) tailMinL = bars[k].l;
-      const tRet = ((impHigh - tailMinL) / impRange) * 100;
-      if (tRet >= fibMin) tailHitPoi = true;
-      if (tailHitPoi && bars[k].c >= tailMinL + 1.5 * atr) {
-        return {
-          st: 'WAIT_BOS', dir: dir, eff: Number(eff.toFixed(2)), chain: chainStr,
-          invLvl: tailMinL, sw4t: 'L', impBoundsStr: fmtPriceV19_(impLow) + ' → ' + fmtPriceV19_(impHigh)
-        };
-      }
-    } else {
-      if (bars[k].h > tailMaxH) tailMaxH = bars[k].h;
-      const tRet = ((tailMaxH - impLow) / impRange) * 100;
-      if (tRet >= fibMin) tailHitPoi = true;
-      if (tailHitPoi && bars[k].c <= tailMaxH - 1.5 * atr) {
-        return {
-          st: 'WAIT_BOS', dir: dir, eff: Number(eff.toFixed(2)), chain: chainStr,
-          invLvl: tailMaxH, sw4t: 'H', impBoundsStr: fmtPriceV19_(impHigh) + ' → ' + fmtPriceV19_(impLow)
-        };
-      }
-    }
   }
 
   // 5B. Истинный немитигированный 4H Order Block у основания импульса
@@ -1082,8 +1064,8 @@ function extract4hStructureStateV19_(bars, cfg) {
     }
   }
 
-  // 5C. Немитигированный 4H FVG внутри импульса (проверка полного заполнения тенью)
-  let bestFvg = null;
+  // 5C. Немитигированные 4H FVG внутри импульса (S2-06: храним массив, чтобы верхний FVG не затирал глубокий)
+  const activeFvgs = [];
   for (let k = Math.max(2, impStartIdx + 2); k <= Math.min(bars.length - 1, impEndIdx); k++) {
     if (dir === 'LONG' && bars[k].l > bars[k - 2].h) {
       const fLo = bars[k - 2].h, fHi = bars[k].l;
@@ -1091,15 +1073,91 @@ function extract4hStructureStateV19_(bars, cfg) {
       for (let m = k + 1; m < bars.length; m++) {
         if (bars[m].l <= fLo) { mitigated = true; break; }
       }
-      if (!mitigated) bestFvg = { lo: fLo, hi: fHi };
+      if (!mitigated) activeFvgs.push({ lo: fLo, hi: fHi });
     } else if (dir === 'SHORT' && bars[k].h < bars[k - 2].l) {
       const fLo = bars[k].h, fHi = bars[k - 2].l;
       let mitigated = false;
       for (let m = k + 1; m < bars.length; m++) {
         if (bars[m].h >= fHi) { mitigated = true; break; }
       }
-      if (!mitigated) bestFvg = { lo: fLo, hi: fHi };
+      if (!mitigated) activeFvgs.push({ lo: fLo, hi: fHi });
     }
+  }
+  const fibMin = cfg.poiFibMin || 50;
+  const fibMax = cfg.poiFibMax || 88;
+  const extPoiMin = Math.min(45, fibMin);
+  const extPoiMax = Math.max(92, fibMax);
+  const targetRet = (fibMin + fibMax) / 2;
+  let bestFvg = null;
+  let bestFvgScore = Infinity;
+  for (let fi = 0; fi < activeFvgs.length; fi++) {
+    const f = activeFvgs[fi];
+    const fMid = (f.lo + f.hi) / 2;
+    const fRet = (dir === 'LONG') ? (((impHigh - fMid) / impRange) * 100) : (((fMid - impLow) / impRange) * 100);
+    const inZone = (fRet >= extPoiMin && fRet <= extPoiMax);
+    const score = (inZone ? 0 : 1000) + Math.abs(fRet - targetRet);
+    if (score < bestFvgScore) {
+      bestFvgScore = score;
+      bestFvg = f;
+    }
+  }
+
+  // Проверка слома по теням на закрытых 4H свечах + проверка уже отработанного отбоя от POI в хвосте
+  // (S2-03: сохраняем bounceInv и доходим до конца цикла; S2-07: учитываем касание OB/FVG в 45–92%)
+  let tailMinL = Infinity, tailMaxH = -Infinity;
+  let tailHitPoi = false;
+  let bounceInv = null;
+  const obTol = 0.15 * atr;
+  const fvgTol = 0.10 * atr;
+  const didBarHitExtPoi = (priceExtreme, tRet) => {
+    if (!(tRet >= extPoiMin && tRet <= extPoiMax)) return false;
+    if (obBar && priceExtreme >= obBar.l - obTol && priceExtreme <= obBar.h + obTol) return true;
+    for (let fi = 0; fi < activeFvgs.length; fi++) {
+      const f = activeFvgs[fi];
+      if (priceExtreme >= f.lo - fvgTol && priceExtreme <= f.hi + fvgTol) return true;
+    }
+    return false;
+  };
+  for (let k = impEndIdx + 1; k < bars.length; k++) {
+    if (dir === 'LONG' && bars[k].l <= invLvl) {
+      return { st: 'BROKEN', dir: dir, reason: 'Слом HL (' + fmtPriceV19_(invLvl) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: invLvl };
+    }
+    if (dir === 'SHORT' && bars[k].h >= invLvl) {
+      return { st: 'BROKEN', dir: dir, reason: 'Слом LH (' + fmtPriceV19_(invLvl) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: invLvl };
+    }
+    if (bounceInv !== null) {
+      if (dir === 'LONG' && bars[k].l <= bounceInv) {
+        return { st: 'BROKEN', dir: dir, reason: 'Слом свежего HL (' + fmtPriceV19_(bounceInv) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: bounceInv };
+      }
+      if (dir === 'SHORT' && bars[k].h >= bounceInv) {
+        return { st: 'BROKEN', dir: dir, reason: 'Слом свежего LH (' + fmtPriceV19_(bounceInv) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: bounceInv };
+      }
+      continue;
+    }
+    if (dir === 'LONG') {
+      if (bars[k].l < tailMinL) tailMinL = bars[k].l;
+      const tRet = ((impHigh - tailMinL) / impRange) * 100;
+      const barRet = ((impHigh - bars[k].l) / impRange) * 100;
+      if (tRet >= fibMin || didBarHitExtPoi(bars[k].l, barRet)) tailHitPoi = true;
+      if (tailHitPoi && bars[k].c >= tailMinL + 1.5 * atr) {
+        bounceInv = tailMinL;
+      }
+    } else {
+      if (bars[k].h > tailMaxH) tailMaxH = bars[k].h;
+      const tRet = ((tailMaxH - impLow) / impRange) * 100;
+      const barRet = ((bars[k].h - impLow) / impRange) * 100;
+      if (tRet >= fibMin || didBarHitExtPoi(bars[k].h, barRet)) tailHitPoi = true;
+      if (tailHitPoi && bars[k].c <= tailMaxH - 1.5 * atr) {
+        bounceInv = tailMaxH;
+      }
+    }
+  }
+  if (bounceInv !== null) {
+    return {
+      st: 'WAIT_BOS', dir: dir, eff: Number(eff.toFixed(2)), chain: chainStr,
+      invLvl: bounceInv, sw4t: (dir === 'LONG' ? 'L' : 'H'),
+      impBoundsStr: (dir === 'LONG' ? (fmtPriceV19_(impLow) + ' → ' + fmtPriceV19_(impHigh)) : (fmtPriceV19_(impHigh) + ' → ' + fmtPriceV19_(impLow)))
+    };
   }
 
   return {
@@ -1114,7 +1172,8 @@ function extract4hStructureStateV19_(bars, cfg) {
     obLo: obBar ? obBar.l : null,
     obHi: obBar ? obBar.h : null,
     fvgLo: bestFvg ? bestFvg.lo : null,
-    fvgHi: bestFvg ? bestFvg.hi : null
+    fvgHi: bestFvg ? bestFvg.hi : null,
+    fvgs: activeFvgs
   };
 }
 
@@ -1179,19 +1238,31 @@ function evaluateLivePoiFromStateV19_(state, livePrice, cfg) {
   const oteHi = (dir === 'LONG') ? (impHigh - impRange * (fibMin / 100)) : (impLow + impRange * (fibMax / 100));
   const oteZoneStr = fmtPriceV19_(oteLo) + ' – ' + fmtPriceV19_(oteHi);
   const obZoneStr = (state.obLo != null && state.obHi != null) ? (fmtPriceV19_(state.obLo) + ' – ' + fmtPriceV19_(state.obHi)) : 'Нет';
-  const fvgZoneStr = (state.fvgLo != null && state.fvgHi != null) ? (fmtPriceV19_(state.fvgLo) + ' – ' + fmtPriceV19_(state.fvgHi)) : 'Нет';
+  const fvgList = (Array.isArray(state.fvgs) && state.fvgs.length)
+    ? state.fvgs
+    : ((state.fvgLo != null && state.fvgHi != null) ? [{ lo: state.fvgLo, hi: state.fvgHi }] : []);
 
   // Вычисляем касание OB/FVG независимо от верхней границы fibMax (для точной диагностики BTC/ручной проверки),
-  // но в воронки IN_POI по-прежнему пускаем строго в зоне 50–88% (inPullbackZone)
+  // но в воронки IN_POI по-прежнему пускаем строго в зоне Fib (или 45–92% для OB/FVG)
   let hitOb = false, hitFvg = false;
+  let matchedFvg = null;
   if (state.obLo != null && state.obHi != null) {
     const tol = 0.15 * atr;
     if (livePrice >= state.obLo - tol && livePrice <= state.obHi + tol) hitOb = true;
   }
-  if (state.fvgLo != null && state.fvgHi != null) {
+  if (fvgList.length) {
     const tol = 0.10 * atr;
-    if (livePrice >= state.fvgLo - tol && livePrice <= state.fvgHi + tol) hitFvg = true;
+    for (let fi = 0; fi < fvgList.length; fi++) {
+      const f = fvgList[fi];
+      if (livePrice >= f.lo - tol && livePrice <= f.hi + tol) {
+        hitFvg = true;
+        matchedFvg = f;
+        break;
+      }
+    }
   }
+  const displayFvg = matchedFvg || ((state.fvgLo != null && state.fvgHi != null) ? { lo: state.fvgLo, hi: state.fvgHi } : (fvgList[0] || null));
+  const fvgZoneStr = displayFvg ? (fmtPriceV19_(displayFvg.lo) + ' – ' + fmtPriceV19_(displayFvg.hi)) : 'Нет';
 
   const poiTags = [];
   const inPullbackZone = (livePrice > impLow && livePrice < impHigh && retracePct >= fibMin && retracePct <= fibMax);
@@ -2289,7 +2360,45 @@ function analyze1dBiasForScanV19_(bars1d, livePrice) {
     enableRangeDetect: true, strictLR: 3, minSwingAtr: 1.3,
     staleExtBars: 10, staleBosBars: 14, boxWin: 20, freshBosBars: 1
   });
-  return { dir: d1.dir, isRange: Boolean(d1.isRange), biasDir: d1.biasDir };
+  const atr = calcAtr14V19_(bars1d);
+  const boxLo = (d1.boxLo != null) ? d1.boxLo : null;
+  const boxHi = (d1.boxHi != null) ? d1.boxHi : null;
+  const rangeScore = d1.rangeScore || 0;
+  const boxAge = d1.boxAge || 0;
+  const rangeCondMet = Boolean(boxLo != null && boxHi != null && boxHi > boxLo && rangeScore >= 3 && boxAge >= 10);
+  return {
+    dir: d1.dir,
+    isRange: Boolean(d1.isRange),
+    biasDir: d1.biasDir,
+    boxLo: boxLo,
+    boxHi: boxHi,
+    atr: atr,
+    rangeScore: rangeScore,
+    boxAge: boxAge,
+    ageForCheck: boxAge,
+    rangeCondMet: rangeCondMet
+  };
+}
+
+/**
+ * S2-05: Пересчёт статуса RANGE / priceInBox по актуальному livePrice без инвалидации дневного кэша D1_BIAS_V19_.
+ */
+function resolveD1BiasForPriceV19_(d1Info, livePrice) {
+  if (!d1Info || typeof d1Info !== 'object') return d1Info;
+  const lp = Number(livePrice);
+  const lo = Number(d1Info.boxLo);
+  const hi = Number(d1Info.boxHi);
+  const atr = Number(d1Info.atr || 0);
+  if (d1Info.rangeCondMet && isFinite(lp) && lp > 0 && isFinite(lo) && isFinite(hi) && hi > lo) {
+    const priceInBox = (lp >= lo - 0.3 * atr && lp <= hi + 0.3 * atr);
+    const biasDir = (d1Info.biasDir === 'LONG' || d1Info.biasDir === 'SHORT') ? d1Info.biasDir : d1Info.dir;
+    return Object.assign({}, d1Info, {
+      isRange: priceInBox,
+      dir: priceInBox ? 'RANGE' : biasDir,
+      priceInBox: priceInBox
+    });
+  }
+  return d1Info;
 }
 
 /**
@@ -2737,7 +2846,7 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   ]);
   rows.push([
     'Зона отката Fib', btcRes.oteZoneStr || '—', '4H OB', btcRes.obZoneStr || 'Нет',
-    '4H FVG', btcRes.fvgZoneStr || 'Нет', 'Диапазон Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '%'
+    '4H FVG', btcRes.fvgZoneStr || 'Нет', 'Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%)'
   ]);
   const l1d = formatLiquidityCardRowV19_(mtf.liq1d, '1D');
   const l4h = formatLiquidityCardRowV19_(mtf.liq4h, '4H');
@@ -3139,7 +3248,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   rawPassed.forEach(entry => {
     const item = entry.item;
     const res = entry.res;
-    const d1Info = d1BiasMap[item.sym];
+    const d1Info = resolveD1BiasForPriceV19_(d1BiasMap[item.sym], item.price);
     if (isCounterTrend1dV19_(res.dir, d1Info)) {
       if (res.dir === 'LONG') longCounter1d++;
       else if (res.dir === 'SHORT') shortCounter1d++;
@@ -3408,7 +3517,7 @@ function ensureManualTabV19_(ss, forceStyle) {
       ['Цена LIVE / Изм. день UTC', '', '—', '', 'Объём торгов за 24ч (7 бирж): —', '', ''],
       ['Тренд 4H и чистота', '', '—', '', 'Насколько ровный тренд (без запила): —', '', ''],
       ['Уровень слома (инвалидация 4H)', '', '—', '', 'Если 4H свеча закроется за этим уровнем — тренд сломан', '', ''],
-      ['Зона отката (Fib 50–88%)', '', '—', '', 'Зона выгодного отката после последнего импульса 4H', '', ''],
+      ['Зона отката (Fib 50–88% / OB·FVG 45–92%)', '', '—', '', 'Зона выгодного отката после последнего импульса 4H', '', ''],
       ['Зоны интереса (4H OB и FVG)', '', '—', '', 'Уровни крупных ордеров и дисбалансов на 4H', '', ''],
       ['Ликвидность 1D (снятие / магниты)', '', '—', '', 'Ближайшие цели (BSL сверху / SSL снизу): —', '', ''],
       ['Ликвидность 4H (снятие / магниты)', '', '—', '', 'Ближайшие цели (BSL сверху / SSL снизу): —', '', ''],

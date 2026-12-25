@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 51;
+const TOTAL = 57;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -1339,6 +1339,160 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(rpcCalls.length, 0);
 
   pass('S5-02+S5-03+S5-04+S5-06 (+S5-01/S5-05/S5-16): Sidebar.html VM tests passed');
+}
+
+// ---------- TEST 52 (S2-01): 1-барный SFP-прокол impHigh в хвосте после отбоя >= 1.5*ATR сохраняет STRUCT_WAIT_BOS ----------
+{
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 152], 10, 0.8);
+  const last = bars[bars.length - 1];
+  const h4Ms = 4 * 3600 * 1000;
+  // Отбой от POI >= 1.5*ATR
+  bars.push({ ts: last.ts + h4Ms, o: 152, h: 170, l: 151, c: 168 });
+  // 1-барный SFP-прокол выше impHigh (~185.8), но закрытие обратно внутри (172)
+  bars.push({ ts: last.ts + 2 * h4Ms, o: 168, h: 186.5, l: 167, c: 172 });
+  // Слив обратно в район 55% отката
+  bars.push({ ts: last.ts + 3 * h4Ms, o: 172, h: 173, l: 154, c: 155 });
+  const res = ctx.analyze4hLuxAlgoV19_(bars, 155, cfg);
+  assert.strictEqual(res.status, 'STRUCT_WAIT_BOS', 'SFP-прокол impHigh тенью не должен сбрасывать WAIT_BOS обратно в IN_POI: ' + JSON.stringify(res));
+  pass('S2-01: 1-bar SFP wick above impHigh preserves STRUCT_WAIT_BOS:', res.poiLabel);
+}
+
+// ---------- TEST 53 (S2-02): инвертированная цепочка H:80 -> L:68 -> H:100 -> L:112 -> H:150 отклоняется в CHOP ----------
+{
+  const h4Ms = 4 * 3600 * 1000;
+  let t = 1700000000000;
+  const bars = [];
+  const pushB = (o, h, l, c) => { bars.push({ ts: t, o, h, l, c }); t += h4Ms; };
+  // 5 баров слева от H:80
+  for (let i = 0; i < 6; i++) pushB(72, 74, 70, 73);
+  pushB(78, 80, 77, 79); // Pivot H:80
+  for (let i = 0; i < 5; i++) pushB(76, 77, 74, 75);
+  pushB(69, 71, 68, 70); // Pivot L:68
+  for (let i = 0; i < 4; i++) pushB(75, 78, 74, 77);
+  pushB(88, 96, 94, 95); // l=94 < 95 гарантирует, что H:100 не станет PL
+  pushB(98, 100, 95, 99); // Pivot H:100 (l=95 < 96 гарантирует, что следующие 5 баров не станут PL)
+  for (let i = 0; i < 5; i++) pushB(97, 99, 96, 98);
+  // Резкий гэп вверх -> Pivot L:112 (выше предыдущего Pivot H:100!)
+  for (let i = 0; i < 5; i++) pushB(118, 121, 116, 120);
+  pushB(114, 116, 112, 115); // Pivot L:112 > H:100
+  for (let i = 0; i < 5; i++) pushB(120, 124, 118, 123);
+  pushB(147, 150, 145, 149); // Pivot H:150
+  for (let i = 0; i < 6; i++) pushB(132, 136, 130, 134);
+  const res = ctx.analyze4hLuxAlgoV19_(bars, 130, cfg);
+  assert.strictEqual(res.status, 'CHOP', 'Инвертированная структура с HL >= prev HH должна отклоняться в CHOP: ' + JSON.stringify(res));
+  assert(res.chain && res.chain.includes('H:100') && res.chain.includes('L:112'), 'Тест должен реально проверять инверсию H:100 -> L:112: ' + JSON.stringify(res));
+  pass('S2-02: inverted swing chain (HL >= prev HH) rejected as CHOP:', res.reason);
+}
+
+// ---------- TEST 54 (S2-03): пробой свежего bounceInv на последующей закрытой 4H свече возвращает BROKEN ----------
+{
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 152], 10, 0.8);
+  const last = bars[bars.length - 1];
+  const h4Ms = 4 * 3600 * 1000;
+  // Отбой от POI -> формируется свежий bounceInv ~ 151.0 (выше старого HL 131.2)
+  bars.push({ ts: last.ts + h4Ms, o: 152, h: 170, l: 151, c: 168 });
+  // Следующая закрытая 4H свеча прокалывает свежий bounceInv (142 < 151), но остаётся выше старого HL (131.2)
+  bars.push({ ts: last.ts + 2 * h4Ms, o: 168, h: 169, l: 142, c: 148 });
+  const res = ctx.analyze4hLuxAlgoV19_(bars, 155, cfg);
+  assert.strictEqual(res.status, 'BROKEN', 'Пробой свежего bounceInv обязан возвращать BROKEN: ' + JSON.stringify(res));
+  assert(res.invLvl >= 149 && res.invLvl <= 153, 'invLvl должен быть свежим bounceInv (~151): ' + res.invLvl);
+  pass('S2-03: subsequent closed-bar break of bounceInv returns BROKEN:', 'invLvl=' + res.invLvl);
+}
+
+// ---------- TEST 55 (S2-04): maxConsec >= 2 не затирается sfpPeak + 1-я полнотелая пробойная свеча в хвосте WAIT_BOS != SFP ----------
+{
+  // 1) 1-я полнотелая пробойная свеча в хвосте WAIT_BOS (закрылась выше sw[3]) остаётся WAIT_BOS, а не CHOP (SFP)
+  const waitBars = buildBarsFromPivots([100, 125, 112, 150, 132, 175, 156, 168], 10, 0.5);
+  const wl = waitBars[waitBars.length - 1];
+  waitBars.push({ ts: wl.ts + 4 * 3600 * 1000, o: 168, h: 184, l: 167, c: 182 }); // 1-е закрытие выше ~175.5
+  const rWait = ctx.analyze4hLuxAlgoV19_(waitBars, 181, cfg);
+  assert.strictEqual(rWait.status, 'STRUCT_WAIT_BOS', '1-я полнотелая пробойная свеча в хвосте не должна помечаться как SFP: ' + JSON.stringify(rWait));
+
+  // 2) Подтверждённый BOS (maxConsec >= 2) не затирается одиночной тенью на пике выше уровня с закрытием внутри
+  const bosBars = buildBarsFromPivots([100, 125, 112, 150, 132, 158, 144], 10, 0.8);
+  let peakIdx = -1, peakH = -Infinity;
+  for (let i = 0; i < bosBars.length; i++) {
+    if (bosBars[i].h > peakH) { peakH = bosBars[i].h; peakIdx = i; }
+  }
+  // На самом пике делаем тень выше 150.80 с закрытием <= 150.80, но ДО этого было >= 2 последовательных закрытий выше 150.80
+  bosBars[peakIdx - 2].c = 153; bosBars[peakIdx - 2].o = 151; bosBars[peakIdx - 2].h = 154; bosBars[peakIdx - 2].l = 150;
+  bosBars[peakIdx - 1].c = 155; bosBars[peakIdx - 1].o = 153; bosBars[peakIdx - 1].h = 156; bosBars[peakIdx - 1].l = 152;
+  bosBars[peakIdx].o = 154; bosBars[peakIdx].h = Math.max(peakH, 165); bosBars[peakIdx].l = 149.5; bosBars[peakIdx].c = 150.0;
+  const rBos = ctx.analyze4hLuxAlgoV19_(bosBars, 146, cfg);
+  assert.notStrictEqual(rBos.status, 'CHOP', 'Подтверждённый maxConsec>=2 BOS не должен затираться тенью sfpPeak: ' + JSON.stringify(rBos));
+
+  pass('S2-04: confirmed maxConsec>=2 BOS survives sfpPeak & 1st breakout bar stays STRUCT_WAIT_BOS');
+}
+
+// ---------- TEST 56 (S2-05): динамический пересчёт priceInBox / RANGE без инвалидации дневного кэша D1_BIAS_V19_ ----------
+{
+  const downLeg = buildBarsFromPivots([87000, 62000, 72000, 40800], 22, 500);
+  const boxLeg = buildBarsFromPivots([40800, 51100, 46500, 48700, 42500, 47400, 44400, 49500, 47000], 3, 400);
+  const d1Bars = downLeg.concat(boxLeg);
+  const cachedInside = ctx.analyze1dBiasForScanV19_(d1Bars, 48200);
+  assert.strictEqual(cachedInside.isRange, true, 'Внутри 1D-коробки (48200) должно быть isRange=true');
+  assert.strictEqual(cachedInside.dir, 'RANGE');
+  assert.strictEqual(cachedInside.rangeCondMet, true, 'Кэш D1_BIAS_V19_ обязан сохранять параметры коробки');
+
+  // После JSON round-trip (как из CacheService) смена livePrice на выход из коробки (56000) снимает RANGE
+  const rt = JSON.parse(JSON.stringify(cachedInside));
+  const exited = ctx.resolveD1BiasForPriceV19_(rt, 56000);
+  assert.strictEqual(exited.isRange, false, 'При выходе цены (56000) из 1D-коробки RANGE должен сниматься');
+  assert.notStrictEqual(exited.dir, 'RANGE');
+  // Возврат внутрь коробки снова включает RANGE
+  const reentered = ctx.resolveD1BiasForPriceV19_(rt, 47000);
+  assert.strictEqual(reentered.isRange, true);
+  assert.strictEqual(reentered.dir, 'RANGE');
+
+  // Статическая проверка использования resolveD1BiasForPriceV19_ в run4hPoiScanV19_
+  const scanBody = code.slice(code.indexOf('function run4hPoiScanV19_'), code.indexOf('function buildPoiEmailPayloadV19_'));
+  assert(scanBody.includes('resolveD1BiasForPriceV19_(d1BiasMap[item.sym], item.price)'), 'run4hPoiScanV19_ обязан пересчитывать RANGE через resolveD1BiasForPriceV19_');
+
+  pass('S2-05: D1_BIAS_V19_ livePrice RANGE/priceInBox recomputation verified');
+}
+
+// ---------- TEST 57 (S2-06, S2-07; S3A-06 отложен на Волну 2B): сохранение глубокого 4H FVG + порог отбоя 45% OB/FVG ----------
+{
+  // 1) S2-06: глубокий 4H FVG (в зоне 45–92%) не перезаписывается верхним мелким FVG
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 165], 10, 0.5);
+  let impStart = -1, impEnd = -1, lowP = Infinity, highP = -Infinity;
+  for (let i = 0; i < bars.length; i++) {
+    if (i >= 30 && i <= 50 && bars[i].l < lowP) { lowP = bars[i].l; impStart = i; }
+    if (i >= 45 && i <= 60 && bars[i].h > highP) { highP = bars[i].h; impEnd = i; }
+  }
+  // FVG #1 глубокий (в районе 48–52% отката импульса ~131.5 -> ~185.5, середина ~158.5)
+  const g1 = impStart + 4;
+  bars[g1 - 2].h = 157.0;
+  bars[g1 - 1].l = 157.0; bars[g1 - 1].h = 161.0; bars[g1 - 1].o = 157.5; bars[g1 - 1].c = 160.5;
+  bars[g1].l = 160.5;
+  // Делаем так, чтобы свечи между g1 и g2 не митигировали FVG #1
+  for (let m = g1 + 1; m < bars.length; m++) {
+    bars[m].l = Math.max(bars[m].l, 162.0);
+  }
+  // FVG #2 верхний (в районе 15–20% отката)
+  const g2 = impEnd - 1;
+  bars[g2 - 2].h = 175.0;
+  bars[g2 - 1].l = 175.0; bars[g2 - 1].h = 178.0; bars[g2 - 1].o = 175.5; bars[g2 - 1].c = 177.5;
+  bars[g2].l = 178.0;
+  const st = ctx.extract4hStructureStateV19_(bars, cfg);
+  assert.strictEqual(st.st, 'ACTIVE', 'Состояние должно быть ACTIVE: ' + JSON.stringify(st));
+  assert(Array.isArray(st.fvgs) && st.fvgs.length >= 2, 'В состоянии должен сохраняться массив активных FVG: ' + JSON.stringify(st.fvgs));
+  const resDeepFvg = ctx.evaluateLivePoiFromStateV19_(st, 159.0, cfg);
+  assert.strictEqual(resDeepFvg.status, 'IN_POI', 'Цена внутри глубокого FVG #1 должна попадать в IN_POI: ' + JSON.stringify(resDeepFvg));
+  assert.strictEqual(resDeepFvg.hitFvg, true);
+
+  // 2) S2-07: отбой >= 1.5*ATR от FVG на откате 47% (вне Fib 50%, но внутри OB/FVG 45–92%) -> WAIT_BOS
+  const bars47 = bars.slice();
+  const l47 = bars47[bars47.length - 1];
+  // Глубокий FVG на 157.0..160.5 (~46–52% отката от 185.5 к 131.5). Заходим тенью до 160.2 (~47%) и отскакиваем >= 1.5*ATR
+  bars47.push({ ts: l47.ts + 4 * 3600 * 1000, o: 163, h: 175, l: 160.2, c: 174 });
+  const st47 = ctx.extract4hStructureStateV19_(bars47, cfg);
+  assert.strictEqual(st47.st, 'WAIT_BOS', 'Отбой от 4H FVG на 47% (в зоне 45–92%) должен переводить в WAIT_BOS: ' + JSON.stringify(st47));
+  // Синхронизация текстов 45–92%
+  assert(code.includes("OB/FVG 45–92%"), 'Подписи OB/FVG 45–92% должны быть синхронизированы');
+
+  // Заглушка для S3A-06 (переносится в Волну 2B — StructPro MTF analyzeSmcTfV19_)
+  pass('S2-06+S2-07: deep 4H FVG array preserved & 45% OB/FVG bounce threshold verified (S3A-06 deferred to Wave 2B)');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

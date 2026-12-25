@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 42;
+const TOTAL = 49;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -787,6 +787,252 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(rIntra.nearestBsl && rIntra.nearestBsl.kind === 'Swing H' && rIntra.nearestBsl.lvl === 112.0, 'Уже снятый сегодня на 4H PDH (103.5) должен исключаться из 1D магнитов, уступая Swing H 112.0: ' + JSON.stringify(rIntra.nearestBsl));
 
   pass('1D & 4H Liquidity Pools (BSL/SSL, EQH/EQL, PDH/PDL), Sweeps vs true breakouts, intraday magnet filter, and card rows verified');
+}
+
+// ---------- TEST 43 (S1-01): getMultFactorV19_ + unitPrice comparison + no fail-open + no intra-exchange mixing ----------
+{
+  assert.strictEqual(ctx.getMultFactorV19_('1000CAT'), 1e3);
+  assert.strictEqual(ctx.getMultFactorV19_('10000CAT'), 1e4);
+  assert.strictEqual(ctx.getMultFactorV19_('100000PEPE'), 1e5);
+  assert.strictEqual(ctx.getMultFactorV19_('1MBABYDOGE'), 1e6);
+  assert.strictEqual(ctx.getMultFactorV19_('KDOGS'), 1e3);
+  assert.strictEqual(ctx.getMultFactorV19_('ON'), 1);
+
+  // Ложная 1000x-склейка ONUSDT ($0.075, 1x) vs акция ON ($69.00, 1x) -> false
+  assert.strictEqual(ctx.isPriceCompatibleV19_(0.075, 69.0, 1, 1), false, 'ONUSDT ($0.075) не должен склеиваться с акцией ON ($69.00)');
+  // Корректная 10x-связка 1000CATUSDT ($0.00119, 1000x) vs 10000CATUSDTM ($0.0119, 10000x) -> true
+  assert.strictEqual(ctx.isPriceCompatibleV19_(0.00119, 0.0119, 1e3, 1e4), true, '1000CAT vs 10000CAT должны совпадать по unitPrice');
+  // Запрет fail-open при нулевой/невалидной цене внешней биржи
+  assert.strictEqual(ctx.isPriceCompatibleV19_(0.075, 0), false, 'Fail-open при pExt=0 запрещён');
+  assert.strictEqual(ctx.isPriceCompatibleV19_(0.075, Infinity), false, 'Fail-open при pExt=Infinity запрещён');
+
+  // Проверка защиты от смешивания внутри одной биржи (Bitget 1000CATUSDT + акция CATUSDT)
+  let putCalled = false;
+  const mockCtx = vm.createContext({
+    console,
+    Logger: { log: () => {} },
+    CacheService: {
+      getScriptCache: () => ({
+        get: () => null,
+        getAll: () => ({}),
+        putAll: () => { putCalled = true; }
+      })
+    },
+    UrlFetchApp: {
+      fetchAll: (reqs) => reqs.map((r, i) => {
+        if (i === 2) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              data: [
+                { symbol: '1000CATUSDT', quoteVolume: '5000000', lastPr: '0.00119' },
+                { symbol: 'CATUSDT', quoteVolume: '80000000', lastPr: '589.08' }
+              ]
+            })
+          };
+        }
+        if (i === 4) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              data: [
+                { symbol: '10000CATUSDTM', turnoverOf24h: '3000000', lastTradePrice: '0.0119' }
+              ]
+            })
+          };
+        }
+        return { getResponseCode: () => 500, getContentText: () => '' };
+      })
+    }
+  });
+  vm.runInContext(code, mockCtx);
+  const extRes = mockCtx.fetchExternalVolsV19_(true);
+  assert.strictEqual(putCalled, true);
+  assert.strictEqual(extRes.okCount, 2);
+  const catVol = mockCtx.calcExtVolMapV19_('1000CATUSDT', 'Крипто', 0.00119, extRes.map);
+  assert.strictEqual(catVol.sum, 8000000, '1000CATUSDT должен получить Bitget 5M + KuCoin 10000CAT 3M = 8M, без акции CAT 80M: ' + JSON.stringify(catVol));
+  const stockCatVol = mockCtx.calcExtVolMapV19_('CATUSDT', 'Крипто', 589.08, extRes.map);
+  assert.strictEqual(stockCatVol.sum, 80000000, 'CATUSDT ($589) должен получить только 80M: ' + JSON.stringify(stockCatVol));
+
+  pass('S1-01: unitPrice multiplier matching, ON false-merge guard, no fail-open, and intra-exchange isolation verified');
+}
+
+// ---------- TEST 44 (S1-02): fetchExternalVolsV19_ per-request fallback + no caching of empty data: [] ----------
+{
+  let cachedCount = 0;
+  const fallbackCtx = vm.createContext({
+    console,
+    Logger: { log: () => {} },
+    CacheService: {
+      getScriptCache: () => ({
+        get: () => null,
+        getAll: () => ({}),
+        putAll: () => { cachedCount++; }
+      })
+    },
+    UrlFetchApp: {
+      fetchAll: () => { throw new Error('Simulated timeout on one host'); },
+      fetch: (url) => {
+        if (url.includes('okx.com')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              data: [{ instId: 'BTC-USDT-SWAP', last: '100000', volCcy24h: '50' }]
+            })
+          };
+        }
+        throw new Error('Other host down');
+      }
+    }
+  });
+  vm.runInContext(code, fallbackCtx);
+  const rFallback = fallbackCtx.fetchExternalVolsV19_(true);
+  assert.strictEqual(rFallback.okCount, 1, 'Поштучный fallback обязан спасти рабочую биржу OKX');
+  assert.strictEqual(cachedCount, 1);
+  const btcExt = fallbackCtx.calcExtVolMapV19_('BTCUSDT', 'Крипто', 100000, rFallback.map);
+  assert.strictEqual(btcExt.sum, 5000000);
+
+  let emptyCached = false;
+  const emptyCtx = vm.createContext({
+    console,
+    Logger: { log: () => {} },
+    CacheService: {
+      getScriptCache: () => ({
+        get: () => null,
+        getAll: () => ({}),
+        putAll: () => { emptyCached = true; }
+      })
+    },
+    UrlFetchApp: {
+      fetchAll: (reqs) => reqs.map((r, i) => ({
+        getResponseCode: () => 200,
+        getContentText: () => (i === 1 ? '[]' : JSON.stringify({ data: [] }))
+      }))
+    }
+  });
+  vm.runInContext(code, emptyCtx);
+  const rEmpty = emptyCtx.fetchExternalVolsV19_(true);
+  assert.strictEqual(rEmpty.okCount, 0, 'Пустой ответ data: [] не должен инкрементировать okCount');
+  assert.strictEqual(emptyCached, false, 'Пустая карта объёмов НЕ должна кэшироваться!');
+
+  pass('S1-02: fetchAll per-request fallback and empty data: [] no-cache guard verified');
+}
+
+// ---------- TEST 45 (S1-03, S1-06): candle dedup by ts, code null/"", k==null, Infinity, firstPosNumV19_ ----------
+{
+  assert.strictEqual(ctx.firstPosNumV19_('0', '1.25', '2.0'), 1.25, 'Строковый "0" должен пропускаться к "1.25"');
+  assert.strictEqual(ctx.firstPosNumV19_('0', '', '0.000'), 0);
+  assert.strictEqual(ctx.firstPosNumV19_(Infinity, '3.5', '4.0'), 3.5);
+
+  for (const bad of [{ code: null, data: [] }, { code: '', data: [] }, { code: '   ', data: [] }]) {
+    let threw = false;
+    try { ctx.parseClosedBarsV19_(JSON.stringify(bad), 240); } catch (e) { threw = true; }
+    assert.strictEqual(threw, true, 'Ожидалась ошибка при bad code: ' + JSON.stringify(bad));
+  }
+
+  const rawDup = JSON.stringify({
+    code: 0,
+    data: [
+      null,
+      { time: 1700000000000, open: 100, high: 105, low: 99, close: 102 },
+      { time: 1700000000000, open: 100, high: 108, low: 98, close: 106 }, // дубликат ts — остаётся последний
+      { time: 1700014400000, open: 106, high: Infinity, low: 104, close: 107 }, // Infinity отсеивается
+      { time: 1700028800000, open: 107, high: 110, low: 105, close: 109 }
+    ]
+  });
+  const parsed = ctx.parseClosedBarsV19_(rawDup, 240);
+  assert.strictEqual(parsed.length, 2, 'Дубликат ts, null и Infinity должны корректно обрабатываться: ' + JSON.stringify(parsed));
+  assert.strictEqual(parsed[0].c, 106, 'При дубликате ts должна сохраняться последняя запись');
+  assert.strictEqual(parsed[1].ts, 1700028800000);
+
+  pass('S1-03+S1-06: candle dedup, bad code/null/Infinity rejection, and firstPosNumV19_ verified');
+}
+
+// ---------- TEST 46 (S1-04): utcRefUpdated = true on restore from cachedStates + isFinite in calcUtcDayChgPctV19_ ----------
+{
+  assert.strictEqual(ctx.calcUtcDayChgPctV19_(Infinity, 100, 2.5), 2.5);
+  assert.strictEqual(ctx.calcUtcDayChgPctV19_(105, 0, NaN), 0);
+  assert.strictEqual(ctx.calcUtcDayChgPctV19_(105, 100, 0), 5);
+
+  const scanBody = code.slice(code.indexOf('function run4hPoiScanV19_'), code.indexOf('function buildPoiEmailPayloadV19_'));
+  assert(
+    /if\s*\(!utcRefMap\[item\.sym\]\s*&&\s*cSt\.utcRef\s*>\s*0\)\s*\{\s*utcRefMap\[item\.sym\]\s*=\s*cSt\.utcRef;\s*utcRefUpdated\s*=\s*true;/.test(scanBody),
+    'При восстановлении utcRefMap из cSt.utcRef обязан выставляться utcRefUpdated = true!'
+  );
+
+  pass('S1-04: utcRefUpdated restore flag and calcUtcDayChgPctV19_ isFinite guards verified');
+}
+
+// ---------- TEST 47 (S3B-06): analyzeLiquidityTfV19_ with lp=0 / Infinity + JSON round-trip ----------
+{
+  const mk = (o, h, l, c, i) => ({ t: 1700000000000 + i * 14400000, o, h, l, c, v: 1000 });
+  const badBars = Array.from({ length: 12 }, (_, i) => mk(0, 0, 0, 0, i));
+  const rZero = ctx.analyzeLiquidityTfV19_(badBars, 0, { tf: '1d', pivotLR: 2 });
+  assert.strictEqual(rZero.ok, false, 'При lp=0 и битых свечах должен возвращаться ok: false');
+  const fmtZero = ctx.formatLiquidityCardRowV19_(JSON.parse(JSON.stringify(rZero)), '1D');
+  assert(!/(NaN|Infinity)/.test(fmtZero.exp));
+
+  const validBars = [
+    mk(108, 110, 106, 107, 0), mk(107, 108, 104, 105, 1), mk(105, 106, 102, 103, 2),
+    mk(103, 104, 100, 101.5, 3), mk(101.5, 105, 101.2, 104.5, 4), mk(104.5, 109, 104, 108.5, 5),
+    mk(108.5, 112, 107, 111, 6), mk(111, 111.5, 107.5, 108, 7), mk(108, 108.5, 104, 104.5, 8),
+    mk(104.5, 105, 101, 102, 9), mk(102, 103.5, 98.8, 101.8, 10)
+  ];
+  const rInf = ctx.analyzeLiquidityTfV19_(validBars, Infinity, { tf: '1d', pivotLR: 2 });
+  assert.strictEqual(rInf.ok, true, 'При lp=Infinity должен использоваться валидный lastClose');
+  const rtInf = JSON.parse(JSON.stringify(rInf));
+  const fmtInf = ctx.formatLiquidityCardRowV19_(rtInf, '1D');
+  assert(!/(NaN|Infinity)/.test(fmtInf.exp) && !/(NaN|Infinity)/.test(fmtInf.shortTargets));
+
+  // Ручной битый объект после JSON-сериализации (distPct: null) не должен падать на .toFixed(1)
+  const fmtNullDist = ctx.formatLiquidityCardRowV19_({
+    ok: true, tf: '1d', lookbackBars: 5, swept: false, sweep: null,
+    nearestBsl: { kind: 'PDH', lvl: 105, distPct: null },
+    nearestSsl: { kind: 'PDL', lvl: 95, distPct: undefined }
+  }, '1D');
+  assert(fmtNullDist.exp.includes('—'), 'При distPct=null/undefined должно выводиться —: ' + fmtNullDist.exp);
+
+  pass('S3B-06: liquidity lp=0/Infinity & JSON round-trip .toFixed(1) safety verified');
+}
+
+// ---------- TEST 48 (S1-10): отсутствие жёстких диапазонов D4:D2500 / A4:A2500 и очистка при vals.length === 0 ----------
+{
+  assert(!code.includes('D4:D2500'), 'Обнаружен жёсткий диапазон D4:D2500 в Код.js!');
+  assert(!code.includes('A4:A2500'), 'Обнаружен жёсткий диапазон A4:A2500 в Код.js!');
+  const writeLiveBody = code.slice(code.indexOf('function writeLiveMarketSheetV19_'), code.indexOf('function cleanupAndOrderTabsV19_'));
+  assert(writeLiveBody.includes('clearContent()') && writeLiveBody.includes('clearConditionalFormatRules()'), 'writeLiveMarketSheetV19_ должен очищать строки и правила при vals.length === 0');
+  pass('S1-10: dynamic sheet ranges (no D4:D2500/A4:A2500) and empty live-sheet cleanup verified');
+}
+
+// ---------- TEST 49 (S4-01, S4-02, S4-03, S4-06): единый ScriptLock, порядок setupAndRunV195, coalesce в onEditV195, lock в selectSidebarSymbolV195 ----------
+{
+  assert(!code.includes('getDocumentLock('), 'Все мутирующие точки входа должны использовать единый ScriptLock (без getDocumentLock)!');
+
+  for (const fnName of ['resetSettingsMenuV195', 'checkManualEntriesMenuV195', 'clearManualEntriesMenuV195']) {
+    const start = code.indexOf('function ' + fnName);
+    const body = code.slice(start, start + 600);
+    assert(body.includes('getScriptLock()'), fnName + ' должен использовать LockService.getScriptLock()');
+  }
+
+  const setupStart = code.indexOf('function setupAndRunV195');
+  const setupEnd = code.indexOf('function scan4hPoiMenuV195');
+  const setupBody = code.slice(setupStart, setupEnd);
+  assert(setupBody.indexOf('run4hPoiScanV19_') < setupBody.indexOf('deleteTrigger('), 'setupAndRunV195 должен пересоздавать триггеры ПОСЛЕ успешного скана');
+  assert.strictEqual((setupBody.match(/cleanupAndOrderTabsV19_\(/g) || []).length, 1, 'В setupAndRunV195 должен быть только 1 вызов cleanupAndOrderTabsV19_');
+
+  const onEditStart = code.indexOf('function onEditV195');
+  const onEditEnd = code.indexOf('function toggleWatchlistListV19_');
+  const onEditBody = code.slice(onEditStart, onEditEnd);
+  assert(onEditBody.includes('tryLock(10000)'), 'onEditV195 должен ждать lock не менее 10000ms');
+  assert(onEditBody.includes('afterKey !== beforeKey'), 'onEditV195 должен перечитывать B2:D2 после выполнения (coalescing)');
+
+  const selStart = code.indexOf('function selectSidebarSymbolV195');
+  const selEnd = code.indexOf('function refreshAllFromSidebarV195');
+  const selBody = code.slice(selStart, selEnd);
+  assert(selBody.indexOf('tryLock(8000)') < selBody.indexOf('ensureManualTabV19_'), 'selectSidebarSymbolV195 должен вызывать ensureManualTabV19_ строго ПОСЛЕ tryLock');
+  assert(selBody.indexOf('tryLock(8000)') < selBody.indexOf('setActiveSheet('), 'selectSidebarSymbolV195 должен переключать вкладку строго ПОСЛЕ tryLock');
+
+  pass('S4-01+S4-02+S4-03+S4-06: unified ScriptLock, trigger ordering, onEdit coalescing, and selectSidebarSymbol lock order verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

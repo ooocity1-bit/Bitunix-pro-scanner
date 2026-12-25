@@ -132,9 +132,37 @@ function isTradfiV19_(sym) {
   return Boolean(TRADFI_SET_V19[normBaseV19_(u)]);
 }
 
-function isPriceCompatibleV19_(pBitunix, pExt) {
-  const a = Number(pBitunix || 0), b = Number(pExt || 0);
-  if (!(a > 0) || !(b > 0)) return true;
+function firstPosNumV19_(a, b, c) {
+  const arr = [a, b, c];
+  for (let i = 0; i < arr.length; i++) {
+    const n = Number(arr[i]);
+    if (isFinite(n) && n > 0) return n;
+  }
+  return 0;
+}
+
+function getMultFactorV19_(base) {
+  const s = String(base || '').toUpperCase().trim();
+  if (s.indexOf('1000000') === 0 && s.length > 7) return 1e6;
+  if (s.indexOf('100000') === 0 && s.length > 6) return 1e5;
+  if (s.indexOf('10000') === 0 && s.length > 5) return 1e4;
+  if (s.indexOf('1000') === 0 && s.length > 4) return 1e3;
+  if (s.indexOf('1M') === 0 && s.length > 3) return 1e6;
+  if (s.charAt(0) === 'K' && (s === 'KPEPE' || s === 'KSHIB' || s === 'KBONK' || s === 'KFLOKI' || s === 'KLUNC' || s === 'KNEIRO' || s === 'KDOGS')) return 1e3;
+  return 1;
+}
+
+function isPriceCompatibleV19_(pBitunix, pExt, mBitunix, mExt) {
+  const a = Number(pBitunix), b = Number(pExt);
+  if (!(isFinite(a) && a > 0) || !(isFinite(b) && b > 0)) return false;
+  if (mBitunix !== undefined || mExt !== undefined) {
+    const ma = (isFinite(Number(mBitunix)) && Number(mBitunix) > 0) ? Number(mBitunix) : 1;
+    const mb = (isFinite(Number(mExt)) && Number(mExt) > 0) ? Number(mExt) : 1;
+    const ua = a / ma;
+    const ub = b / mb;
+    const r = ub / ua;
+    return r >= 0.70 && r <= 1.43;
+  }
   const ratio = b / a;
   const mults = [1, 1e3, 1e4, 1e5, 1e6, 1e-3, 1e-4, 1e-5, 1e-6];
   for (let i = 0; i < mults.length; i++) {
@@ -147,16 +175,27 @@ function isPriceCompatibleV19_(pBitunix, pExt) {
 function calcExtVolMapV19_(sym, mkt, livePrice, extMap) {
   const out = { sum: 0, byEx: {} };
   if (!isUsdtFuturesSymV19_(sym) || mkt !== 'Крипто' || !extMap) return out;
-  const base = stripMultBaseV19_(normBaseV19_(sym));
+  const rawBase = normBaseV19_(sym);
+  const mBitunix = getMultFactorV19_(rawBase);
+  const base = stripMultBaseV19_(rawBase);
   const entry = extMap[base];
   if (!entry) return out;
   Object.keys(entry).forEach(k => {
-    const item = entry[k];
-    const v = (item && typeof item === 'object') ? Number(item.v || 0) : Number(item || 0);
-    const p = (item && typeof item === 'object') ? Number(item.p || 0) : 0;
-    if (v > 0 && isPriceCompatibleV19_(livePrice, p)) {
-      out.byEx[k] = v;
-      out.sum += v;
+    const rawItem = entry[k];
+    const items = Array.isArray(rawItem) ? rawItem : [rawItem];
+    let exSum = 0;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const v = (item && typeof item === 'object') ? Number(item.v || 0) : Number(item || 0);
+      const p = (item && typeof item === 'object') ? Number(item.p || 0) : 0;
+      const mExt = (item && typeof item === 'object' && Number(item.m) > 0) ? Number(item.m) : 1;
+      if (isFinite(v) && v > 0 && isPriceCompatibleV19_(livePrice, p, mBitunix, mExt)) {
+        exSum += v;
+      }
+    }
+    if (exSum > 0) {
+      out.byEx[k] = exSum;
+      out.sum += exSum;
     }
   });
   return out;
@@ -388,105 +427,132 @@ function fetchExternalVolsV19_(forceRefresh) {
   ];
 
   let resps = [];
-  try { resps = UrlFetchApp.fetchAll(reqs); } catch (e) { return { map: {}, okCount: 0 }; }
+  try {
+    resps = UrlFetchApp.fetchAll(reqs);
+  } catch (e) {
+    resps = reqs.map(r => {
+      try { return UrlFetchApp.fetch(r.url, r); } catch (fe) { return null; }
+    });
+  }
 
   const map = {};
   let okCount = 0;
-  const addEx = (rawBase, exKey, volUsd, refPrice) => {
+  let exAdded = 0;
+  const addEx = (rawBase, exKey, volUsd, refPrice, multOverride) => {
     const v = Math.round(Number(volUsd) || 0);
-    if (v <= 0) return;
+    if (!(isFinite(v) && v > 0)) return;
+    const rawP = Number(refPrice);
+    if (!(isFinite(rawP) && rawP > 0)) return;
     const b = stripMultBaseV19_(rawBase);
     if (!b || b.indexOf('STOCK') >= 0) return;
+    const mult = (isFinite(Number(multOverride)) && Number(multOverride) > 0) ? Number(multOverride) : getMultFactorV19_(rawBase);
+    const unitP = rawP / mult;
+    if (!(isFinite(unitP) && unitP > 0)) return;
     if (!map[b]) map[b] = {};
-    const p = Number(refPrice || 0);
-    if (!map[b][exKey]) {
-      map[b][exKey] = { v: v, p: p > 0 ? p : 0 };
+    if (!Array.isArray(map[b][exKey])) {
+      map[b][exKey] = [{ v: v, p: unitP, m: 1 }];
     } else {
-      map[b][exKey].v += v;
-      if (p > 0 && !(map[b][exKey].p > 0)) map[b][exKey].p = p;
+      let merged = false;
+      const arr = map[b][exKey];
+      for (let idx = 0; idx < arr.length; idx++) {
+        if (isPriceCompatibleV19_(arr[idx].p, unitP, 1, 1)) {
+          arr[idx].v += v;
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) arr.push({ v: v, p: unitP, m: 1 });
     }
+    exAdded++;
   };
 
   try {
+    exAdded = 0;
     if (resps[0] && resps[0].getResponseCode() === 200) {
       const j = JSON.parse(resps[0].getContentText());
       (j.data || []).forEach(t => {
         const id = String(t.instId || '');
         if (!id.endsWith('-USDT-SWAP') || id.toUpperCase().indexOf('STOCK') >= 0) return;
-        const last = Number(t.last || 0);
+        const last = firstPosNumV19_(t.last, t.markPx);
         addEx(normBaseV19_(id), 'okx', Number(t.volCcy24h || 0) * last, last);
       });
-      okCount++;
+      if (exAdded > 0) okCount++;
     }
   } catch (e) {}
 
   try {
+    exAdded = 0;
     if (resps[1] && resps[1].getResponseCode() === 200) {
       const arr = JSON.parse(resps[1].getContentText());
       if (Array.isArray(arr)) {
         arr.forEach(t => {
           const c = String(t.contract || '');
           if (!c.endsWith('_USDT') || c.toUpperCase().indexOf('STOCK') >= 0) return;
-          addEx(normBaseV19_(c), 'gate', Number(t.volume_24h_settle || t.volume_24h_quote || 0), Number(t.last || t.mark_price || 0));
+          addEx(normBaseV19_(c), 'gate', firstPosNumV19_(t.volume_24h_settle, t.volume_24h_quote), firstPosNumV19_(t.last, t.mark_price));
         });
-        okCount++;
+        if (exAdded > 0) okCount++;
       }
     }
   } catch (e) {}
 
   try {
+    exAdded = 0;
     if (resps[2] && resps[2].getResponseCode() === 200) {
       const j = JSON.parse(resps[2].getContentText());
       (j.data || []).forEach(t => {
         const sym = String(t.symbol || '');
         if (!sym.endsWith('USDT') || sym.toUpperCase().indexOf('STOCK') >= 0) return;
-        addEx(normBaseV19_(sym), 'bg', Number(t.quoteVolume || t.usdtVolume || 0), Number(t.lastPr || t.markPrice || 0));
+        addEx(normBaseV19_(sym), 'bg', firstPosNumV19_(t.quoteVolume, t.usdtVolume), firstPosNumV19_(t.lastPr, t.markPrice));
       });
-      okCount++;
+      if (exAdded > 0) okCount++;
     }
   } catch (e) {}
 
   try {
+    exAdded = 0;
     if (resps[3] && resps[3].getResponseCode() === 200) {
       const j = JSON.parse(resps[3].getContentText());
       (j.data || []).forEach(t => {
         const sym = String(t.symbol || '');
         if (!sym.endsWith('_USDT') || sym.toUpperCase().indexOf('STOCK') >= 0) return;
-        addEx(normBaseV19_(sym), 'mexc', Number(t.amount24 || 0), Number(t.lastPrice || t.fairPrice || 0));
+        addEx(normBaseV19_(sym), 'mexc', Number(t.amount24 || 0), firstPosNumV19_(t.lastPrice, t.fairPrice));
       });
-      okCount++;
+      if (exAdded > 0) okCount++;
     }
   } catch (e) {}
 
   try {
+    exAdded = 0;
     if (resps[4] && resps[4].getResponseCode() === 200) {
       const j = JSON.parse(resps[4].getContentText());
       (j.data || []).forEach(t => {
         const sym = String(t.symbol || '');
         if (!sym.endsWith('USDTM') || sym.toUpperCase().indexOf('STOCK') >= 0) return;
-        addEx(normBaseV19_(sym), 'kc', Number(t.turnoverOf24h || 0), Number(t.lastTradePrice || t.markPrice || 0));
+        addEx(normBaseV19_(sym), 'kc', Number(t.turnoverOf24h || 0), firstPosNumV19_(t.lastTradePrice, t.markPrice));
       });
-      okCount++;
+      if (exAdded > 0) okCount++;
     }
   } catch (e) {}
 
   try {
+    exAdded = 0;
     if (resps[5] && resps[5].getResponseCode() === 200) {
       const j = JSON.parse(resps[5].getContentText());
       if (Array.isArray(j) && j.length >= 2 && j[0] && Array.isArray(j[0].universe) && Array.isArray(j[1])) {
         const uni = j[0].universe, ctx = j[1];
         for (let i = 0; i < Math.min(uni.length, ctx.length); i++) {
           const rawName = String(uni[i].name || '').trim();
+          const isHlK = /^k[A-Z]/.test(rawName);
           const normName = rawName.replace(/^k(?=[A-Z])/, '').toUpperCase();
-          addEx(normName, 'hl', Number(ctx[i].dayNtlVlm || 0), Number(ctx[i].markPx || ctx[i].midPx || 0));
+          addEx(normName, 'hl', Number(ctx[i].dayNtlVlm || 0), firstPosNumV19_(ctx[i].markPx, ctx[i].midPx), isHlK ? 1e3 : undefined);
         }
-        okCount++;
+        if (exAdded > 0) okCount++;
       }
     }
   } catch (e) {}
 
   const result = { map: map, okCount: okCount };
-  if (okCount > 0) cachePutChunkedV19_(CACHE_KEY, result, 1800);
+  if (okCount > 0 && Object.keys(map).length > 0) cachePutChunkedV19_(CACHE_KEY, result, 1800);
   return result;
 }
 
@@ -627,7 +693,7 @@ function fetchBitunixTickersV19_() {
   j.data.forEach(t => {
     const sym = String(t.symbol || '').toUpperCase();
     if (!isUsdtFuturesSymV19_(sym) || !openSet[sym]) return;
-    const last = Number(t.lastPrice || t.last || t.markPrice || 0);
+    const last = firstPosNumV19_(t.lastPrice, t.last, t.markPrice);
     if (!(last > 0)) return;
     const open = Number(t.open || 0);
     const high = Number(t.high || 0);
@@ -648,21 +714,31 @@ function fetchBitunixTickersV19_() {
 // ===================== ЯДРО v19.5: 4H LUXALGO (5 СВИНГОВ) + ANTI-CHOP + POI =====================
 function parseClosedBarsV19_(jsonText, tfMin) {
   const j = (typeof jsonText === 'string') ? JSON.parse(jsonText) : jsonText;
-  if (!j || (j.code !== undefined && Number(j.code) !== 0) || !Array.isArray(j.data)) {
-    throw new Error('Bitunix kline API error: ' + (j && j.code != null ? j.code : 'invalid data'));
+  const badCode = j && j.code !== undefined && (j.code === null || String(j.code).trim() === '' || Number(j.code) !== 0);
+  if (!j || badCode || !Array.isArray(j.data)) {
+    throw new Error('Bitunix kline API error: ' + (j && j.code !== undefined ? String(j.code) : 'invalid data'));
   }
-  const bars = [];
+  const rawBars = [];
   for (let i = 0; i < j.data.length; i++) {
     const k = j.data[i];
-    const ts = Number(k.time || 0);
-    const o = Number(k.open || 0);
-    const c = Number(k.close || 0);
-    const rawH = Number(k.high || 0);
-    const rawL = Number(k.low || 0);
-    if (!(ts > 0 && o > 0 && c > 0 && rawH > 0 && rawL > 0)) continue;
-    bars.push({ ts: ts, o: o, h: Math.max(rawH, o, c), l: Math.min(rawL, o, c), c: c });
+    if (!k || typeof k !== 'object') continue;
+    const ts = Number(k.time);
+    const o = Number(k.open);
+    const c = Number(k.close);
+    const rawH = Number(k.high);
+    const rawL = Number(k.low);
+    if (!(isFinite(ts) && ts > 0 && isFinite(o) && o > 0 && isFinite(c) && c > 0 && isFinite(rawH) && rawH > 0 && isFinite(rawL) && rawL > 0)) continue;
+    rawBars.push({ ts: ts, o: o, h: Math.max(rawH, o, c), l: Math.min(rawL, o, c), c: c });
   }
-  bars.sort((a, b) => a.ts - b.ts);
+  rawBars.sort((a, b) => a.ts - b.ts);
+  const bars = [];
+  for (let i = 0; i < rawBars.length; i++) {
+    if (bars.length && bars[bars.length - 1].ts === rawBars[i].ts) {
+      bars[bars.length - 1] = rawBars[i];
+    } else {
+      bars.push(rawBars[i]);
+    }
+  }
 
   // Отбрасываем текущую незакрытую свечу (для 1W выравниваем по понедельнику 00:00 UTC)
   const now = Date.now();
@@ -705,10 +781,11 @@ function extractUtcDayRefFromBarsV19_(bars, nowMs) {
 }
 
 function calcUtcDayChgPctV19_(livePrice, utcRefClose, fallbackRollingChg) {
-  const lp = Number(livePrice || 0);
-  const ref = Number(utcRefClose || 0);
-  if (lp > 0 && ref > 0) return ((lp - ref) / ref) * 100;
-  return Number(fallbackRollingChg || 0);
+  const lp = Number(livePrice);
+  const ref = Number(utcRefClose);
+  if (isFinite(lp) && lp > 0 && isFinite(ref) && ref > 0) return ((lp - ref) / ref) * 100;
+  const fb = Number(fallbackRollingChg);
+  return isFinite(fb) ? fb : 0;
 }
 
 function calcAtr14V19_(bars) {
@@ -2246,7 +2323,14 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
 
   const n = bars.length;
   const lastClose = bars[n - 1].c;
-  const lp = (livePrice > 0) ? Number(livePrice) : lastClose;
+  const rawLp = Number(livePrice);
+  const lp = (isFinite(rawLp) && rawLp > 0) ? rawLp : lastClose;
+  if (!(isFinite(lp) && lp > 0)) {
+    return {
+      ok: false, tf: tf, lookbackBars: lookbackBars, swept: false, sweep: null,
+      nearestBsl: null, nearestSsl: null, untouchedBslCount: 0, untouchedSslCount: 0
+    };
+  }
   let atr = calcAtr14V19_(bars);
   if (!(atr > 0)) atr = lp * 0.01;
 
@@ -2478,15 +2562,16 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
     }
   }
 
+  const fmtDist = (x) => (x && isFinite(Number(x.distPct))) ? (Number(x.distPct).toFixed(1) + '%') : '—';
   const bslStr = liq.nearestBsl
-    ? ('↑ BSL ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (+' + liq.nearestBsl.distPct.toFixed(1) + '%, ' + liq.nearestBsl.kind + ')')
+    ? ('↑ BSL ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (+' + fmtDist(liq.nearestBsl) + ', ' + liq.nearestBsl.kind + ')')
     : '↑ BSL нет';
   const sslStr = liq.nearestSsl
-    ? ('↓ SSL ' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (-' + liq.nearestSsl.distPct.toFixed(1) + '%, ' + liq.nearestSsl.kind + ')')
+    ? ('↓ SSL ' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (-' + fmtDist(liq.nearestSsl) + ', ' + liq.nearestSsl.kind + ')')
     : '↓ SSL нет';
   const exp = 'Ближ. цели (магниты): ' + bslStr + ' · ' + sslStr;
-  const shortTargets = (liq.nearestBsl ? ('↑' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (+' + liq.nearestBsl.distPct.toFixed(1) + '%)') : '↑—') +
-    ' | ' + (liq.nearestSsl ? ('↓' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (-' + liq.nearestSsl.distPct.toFixed(1) + '%)') : '↓—');
+  const shortTargets = (liq.nearestBsl ? ('↑' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (+' + fmtDist(liq.nearestBsl) + ')') : '↑—') +
+    ' | ' + (liq.nearestSsl ? ('↓' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (-' + fmtDist(liq.nearestSsl) + ')') : '↓—');
 
   return { param: param, val: val, valBg: valBg, valFc: valFc, exp: exp, shortTargets: shortTargets };
 }
@@ -2909,6 +2994,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
       fromCache.push(item);
       if (!utcRefMap[item.sym] && cSt.utcRef > 0) {
         utcRefMap[item.sym] = cSt.utcRef;
+        utcRefUpdated = true;
       }
     } else {
       toFetch.push(item);
@@ -2979,7 +3065,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
       const mSh = ss.getSheetByName(TAB_MANUAL_V19);
       const lSh = ss.getSheetByName(TAB_LIVE_V19);
       if (mSh && lSh) {
-        const symRule = SpreadsheetApp.newDataValidation().requireValueInRange(lSh.getRange('A4:A2500'), true).setAllowInvalid(true).build();
+        const symRule = SpreadsheetApp.newDataValidation().requireValueInRange(lSh.getRange(4, 1, Math.max(1, lSh.getLastRow() - 3), 1), true).setAllowInvalid(true).build();
         mSh.getRange('B2').setDataValidation(symRule);
       }
     } catch (ve) {}
@@ -3376,7 +3462,7 @@ function ensureManualTabV19_(ss, forceStyle) {
     sh.getRange('D2').setDataValidation(dirRule);
     const liveSh = ss.getSheetByName(TAB_LIVE_V19);
     if (liveSh) {
-      const symRule = SpreadsheetApp.newDataValidation().requireValueInRange(liveSh.getRange('A4:A2500'), true).setAllowInvalid(true).build();
+      const symRule = SpreadsheetApp.newDataValidation().requireValueInRange(liveSh.getRange(4, 1, Math.max(1, liveSh.getLastRow() - 3), 1), true).setAllowInvalid(true).build();
       sh.getRange('B2').setDataValidation(symRule);
     }
 
@@ -3669,7 +3755,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
         const arr = (tj.code === undefined || Number(tj.code) === 0) && Array.isArray(tj.data) ? tj.data : [];
         const t0 = arr.find(x => String(x.symbol || '').toUpperCase() === sym);
         if (t0) {
-          lp = Number(t0.lastPrice || t0.last || t0.markPrice || 0);
+          lp = firstPosNumV19_(t0.lastPrice, t0.last, t0.markPrice);
           const openP = Number(t0.open || 0);
           chg = openP > 0 ? ((lp - openP) / openP) * 100 : 0;
           bv = Number(t0.quoteVol || 0) || Number(t0.baseVol || 0) * lp;
@@ -3885,9 +3971,10 @@ function writeLiveMarketSheetV19_(ss, tickers, ext, forceStyle, listInfo) {
       sh.getRange(4, 9, vals.length, 1).setNumberFormat('0.0"%"').setHorizontalAlignment('center');
       sh.getRange(4, 10, vals.length, 2).setFontSize(8.5).setHorizontalAlignment('left');
 
+      const dColRange = sh.getRange(4, 4, vals.length, 1);
       const rules = [
-        SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThan(0).setBackground('#DCFCE7').setFontColor('#166534').setRanges([sh.getRange('D4:D2500')]).build(),
-        SpreadsheetApp.newConditionalFormatRule().whenNumberLessThan(0).setBackground('#FEE2E2').setFontColor('#991B1B').setRanges([sh.getRange('D4:D2500')]).build()
+        SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThan(0).setBackground('#DCFCE7').setFontColor('#166534').setRanges([dColRange]).build(),
+        SpreadsheetApp.newConditionalFormatRule().whenNumberLessThan(0).setBackground('#FEE2E2').setFontColor('#991B1B').setRanges([dColRange]).build()
       ];
       sh.setConditionalFormatRules(rules);
       try {
@@ -3895,6 +3982,10 @@ function writeLiveMarketSheetV19_(ss, tickers, ext, forceStyle, listInfo) {
         sh.getRange(3, 1, vals.length + 1, LIVE_COLS_V19).createFilter();
       } catch (fe) {}
     }
+  } else {
+    const prevLast = sh.getLastRow();
+    if (prevLast >= 4) sh.getRange(4, 1, prevLast - 3, LIVE_COLS_V19).clearContent();
+    try { sh.clearConditionalFormatRules(); } catch (ce) {}
   }
   return { count: vals.length };
 }
@@ -3946,20 +4037,22 @@ function setupAndRunV195() {
   try {
     ss.toast('Настраиваю ' + VERSION_V19 + ' (ВСЕ ~800+ OPEN пар + листинг/делистинг + кэш 4H) и запускаю скан...', '🚀 Запуск ' + VERSION_V19, 10);
 
-    // Удаляем ВСЕ старые триггеры
-    ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
-
-    // Чистые триггеры: авто-скан каждые 30 мин + авто-проверка при правке 🎯 ПРОВЕРКА ВХОДА
-    ScriptApp.newTrigger('tickScan4hPoi30mV195').timeBased().everyMinutes(30).create();
-    ScriptApp.newTrigger('onEditV195').forSpreadsheet(ss).onEdit().create();
-
     const removed = cleanupAndOrderTabsV19_(ss);
     const res = run4hPoiScanV19_(ss, true, true, true);
 
     // Привязываем выпадающий список тикеров из обновлённого РЫНОК LIVE и сразу пересчитываем сохранённые тикеры
     ensureManualTabV19_(ss, true);
-    try { checkManualEntriesMenuV195(true); } catch (me) {}
-    cleanupAndOrderTabsV19_(ss);
+    try { checkManualEntriesMenuV195(true, true); } catch (me) {}
+
+    // Пересоздаём только собственные триггеры ПОСЛЕ успешного скана
+    ScriptApp.getProjectTriggers().forEach(t => {
+      const fn = t.getHandlerFunction();
+      if (fn === 'tickScan4hPoi30mV195' || fn === 'onEditV195') {
+        ScriptApp.deleteTrigger(t);
+      }
+    });
+    ScriptApp.newTrigger('tickScan4hPoi30mV195').timeBased().everyMinutes(30).create();
+    ScriptApp.newTrigger('onEditV195').forSpreadsheet(ss).onEdit().create();
 
     const btcSh = ss.getSheetByName(TAB_BTC_V19);
     if (btcSh) ss.setActiveSheet(btcSh);
@@ -4050,25 +4143,57 @@ function testEmailNotificationMenuV195() {
 
 function resetSettingsMenuV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSettingsTabV19_(ss, true);
-  invalidateSettingsCacheV19_();
-  ss.toast('Вкладка ⚙️ НАСТРОЙКИ сброшена к проверенным значениям по умолчанию (0 = ВСЕ OPEN пары).', '✅ Готово', 5);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    ss.toast('Сканер сейчас занят — повтори через 10–15 секунд.', '⏳ Занято', 5);
+    return;
+  }
+  try {
+    ensureSettingsTabV19_(ss, true);
+    invalidateSettingsCacheV19_();
+    ss.toast('Вкладка ⚙️ НАСТРОЙКИ сброшена к проверенным значениям по умолчанию (0 = ВСЕ OPEN пары).', '✅ Готово', 5);
+  } finally {
+    try { lock.releaseLock(); } catch (le) {}
+  }
 }
 
-function checkManualEntriesMenuV195(silent) {
+function checkManualEntriesMenuV195(silent, skipLock) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ensureManualTabV19_(ss, false);
-  if (!silent) ss.setActiveSheet(sh);
-  runManualCheckV19_(ss, sh, Boolean(silent));
+  let lock = null;
+  if (!skipLock) {
+    lock = LockService.getScriptLock();
+    if (!lock.tryLock(10000)) {
+      if (!silent) ss.toast('Сканер сейчас занят — повтори через 10–15 секунд.', '⏳ Занято', 5);
+      return;
+    }
+  }
+  try {
+    const sh = ensureManualTabV19_(ss, false);
+    if (!silent) ss.setActiveSheet(sh);
+    runManualCheckV19_(ss, sh, Boolean(silent));
+  } finally {
+    if (lock) {
+      try { lock.releaseLock(); } catch (le) {}
+    }
+  }
 }
 
 function clearManualEntriesMenuV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ensureManualTabV19_(ss, false);
-  sh.getRange('B2').clearContent();
-  sh.getRange('D2').setValue('LONG');
-  ensureManualTabV19_(ss, true);
-  ss.toast('Карточка проверки очищена.', '🗑 Готово', 4);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    ss.toast('Сканер сейчас занят — повтори через 10–15 секунд.', '⏳ Занято', 5);
+    return;
+  }
+  try {
+    const sh = ensureManualTabV19_(ss, false);
+    sh.getRange('B2').clearContent();
+    sh.getRange('D2').setValue('LONG');
+    ensureManualTabV19_(ss, true);
+    ss.toast('Карточка проверки очищена.', '🗑 Готово', 4);
+  } finally {
+    try { lock.releaseLock(); } catch (le) {}
+  }
 }
 
 function stopAllTriggersV195() {
@@ -4109,12 +4234,19 @@ function onEditV195(e) {
     const hitsD2 = (cStart <= 4 && cEnd >= 4);
     if (!hitsRow2 || (!hitsB2 && !hitsD2)) return;
 
-    const lock = LockService.getDocumentLock();
-    if (!lock.tryLock(5000)) return;
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(10000)) return;
     try {
       const ss = sh.getParent();
+      const beforeBD = sh.getRange('B2:D2').getValues()[0];
+      const beforeKey = String(beforeBD[0] || '').trim().toUpperCase() + '|' + String(beforeBD[2] || '').trim().toUpperCase();
       ensureManualTabV19_(ss, false);
       runManualCheckV19_(ss, sh, true);
+      const afterBD = sh.getRange('B2:D2').getValues()[0];
+      const afterKey = String(afterBD[0] || '').trim().toUpperCase() + '|' + String(afterBD[2] || '').trim().toUpperCase();
+      if (afterKey !== beforeKey) {
+        runManualCheckV19_(ss, sh, true);
+      }
     } finally {
       try { lock.releaseLock(); } catch (le) {}
     }
@@ -4352,7 +4484,7 @@ function getSidebarDataV195() {
           const t = jLive.data[i];
           const s = String(t.symbol || '').toUpperCase();
           if (!isUsdtFuturesSymV19_(s)) continue;
-          const lp = Number(t.lastPrice || t.last || t.markPrice || 0);
+          const lp = firstPosNumV19_(t.lastPrice, t.last, t.markPrice);
           if (lp > 0) livePriceMap[s] = lp;
         }
       }
@@ -4415,16 +4547,15 @@ function selectSidebarSymbolV195(sym, dirHint) {
     throw new Error('Поддерживаются только Bitunix OPEN *USDT фьючерсы');
   }
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ensureManualTabV19_(ss, false);
-  try {
-    if (ss.getActiveSheet().getName() !== TAB_MANUAL_V19) ss.setActiveSheet(sh);
-  } catch (ae) { ss.setActiveSheet(sh); }
-
-  const lock = LockService.getDocumentLock();
+  const lock = LockService.getScriptLock();
   if (!lock.tryLock(8000)) {
     throw new Error('Таблица занята обновлением — попробуй ещё раз');
   }
   try {
+    const sh = ensureManualTabV19_(ss, false);
+    try {
+      if (ss.getActiveSheet().getName() !== TAB_MANUAL_V19) ss.setActiveSheet(sh);
+    } catch (ae) { ss.setActiveSheet(sh); }
     const dh = String(dirHint || '').toUpperCase().trim();
     if (dh === 'LONG' || dh === 'SHORT') {
       sh.getRange('B2').setValue(cleanSym);

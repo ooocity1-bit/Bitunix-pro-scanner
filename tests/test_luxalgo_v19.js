@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 77;
+const TOTAL = 76;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -1995,8 +1995,8 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(deployYml.includes('Sidebar.html') && deployYml.includes('vm.Script'), 'S6-03: deploy_gas.yml обязан проверять синтаксис Sidebar.html');
   assert(deployYml.includes('if: always()'), 'S6-03: очистка clasp credentials должна выполняться в if: always()');
 
-  // 5) Сохранность 8 вкладок (6 базовых + 🟢 ИСТОРИЯ LONG и 🔴 ИСТОРИЯ SHORT) и 30-мин триггера (R12)
-  assert.strictEqual(vm.runInContext('KEEP_TABS_V19.length', ctx), 8, 'Должно быть строго 8 вкладок (6 базовых + История LONG и SHORT)');
+  // 5) Сохранность 7 вкладок (включая 📜 ИСТОРИЯ POI) и 30-мин триггера (R12)
+  assert.strictEqual(vm.runInContext('KEEP_TABS_V19.length', ctx), 7, 'Должно быть строго 7 вкладок (6 базовых + История POI)');
   assert(code.includes('everyMinutes(30)'), 'R12: должен сохраняться 30-минутный триггер');
 
   // 6) S5-14 / S5-13 / S5-11 / S5-08 / S5-15 статические проверки Sidebar.html
@@ -2287,33 +2287,6 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(evDeep.status, 'STRUCT_WAIT_POI');
   assert((evDeep.poiLabel || '').includes('88.1% > 88%'), 'Ожидалась метка 88.1% > 88%, получено: ' + evDeep.poiLabel);
   pass('Micro-price fmtPriceV19_, undefined/zero-range guards & 88.1%>88% boundary rounding verified:', microStr);
-}
-
-// Тест 77: Разделение истории POI на две вкладки (🟢 ИСТОРИЯ LONG и 🔴 ИСТОРИЯ SHORT) + строгий KEEP_TABS_V19
-{
-  const keepTabs = vm.runInContext('KEEP_TABS_V19', ctx);
-  const tabHistLong = vm.runInContext('TAB_HISTORY_LONG_V19', ctx);
-  const tabHistShort = vm.runInContext('TAB_HISTORY_SHORT_V19', ctx);
-  const tabHistLegacy = vm.runInContext('TAB_HISTORY_LEGACY_V19', ctx);
-  assert(keepTabs.includes(tabHistLong), 'KEEP_TABS_V19 должен содержать 🟢 ИСТОРИЯ LONG');
-  assert(keepTabs.includes(tabHistShort), 'KEEP_TABS_V19 должен содержать 🔴 ИСТОРИЯ SHORT');
-  assert(!keepTabs.includes(tabHistLegacy), 'Старая объединённая вкладка 📜 ИСТОРИЯ POI не должна оставаться в KEEP_TABS_V19');
-  const mixed = [
-    { tsStr: '2026-12-26 10:00', dir: 'LONG', sym: 'BTCUSDT', mkt: 'Крипто', price: 93000, poiLabel: 'OTE', retracePct: 60, impBoundsStr: '90000->98000', invStr: '90000', invPrefix: '90000', eff: 0.45, volStr: '$5B' },
-    { tsStr: '2026-12-26 10:30', dir: 'SHORT', sym: 'ETHUSDT', mkt: 'Крипто', price: 3400, poiLabel: 'FVG', retracePct: 62, impBoundsStr: '3600->3200', invStr: '3600', invPrefix: '3600', eff: 0.48, volStr: '$2B' },
-    { tsStr: '2026-12-26 11:00', dir: 'LONG', sym: 'SOLUSDT', mkt: 'Крипто', price: 180, poiLabel: 'OB', retracePct: 55, impBoundsStr: '170->200', invStr: '170', invPrefix: '170', eff: 0.50, volStr: '$1B' }
-  ];
-  const sp = ctx.splitHistoryByDirectionV19_(mixed);
-  assert.strictEqual(sp.longRecs.length, 2, 'В историю LONG должны попасть ровно 2 записи');
-  assert.strictEqual(sp.shortRecs.length, 1, 'В историю SHORT должна попасть ровно 1 запись');
-  assert(sp.longRecs.every(r => r.dir === 'LONG'), 'В LONG-ветке не должно быть SHORT');
-  assert(sp.shortRecs.every(r => r.dir === 'SHORT'), 'В SHORT-ветке не должно быть LONG');
-  const mLong = ctx.buildHistoryGroupedModelV19_(sp.longRecs);
-  const mShort = ctx.buildHistoryGroupedModelV19_(sp.shortRecs);
-  assert.strictEqual(mLong.longCount, 2); assert.strictEqual(mLong.shortCount, 0);
-  assert.strictEqual(mShort.shortCount, 1); assert.strictEqual(mShort.longCount, 0);
-  assert(code.includes('migrateLegacyHistoryTabIfNeededV19_'), 'Должна присутствовать автомиграция старой вкладки 📜 ИСТОРИЯ POI');
-  pass('History POI split into separate LONG & SHORT tabs + legacy migration verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

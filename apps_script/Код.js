@@ -286,6 +286,7 @@ function cacheGetChunkedV19_(prefix) {
 
 function safeClearSheetV19_(sh, minRows, minCols) {
   try { if (sh.getFilter()) sh.getFilter().remove(); } catch (e) {}
+  try { sh.getRange(1, 1, Math.max(1, sh.getMaxRows()), Math.max(1, sh.getMaxColumns())).breakApart(); } catch (e) {}
   sh.clear();
   try {
     sh.getRange(1, 1, Math.max(1, sh.getMaxRows()), Math.max(1, sh.getMaxColumns())).clearDataValidations();
@@ -5461,8 +5462,11 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
   }
 
   const totalDataRows = model.rows.length;
-  if (totalDataRows > 1) {
-    sh.insertRowsAfter(4, totalDataRows - 1);
+  // Оставляем +10 свободных строк внизу листа, чтобы сворачивание групп Google Sheets (BEFORE) всегда имело запас места
+  const needRows = 3 + totalDataRows + 10;
+  const curMaxRows = sh.getMaxRows();
+  if (curMaxRows < needRows) {
+    sh.insertRowsAfter(curMaxRows, needRows - curMaxRows);
   }
 
   const values = [];

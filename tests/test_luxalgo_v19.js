@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 71;
+const TOTAL = 73;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -1995,8 +1995,8 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(deployYml.includes('Sidebar.html') && deployYml.includes('vm.Script'), 'S6-03: deploy_gas.yml обязан проверять синтаксис Sidebar.html');
   assert(deployYml.includes('if: always()'), 'S6-03: очистка clasp credentials должна выполняться в if: always()');
 
-  // 5) Сохранность 6 вкладок (R6) и 30-мин триггера (R12)
-  assert.strictEqual(vm.runInContext('KEEP_TABS_V19.length', ctx), 6, 'R6: должно быть строго 6 вкладок');
+  // 5) Сохранность 7 вкладок (включая 📜 ИСТОРИЯ POI) и 30-мин триггера (R12)
+  assert.strictEqual(vm.runInContext('KEEP_TABS_V19.length', ctx), 7, 'Должно быть строго 7 вкладок (6 базовых + История POI)');
   assert(code.includes('everyMinutes(30)'), 'R12: должен сохраняться 30-минутный триггер');
 
   // 6) S5-14 / S5-13 / S5-11 / S5-08 / S5-15 статические проверки Sidebar.html
@@ -2119,6 +2119,85 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const restored = chunkCtx.readSidebarBucketsV19_();
   assert.strictEqual(Object.keys(restored).length, 450, 'Чанкованное чтение корзин должно восстановить все 450 пар без потерь');
   pass('Unlimited sidebar pipeline (>80) & atomic chunked PropertiesService buckets (450 pairs) verified');
+}
+
+// Тест 72: История POI — 3-уровневая группировка (Месяц -> Неделя -> День), стык года и отсутствие лимитов (600+ записей)
+{
+  const recs = [];
+  // 600 записей через 6 месяцев + переход года 2026-12-31 -> 2027-01-01 + дубль
+  const months = ['2026-08', '2026-09', '2026-10', '2026-11', '2026-12', '2027-01'];
+  for (let i = 0; i < 600; i++) {
+    const mo = months[i % months.length];
+    const day = String((i % 28) + 1).padStart(2, '0');
+    const hh = String(i % 24).padStart(2, '0');
+    recs.push({
+      tsStr: mo + '-' + day + ' ' + hh + ':30',
+      dir: i % 2 === 0 ? 'LONG' : 'SHORT',
+      sym: 'H' + i + 'USDT',
+      mkt: 'Крипто',
+      price: 10 + i,
+      poiLabel: 'OTE 62%',
+      retracePct: 62,
+      impBoundsStr: '9->12',
+      invStr: '8.5 (5%)',
+      invPrefix: '8.5',
+      eff: 0.45,
+      volStr: '$12M'
+    });
+  }
+  // Специально добавим переход года (31 дек 2026 и 1 янв 2027) и точный дубль первой записи
+  recs.push({ tsStr: '2026-12-31 23:30', dir: 'LONG', sym: 'BTCUSDT', mkt: 'Крипто', price: 95000, poiLabel: 'OB', retracePct: 55, impBoundsStr: '90000->98000', invStr: '90000 (5%)', invPrefix: '90000', eff: 0.5, volStr: '$5B' });
+  recs.push({ tsStr: '2027-01-01 00:30', dir: 'SHORT', sym: 'ETHUSDT', mkt: 'Крипто', price: 3400, poiLabel: 'FVG', retracePct: 60, impBoundsStr: '3600->3200', invStr: '3600 (5%)', invPrefix: '3600', eff: 0.48, volStr: '$2B' });
+  recs.push(Object.assign({}, recs[0])); // дубль
+
+  const model = ctx.buildHistoryGroupedModelV19_(recs);
+  assert.strictEqual(model.totalCount, 602, 'История не должна иметь искусственных лимитов и должна дедуплицировать повторы');
+  assert.strictEqual(model.monthsCount, 6, 'Должно быть 6 месяцев');
+  assert(model.monthGroups.length === 6 && model.weekGroups.length >= 6 && model.dayGroups.length >= 28, 'Должны быть сформированы группы Месяцев, Недель и Дней');
+  assert.strictEqual(model.rows[0].kind, 'MONTH', 'Строка 4 должна быть заголовком самого свежего месяца');
+  assert.strictEqual(model.rows[0].rowNum, 4, 'Нумерация строк модели должна начинаться со строки 4');
+  // Проверяем строгое вложение групп: строка 4 не сдвигается, недели строго внутри месяцев, дни строго внутри недель
+  model.monthGroups.forEach(mg => {
+    assert(mg.startRow > 4 && mg.endRow >= mg.startRow, 'Группа месяца не должна захватывать строку 4');
+    const childWeeks = model.weekGroups.filter(wg => wg.monthKey === mg.key);
+    assert(childWeeks.length >= 1, 'В каждом месяце должна быть хотя бы 1 неделя');
+    childWeeks.forEach(wg => {
+      assert(wg.headerRow >= mg.startRow && wg.startRow > wg.headerRow && wg.endRow <= mg.endRow, 'Неделя должна быть строго вложена в свой месяц');
+      const childDays = model.dayGroups.filter(dg => dg.weekKey === wg.key);
+      assert(childDays.length >= 1, 'В каждой неделе должен быть хотя бы 1 день');
+      childDays.forEach(dg => {
+        assert(dg.headerRow >= wg.startRow && dg.startRow > dg.headerRow && dg.endRow <= wg.endRow, 'День должен быть строго вложен в свою неделю');
+      });
+    });
+  });
+  pass('History POI 3-level grouping (Month->Week->Day), year boundary, dedup & zero limits (602 records) verified');
+}
+
+// Тест 73: Время появления POI (сохранение firstSeen при удержании, новая запись при смене inv/повторном входе) + снятие потолка maxScanPairs
+{
+  const active = { 'LONG|BTCUSDT': { firstSeenStr: '2026-12-26 10:00', invPrefix: '90000' } };
+  const longPoi = [
+    { sym: 'BTCUSDT', mkt: 'Крипто', price: 93000, poiLabel: 'OTE', retracePct: 60, impBoundsStr: '90000->98000', invLvl: 90000, distInvPct: 3.2, eff: 0.45, totalVol24: 1e9 },
+    { sym: 'SOLUSDT', mkt: 'Крипто', price: 180, poiLabel: 'OB', retracePct: 55, impBoundsStr: '170->200', invLvl: 170, distInvPct: 5.5, eff: 0.50, totalVol24: 5e8 }
+  ];
+  const shortPoi = [
+    { sym: 'BTCUSDT', mkt: 'Крипто', price: 93000, poiLabel: 'FVG', retracePct: 65, impBoundsStr: '98000->90000', invLvl: 98000, distInvPct: 5.3, eff: 0.42, totalVol24: 1e9 }
+  ];
+  const fresh = ctx.assignFirstSeenAndCollectHistoryV19_(active, longPoi, shortPoi, '2026-12-26 10:30');
+  assert.strictEqual(longPoi[0].firstSeenStr, '2026-12-26 10:00', 'Удерживаемая в POI пара должна сохранять исходное время появления');
+  assert.strictEqual(longPoi[1].firstSeenStr, '2026-12-26 10:30', 'Новая пара в POI должна получать текущее время появления');
+  assert.strictEqual(shortPoi[0].firstSeenStr, '2026-12-26 10:30', 'Противоположное направление должно фиксироваться как новое появление');
+  assert.strictEqual(fresh.length, 2, 'В историю должны добавиться только 2 новых появления (SOL LONG и BTC SHORT), без дубля BTC LONG');
+
+  // Если у BTC LONG сменился уровень инвалидации (новый 4H импульс), фиксируется новое появление
+  const longPoiNewImp = [{ sym: 'BTCUSDT', mkt: 'Крипто', price: 95000, poiLabel: 'OTE', retracePct: 58, impBoundsStr: '92000->99000', invLvl: 92000, distInvPct: 3.1, eff: 0.47, totalVol24: 1e9 }];
+  const fresh2 = ctx.assignFirstSeenAndCollectHistoryV19_(active, longPoiNewImp, [], '2026-12-26 14:30');
+  assert.strictEqual(longPoiNewImp[0].firstSeenStr, '2026-12-26 14:30', 'Новый импульс с новым invLvl должен обновлять время появления');
+  assert.strictEqual(fresh2.length, 1, 'Новый импульс должен записываться в историю');
+
+  // Проверка отсутствия искусственного потолка 10000 в readSettingsV19_
+  assert(!code.includes('Math.min(10000'), 'В readSettingsV19_ не должно оставаться искусственного потолка 10000 на maxScanPairs');
+  pass('POI firstSeen timestamp persistence, new-impulse history logging & zero maxScanPairs cap verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

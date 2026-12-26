@@ -18,6 +18,7 @@ const VERSION_V19 = 'v19.7';
 const TAB_BTC_V19 = '₿ BTC 4H (Структура + POI)';
 const TAB_LONG_POI_V19 = '🟢 4H LONG (Зона POI)';
 const TAB_SHORT_POI_V19 = '🔴 4H SHORT (Зона POI)';
+const TAB_HISTORY_V19 = '📜 ИСТОРИЯ POI';
 const TAB_MANUAL_V19 = '🎯 ПРОВЕРКА ВХОДА';
 const TAB_LIVE_V19 = '📡 РЫНОК LIVE (ВСЕ ПАРЫ)';
 const TAB_SETTINGS_V19 = '⚙️ НАСТРОЙКИ';
@@ -26,12 +27,14 @@ const KEEP_TABS_V19 = [
   TAB_BTC_V19,
   TAB_LONG_POI_V19,
   TAB_SHORT_POI_V19,
+  TAB_HISTORY_V19,
   TAB_MANUAL_V19,
   TAB_LIVE_V19,
   TAB_SETTINGS_V19
 ];
 
-const POI_COLS_V19 = 11;
+const POI_COLS_V19 = 12;
+const HISTORY_COLS_V19 = 12;
 const LIVE_COLS_V19 = 11;
 const MANUAL_COLS_V19 = 7;
 const MANUAL_CARD_ROWS_V19 = 20;
@@ -61,6 +64,9 @@ function onOpen() {
     .addSeparator()
     .addItem('🎯 Проверить выбранный инструмент сейчас', 'checkManualEntriesMenuV195')
     .addItem('🗑 Очистить проверку инструмента', 'clearManualEntriesMenuV195')
+    .addSeparator()
+    .addItem('📜 История POI: свернуть всё (по месяцам)', 'collapseHistoryMonthsV195')
+    .addItem('📜 История POI: развернуть всё', 'expandHistoryAllV195')
     .addSeparator()
     .addItem('📡 Обновить РЫНОК LIVE (все OPEN пары + листинг/делистинг)', 'refreshLiveMarketMenuV195')
     .addItem('✉️ Тест письма на почту (проверка Gmail)', 'testEmailNotificationMenuV195')
@@ -414,7 +420,7 @@ function readSettingsV19_(ss) {
     minEff: Math.max(0.20, Math.min(0.65, num(v[2], 0.35))),
     poiFibMin: fibMin,
     poiFibMax: fibMax,
-    maxScanPairs: Math.max(0, Math.min(10000, Math.round(num(v[5], 0)))),
+    maxScanPairs: Math.max(0, Math.round(num(v[5], 0))),
     emailEnabled: (v[6] === '' || v[6] === null || v[6] === undefined) ? true : yes(v[6]),
     emailTo: String(v[7] || '').trim(),
     minBitunixVol24: Math.max(0, num(v[8], 0))
@@ -3065,7 +3071,10 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
 // ===================== СКАНЕР 4H СТРУКТУРЫ + POI (ВОРОНКИ LONG / SHORT) =====================
 function ensurePoiTabV19_(ss, tabName, isLong) {
   let sh = ss.getSheetByName(tabName);
-  const needInit = (!sh) || (String(sh.getRange('D3').getValue() || '').indexOf('Зона POI') < 0);
+  const needInit = (!sh)
+    || (sh.getMaxColumns() < POI_COLS_V19)
+    || (String(sh.getRange('D3').getValue() || '').indexOf('Зона POI') < 0)
+    || (String(sh.getRange('L3').getValue() || '').indexOf('Время') < 0);
   if (!sh) sh = ss.insertSheet(tabName);
 
   if (needInit) {
@@ -3076,9 +3085,9 @@ function ensurePoiTabV19_(ss, tabName, isLong) {
     const invCol = isLong ? 'Инвалидация (HL)' : 'Инвалидация (LH)';
     const impCol = isLong ? 'Импульс (HL → HH)' : 'Импульс (LH → LL)';
     const hdr = [
-      [title, '', '', '', '', '', '', '', '', '', ''],
-      ['Загрузка...', '', '', '', '', '', '', '', '', '', ''],
-      ['Тикер', 'Рынок', 'Цена LIVE', 'Зона POI (4H)', 'Откат (%)', impCol, invCol, 'Чистота (Anti-Chop)', '5 свингов 4H (LuxAlgo)', 'Объём 24ч (7 бирж)', 'График Bitunix']
+      [title, '', '', '', '', '', '', '', '', '', '', ''],
+      ['Загрузка...', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Тикер', 'Рынок', 'Цена LIVE', 'Зона POI (4H)', 'Откат (%)', impCol, invCol, 'Чистота (Anti-Chop)', '5 свингов 4H (LuxAlgo)', 'Объём 24ч (7 бирж)', 'График Bitunix', 'Время появления']
     ];
     sh.getRange(1, 1, 3, POI_COLS_V19).setValues(hdr)
       .setFontFamily('Arial').setFontSize(10).setVerticalAlignment('middle')
@@ -3095,7 +3104,7 @@ function ensurePoiTabV19_(ss, tabName, isLong) {
       .setBackground(isLong ? '#15803D' : '#B91C1C')
       .setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
 
-    const widths = [125, 74, 102, 185, 86, 158, 138, 112, 310, 126, 125];
+    const widths = [125, 74, 102, 185, 86, 158, 138, 112, 310, 126, 125, 134];
     for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
     sh.setRowHeight(1, 32);
     sh.setRowHeight(2, 28);
@@ -3141,7 +3150,8 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
     x.eff,
     x.chain,
     fmtVolV19_(x.totalVol24),
-    ''
+    '',
+    x.firstSeenStr || ''
   ]);
 
   const needRows = rows.length + 3;
@@ -3164,6 +3174,7 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
     rb[7] = (it.eff >= effThresh) ? '#E0F2FE' : '#F1F5F9';
     rf[7] = (it.eff >= effThresh) ? '#0369A1' : '#334155';
     rf[10] = '#1D4ED8';
+    rf[11] = '#334155';
     bgs.push(rb);
     fcs.push(rf);
     links.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + it.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + it.sym).build()]);
@@ -3180,6 +3191,7 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
   sh.getRange(4, 9, rows.length, 1).setFontSize(8.5).setHorizontalAlignment('left');
   sh.getRange(4, 10, rows.length, 1).setFontWeight('bold').setHorizontalAlignment('right');
   sh.getRange(4, 11, rows.length, 1).setHorizontalAlignment('center').setRichTextValues(links);
+  sh.getRange(4, 12, rows.length, 1).setNumberFormat('@').setFontSize(9).setHorizontalAlignment('center');
   sh.setRowHeights(4, rows.length, 34);
 
   try { sh.getRange(3, 1, rows.length + 1, POI_COLS_V19).createFilter(); } catch (fe) {}
@@ -3448,9 +3460,13 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const metaCommon = ' | ' + btcCtxText + ' | Проверено 4H: ' + scannedOk + ' из ' + liveInfo.count + ' OPEN (API:' + fetchedOk + '/кэш:' + fromCache.length + ')' +
     ' | Фильтр 1D: ВКЛ | Lux=' + cfg.swingLen + ', Anti-Chop≥' + cfg.minEff + ', Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%) | ' + nowStr + ' (' + sec + 'с)';
 
+  const activePoiMap = readActivePoiSeenMapV19_(ss);
+  const newHistoryRecs = assignFirstSeenAndCollectHistoryV19_(activePoiMap, longPoi, shortPoi, nowStr);
+
   renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec);
   renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (ждут POI ' + longWaitPoi + ' · ждут BOS ' + longWaitBos + ' · отсеяно против 1D: ' + longCounter1d + ')' + metaCommon, cfg.minEff);
   renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (ждут POI ' + shortWaitPoi + ' · ждут BOS ' + shortWaitBos + ' · отсеяно против 1D: ' + shortCounter1d + ')' + metaCommon, cfg.minEff);
+  appendAndRenderHistoryV19_(ss, newHistoryRecs, nowStr);
 
   if (cfg.emailEnabled) {
     if (longPoi.length || shortPoi.length) {
@@ -4958,7 +4974,10 @@ function getSidebarDataV195() {
     const out = [];
     const sh = ss.getSheetByName(tabName);
     if (!sh || sh.getLastRow() < 4) return out;
-    const vals = sh.getRange(4, 1, sh.getLastRow() - 3, 8).getValues();
+    const readCols = Math.min(POI_COLS_V19, sh.getLastColumn());
+    if (readCols < 8) return out;
+    const tz = ss.getSpreadsheetTimeZone() || 'UTC';
+    const vals = sh.getRange(4, 1, sh.getLastRow() - 3, readCols).getValues();
     for (let i = 0; i < vals.length; i++) {
       const r = vals[i];
       const sym = String(r[0] || '').toUpperCase().trim();
@@ -4969,7 +4988,8 @@ function getSidebarDataV195() {
         poiLabel: String(r[3] || ''),
         retrace: Number(r[4] || 0),
         inv: String(r[6] || ''),
-        eff: Number(r[7] || 0)
+        eff: Number(r[7] || 0),
+        firstSeen: readCols >= 12 ? formatHistoryTsV19_(r[11], tz) : ''
       });
     }
     return out;
@@ -5047,3 +5067,571 @@ function refreshAllFromSidebarV195() {
     try { lock.releaseLock(); } catch (le) {}
   }
 }
+
+
+// ===================== ИСТОРИЯ POI (СВОРАЧИВАНИЕ ПО МЕСЯЦАМ / НЕДЕЛЯМ / ДНЯМ, БЕЗ ЛИМИТОВ) =====================
+function formatHistoryTsV19_(val, tz) {
+  if (val == null || val === '') return '';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.formatDate === 'function') {
+      try { return Utilities.formatDate(val, tz || 'UTC', 'yyyy-MM-dd HH:mm'); } catch (e) {}
+    }
+    const p2 = (n) => (n < 10 ? '0' + n : String(n));
+    return val.getUTCFullYear() + '-' + p2(val.getUTCMonth() + 1) + '-' + p2(val.getUTCDate()) + ' ' + p2(val.getUTCHours()) + ':' + p2(val.getUTCMinutes());
+  }
+  const s = String(val).trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  return m ? (m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5]) : '';
+}
+
+function extractInvPrefixV19_(invStr) {
+  const s = String(invStr || '').trim();
+  const idx = s.indexOf(' (');
+  return (idx >= 0 ? s.slice(0, idx) : s).trim();
+}
+
+function parseHistoryTsV19_(tsStr) {
+  const m = String(tsStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]), hh = Number(m[4]), mm = Number(m[5]);
+  if (!(y >= 2000 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59)) return null;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== (mo - 1) || dt.getUTCDate() !== d) return null;
+  const dow = dt.getUTCDay() || 7; // 1=Пн .. 7=Вс
+  const thu = new Date(Date.UTC(y, mo - 1, d + 4 - dow));
+  const isoYear = thu.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const weekNum = Math.ceil((((thu - yearStart) / 86400000) + 1) / 7);
+  const p2 = (n) => (n < 10 ? '0' + n : String(n));
+  const monthNames = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+  const wdNames = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+  const monthKey = m[1] + '-' + m[2];
+  const weekKey = monthKey + '|' + isoYear + '-W' + p2(weekNum);
+  const dateKey = m[1] + '-' + m[2] + '-' + m[3];
+  const monDt = new Date(Date.UTC(y, mo - 1, d - (dow - 1)));
+  const sunDt = new Date(Date.UTC(y, mo - 1, d + (7 - dow)));
+  const fmtDm = (x) => p2(x.getUTCDate()) + '.' + p2(x.getUTCMonth() + 1);
+  return {
+    tsStr: m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5],
+    y: y, mo: mo, d: d, hh: hh, mm: mm,
+    monthKey: monthKey,
+    monthLabel: monthNames[mo - 1] + ' ' + y,
+    weekKey: weekKey,
+    weekNum: weekNum,
+    weekRangeStr: fmtDm(monDt) + '–' + fmtDm(sunDt),
+    dateKey: dateKey,
+    dateLabel: p2(d) + '.' + p2(mo) + '.' + y + ' (' + wdNames[dow - 1] + ')'
+  };
+}
+
+function readActivePoiSeenMapV19_(ss) {
+  const map = {};
+  const tz = (ss && typeof ss.getSpreadsheetTimeZone === 'function') ? (ss.getSpreadsheetTimeZone() || 'UTC') : 'UTC';
+  const tabs = [
+    { name: TAB_LONG_POI_V19, dir: 'LONG' },
+    { name: TAB_SHORT_POI_V19, dir: 'SHORT' }
+  ];
+  tabs.forEach(t => {
+    try {
+      const sh = ss.getSheetByName(t.name);
+      if (!sh || sh.getLastRow() < 4) return;
+      const cols = Math.min(POI_COLS_V19, sh.getLastColumn());
+      if (cols < 7) return;
+      const vals = sh.getRange(4, 1, sh.getLastRow() - 3, cols).getValues();
+      for (let i = 0; i < vals.length; i++) {
+        const r = vals[i];
+        const sym = String(r[0] || '').toUpperCase().trim();
+        if (!isUsdtFuturesSymV19_(sym)) continue;
+        const tsStr = (cols >= 12) ? formatHistoryTsV19_(r[11], tz) : '';
+        if (!tsStr) continue;
+        map[t.dir + '|' + sym] = {
+          firstSeenStr: tsStr,
+          invPrefix: extractInvPrefixV19_(r[6])
+        };
+      }
+    } catch (e) {}
+  });
+  return map;
+}
+
+function sameInvPrefixV19_(a, b) {
+  const sa = String(a || '').trim();
+  const sb = String(b || '').trim();
+  if (!sa || !sb) return true;
+  if (sa === sb) return true;
+  const na = Number(sa.replace(/,/g, '.'));
+  const nb = Number(sb.replace(/,/g, '.'));
+  if (isFinite(na) && isFinite(nb)) return Math.abs(na - nb) <= Math.max(1e-9, Math.abs(na) * 1e-9);
+  return false;
+}
+
+function assignFirstSeenAndCollectHistoryV19_(activeMap, longPoi, shortPoi, nowStr) {
+  const aMap = activeMap || {};
+  const cleanNow = formatHistoryTsV19_(nowStr, 'UTC') || String(nowStr || '').trim();
+  const freshRecords = [];
+  const processList = (list, dir) => {
+    (list || []).forEach(item => {
+      const invPrefix = fmtPriceV19_(item.invLvl);
+      const prev = aMap[dir + '|' + item.sym];
+      if (prev && prev.firstSeenStr && sameInvPrefixV19_(prev.invPrefix, invPrefix)) {
+        item.firstSeenStr = prev.firstSeenStr;
+      } else {
+        item.firstSeenStr = cleanNow;
+        freshRecords.push({
+          tsStr: cleanNow,
+          dir: dir,
+          sym: item.sym,
+          mkt: item.mkt || 'Крипто',
+          price: Number(item.price || 0),
+          poiLabel: String(item.poiLabel || ''),
+          retracePct: (item.retracePct != null && isFinite(Number(item.retracePct))) ? Number(item.retracePct) : '',
+          impBoundsStr: String(item.impBoundsStr || ''),
+          invStr: invPrefix + (item.distInvPct != null ? (' (' + item.distInvPct + '%)') : ''),
+          invPrefix: invPrefix,
+          eff: (item.eff != null && isFinite(Number(item.eff))) ? Number(item.eff) : '',
+          volStr: fmtVolV19_(item.totalVol24)
+        });
+      }
+    });
+  };
+  processList(longPoi, 'LONG');
+  processList(shortPoi, 'SHORT');
+  return freshRecords;
+}
+
+function mergeHistoryRecordsV19_(existingRecords, newRecords) {
+  const byKey = {};
+  const add = (r) => {
+    if (!r || typeof r !== 'object') return;
+    const tsStr = formatHistoryTsV19_(r.tsStr, 'UTC');
+    const sym = String(r.sym || '').toUpperCase().trim();
+    const dir = (String(r.dir || '').toUpperCase().indexOf('SHORT') >= 0) ? 'SHORT' : ((String(r.dir || '').toUpperCase().indexOf('LONG') >= 0) ? 'LONG' : '');
+    if (!tsStr || !isUsdtFuturesSymV19_(sym) || !dir) return;
+    const invPrefix = r.invPrefix ? String(r.invPrefix).trim() : extractInvPrefixV19_(r.invStr);
+    const key = tsStr + '|' + dir + '|' + sym + '|' + invPrefix;
+    if (!byKey[key]) {
+      byKey[key] = {
+        tsStr: tsStr,
+        dir: dir,
+        sym: sym,
+        mkt: String(r.mkt || 'Крипто'),
+        price: (r.price !== '' && r.price != null && isFinite(Number(r.price))) ? Number(r.price) : '',
+        poiLabel: String(r.poiLabel || ''),
+        retracePct: (r.retracePct !== '' && r.retracePct != null && isFinite(Number(r.retracePct))) ? Number(r.retracePct) : '',
+        impBoundsStr: String(r.impBoundsStr || ''),
+        invStr: String(r.invStr || ''),
+        invPrefix: invPrefix,
+        eff: (r.eff !== '' && r.eff != null && isFinite(Number(r.eff))) ? Number(r.eff) : '',
+        volStr: String(r.volStr || '')
+      };
+    }
+  };
+  (existingRecords || []).forEach(add);
+  (newRecords || []).forEach(add);
+  const out = Object.keys(byKey).map(k => byKey[k]);
+  out.sort((a, b) => {
+    if (a.tsStr !== b.tsStr) return (a.tsStr < b.tsStr) ? 1 : -1;
+    if (a.dir !== b.dir) return (a.dir < b.dir) ? -1 : 1;
+    return (a.sym < b.sym) ? -1 : ((a.sym > b.sym) ? 1 : 0);
+  });
+  return out;
+}
+
+function buildHistoryGroupedModelV19_(records) {
+  const sorted = mergeHistoryRecordsV19_(records, []);
+  const monthsMap = {};
+  const monthsOrder = [];
+  let totalLong = 0, totalShort = 0;
+
+  sorted.forEach(rec => {
+    const p = parseHistoryTsV19_(rec.tsStr);
+    if (!p) return;
+    if (rec.dir === 'LONG') totalLong++;
+    else totalShort++;
+
+    let mObj = monthsMap[p.monthKey];
+    if (!mObj) {
+      mObj = { key: p.monthKey, label: p.monthLabel, weeksMap: {}, weeksOrder: [], count: 0, longCnt: 0, shortCnt: 0 };
+      monthsMap[p.monthKey] = mObj;
+      monthsOrder.push(mObj);
+    }
+    mObj.count++;
+    if (rec.dir === 'LONG') mObj.longCnt++; else mObj.shortCnt++;
+
+    let wObj = mObj.weeksMap[p.weekKey];
+    if (!wObj) {
+      wObj = { key: p.weekKey, weekNum: p.weekNum, rangeStr: p.weekRangeStr, daysMap: {}, daysOrder: [], count: 0, longCnt: 0, shortCnt: 0 };
+      mObj.weeksMap[p.weekKey] = wObj;
+      mObj.weeksOrder.push(wObj);
+    }
+    wObj.count++;
+    if (rec.dir === 'LONG') wObj.longCnt++; else wObj.shortCnt++;
+
+    let dObj = wObj.daysMap[p.dateKey];
+    if (!dObj) {
+      dObj = { key: p.dateKey, label: p.dateLabel, items: [], count: 0, longCnt: 0, shortCnt: 0 };
+      wObj.daysMap[p.dateKey] = dObj;
+      wObj.daysOrder.push(dObj);
+    }
+    dObj.count++;
+    if (rec.dir === 'LONG') dObj.longCnt++; else dObj.shortCnt++;
+    dObj.items.push(rec);
+  });
+
+  const rows = [];
+  const monthGroups = [];
+  const weekGroups = [];
+  const dayGroups = [];
+  let curRow = 4; // Строки 1-3 — закреплённая шапка
+
+  monthsOrder.forEach(mObj => {
+    const mHeaderRow = curRow;
+    const mTitle = '📅 МЕСЯЦ: ' + mObj.label + ' (' + mObj.key + ')  ·  Всего: ' + mObj.count + '  (🟢 LONG: ' + mObj.longCnt + ' · 🔴 SHORT: ' + mObj.shortCnt + ')';
+    rows.push({ kind: 'MONTH', rowNum: curRow, cells: [mTitle, '', '', '', '', '', '', '', '', '', '', ''] });
+    curRow++;
+    const mChildStart = curRow;
+
+    mObj.weeksOrder.forEach(wObj => {
+      const wHeaderRow = curRow;
+      const wTitle = '  📆 Неделя ' + wObj.weekNum + ' (' + wObj.rangeStr + ')  ·  Всего: ' + wObj.count + '  (🟢 ' + wObj.longCnt + ' · 🔴 ' + wObj.shortCnt + ')';
+      rows.push({ kind: 'WEEK', rowNum: curRow, cells: [wTitle, '', '', '', '', '', '', '', '', '', '', ''] });
+      curRow++;
+      const wChildStart = curRow;
+
+      wObj.daysOrder.forEach(dObj => {
+        const dHeaderRow = curRow;
+        const dTitle = '    🗓 ' + dObj.label + '  ·  Всего: ' + dObj.count + '  (🟢 ' + dObj.longCnt + ' · 🔴 ' + dObj.shortCnt + ')';
+        rows.push({ kind: 'DAY', rowNum: curRow, cells: [dTitle, '', '', '', '', '', '', '', '', '', '', ''] });
+        curRow++;
+        const dChildStart = curRow;
+
+        dObj.items.forEach(rec => {
+          rows.push({
+            kind: 'EVENT',
+            rowNum: curRow,
+            rec: rec,
+            cells: [
+              rec.tsStr,
+              rec.dir === 'LONG' ? '🟢 LONG' : '🔴 SHORT',
+              rec.sym,
+              rec.mkt,
+              rec.price,
+              rec.poiLabel,
+              rec.retracePct,
+              rec.impBoundsStr,
+              rec.invStr,
+              rec.eff,
+              rec.volStr,
+              ''
+            ]
+          });
+          curRow++;
+        });
+
+        const dChildEnd = curRow - 1;
+        if (dChildEnd >= dChildStart) {
+          dayGroups.push({ headerRow: dHeaderRow, startRow: dChildStart, endRow: dChildEnd, key: dObj.key, monthKey: mObj.key, weekKey: wObj.key });
+        }
+      });
+
+      const wChildEnd = curRow - 1;
+      if (wChildEnd >= wChildStart) {
+        weekGroups.push({ headerRow: wHeaderRow, startRow: wChildStart, endRow: wChildEnd, key: wObj.key, monthKey: mObj.key });
+      }
+    });
+
+    const mChildEnd = curRow - 1;
+    if (mChildEnd >= mChildStart) {
+      monthGroups.push({ headerRow: mHeaderRow, startRow: mChildStart, endRow: mChildEnd, key: mObj.key });
+    }
+  });
+
+  return {
+    rows: rows,
+    monthGroups: monthGroups,
+    weekGroups: weekGroups,
+    dayGroups: dayGroups,
+    totalCount: sorted.length,
+    longCount: totalLong,
+    shortCount: totalShort,
+    monthsCount: monthsOrder.length
+  };
+}
+
+function ensureHistoryTabV19_(ss) {
+  let sh = ss.getSheetByName(TAB_HISTORY_V19);
+  const needInit = (!sh)
+    || (sh.getMaxColumns() < HISTORY_COLS_V19)
+    || (String(sh.getRange('A3').getValue() || '').indexOf('Дата и время') < 0);
+  if (!sh) sh = ss.insertSheet(TAB_HISTORY_V19);
+
+  if (needInit) {
+    safeClearSheetV19_(sh, 6, HISTORY_COLS_V19);
+    const hdr = [
+      ['📜 ИСТОРИЯ ПОЯВЛЕНИЙ В ЗОНЕ 4H POI (БЕЗ ЛИМИТОВ · СВОРАЧИВАНИЕ ПО МЕСЯЦАМ / НЕДЕЛЯМ / ДНЯМ)', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Загрузка истории...', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Дата и время', 'Направление', 'Тикер', 'Рынок', 'Цена появления', 'Зона POI (4H)', 'Откат (%)', 'Импульс (4H)', 'Инвалидация', 'Чистота (Anti-Chop)', 'Объём 24ч (7 бирж)', 'График Bitunix']
+    ];
+    sh.getRange(1, 1, 3, HISTORY_COLS_V19).setValues(hdr)
+      .setFontFamily('Arial').setFontSize(10).setVerticalAlignment('middle')
+      .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+      .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+
+    sh.getRange(1, 1, 1, HISTORY_COLS_V19).merge()
+      .setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11);
+    sh.getRange(2, 1, 1, HISTORY_COLS_V19).merge()
+      .setBackground('#F1F5F9').setFontColor('#0F172A').setFontWeight('bold').setFontSize(9.5);
+    sh.getRange(3, 1, 1, HISTORY_COLS_V19)
+      .setBackground('#334155').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+
+    const widths = [138, 100, 120, 74, 110, 185, 86, 158, 142, 112, 126, 125];
+    for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
+    sh.setRowHeight(1, 32);
+    sh.setRowHeight(2, 28);
+    sh.setRowHeight(3, 30);
+    sh.setFrozenRows(3);
+    try {
+      const maxC = sh.getMaxColumns();
+      if (maxC > HISTORY_COLS_V19) sh.deleteColumns(HISTORY_COLS_V19 + 1, maxC - HISTORY_COLS_V19);
+    } catch (e) {}
+  }
+  return sh;
+}
+
+function readHistoryRecordsV19_(ss) {
+  const out = [];
+  const sh = ss.getSheetByName(TAB_HISTORY_V19);
+  if (!sh || sh.getLastRow() < 4) return out;
+  const cols = Math.min(HISTORY_COLS_V19, sh.getLastColumn());
+  if (cols < 6) return out;
+  const tz = (ss && typeof ss.getSpreadsheetTimeZone === 'function') ? (ss.getSpreadsheetTimeZone() || 'UTC') : 'UTC';
+  const vals = sh.getRange(4, 1, sh.getLastRow() - 3, cols).getValues();
+  for (let i = 0; i < vals.length; i++) {
+    const r = vals[i];
+    const tsStr = formatHistoryTsV19_(r[0], tz);
+    if (!tsStr) continue; // Пропускаем строки-заголовки месяцев/недель/дней
+    const dirRaw = String(r[1] || '').toUpperCase();
+    const dir = (dirRaw.indexOf('SHORT') >= 0) ? 'SHORT' : ((dirRaw.indexOf('LONG') >= 0) ? 'LONG' : '');
+    const sym = String(r[2] || '').toUpperCase().trim();
+    if (!dir || !isUsdtFuturesSymV19_(sym)) continue;
+    const invStr = cols >= 9 ? String(r[8] || '') : '';
+    out.push({
+      tsStr: tsStr,
+      dir: dir,
+      sym: sym,
+      mkt: cols >= 4 ? String(r[3] || 'Крипто') : 'Крипто',
+      price: cols >= 5 ? r[4] : '',
+      poiLabel: cols >= 6 ? String(r[5] || '') : '',
+      retracePct: cols >= 7 ? r[6] : '',
+      impBoundsStr: cols >= 8 ? String(r[7] || '') : '',
+      invStr: invStr,
+      invPrefix: extractInvPrefixV19_(invStr),
+      eff: cols >= 10 ? r[9] : '',
+      volStr: cols >= 11 ? String(r[10] || '') : ''
+    });
+  }
+  return out;
+}
+
+function renderHistoryTabV19_(ss, allRecords, nowStr) {
+  const sh = ensureHistoryTabV19_(ss);
+  try { if (sh.getFilter()) sh.getFilter().remove(); } catch (e) {}
+
+  // Удаление строк 5..maxRows в 1 RPC гарантированно снимает все старые группы строк без ошибок shiftRowGroupDepth(-1)
+  try {
+    const maxR = sh.getMaxRows();
+    if (maxR > 4) sh.deleteRows(5, maxR - 4);
+  } catch (e) {}
+  try {
+    sh.getRange(4, 1, 1, sh.getMaxColumns()).breakApart().clear();
+  } catch (e) {}
+
+  const model = buildHistoryGroupedModelV19_(allRecords);
+  const metaText = 'Всего в истории: ' + model.totalCount + ' (🟢 LONG: ' + model.longCount + ' · 🔴 SHORT: ' + model.shortCount +
+    ' · Месяцев: ' + model.monthsCount + ' · Дней: ' + model.dayGroups.length + ') | Без лимитов | Клик по [−]/[+] слева сворачивает Месяц → Неделю → День | Обновлено: ' + nowStr;
+  sh.getRange('A2').setValue(metaText);
+
+  if (!model.rows.length) {
+    sh.getRange(4, 1, 1, HISTORY_COLS_V19).merge()
+      .setValue('История пока пуста — как только инструмент войдёт в зону 4H POI, запись с точным временем появится здесь автоматически.')
+      .setFontFamily('Arial').setFontSize(10).setFontStyle('italic').setFontColor('#64748B')
+      .setHorizontalAlignment('center').setBackground('#F8FAFC');
+    sh.setRowHeight(4, 34);
+    return model;
+  }
+
+  const totalDataRows = model.rows.length;
+  if (totalDataRows > 1) {
+    sh.insertRowsAfter(4, totalDataRows - 1);
+  }
+
+  const values = [];
+  const bgs = [];
+  const fcs = [];
+  const fws = [];
+  const links = [];
+  const mergeRows = [];
+  const emptyRt = SpreadsheetApp.newRichTextValue().setText('').build();
+  let eventParity = 0;
+
+  for (let i = 0; i < model.rows.length; i++) {
+    const rowObj = model.rows[i];
+    values.push(rowObj.cells);
+    const rb = new Array(HISTORY_COLS_V19);
+    const rf = new Array(HISTORY_COLS_V19);
+    const rw = new Array(HISTORY_COLS_V19);
+
+    if (rowObj.kind === 'MONTH') {
+      rb.fill('#1E3A5F');
+      rf.fill('#FFFFFF');
+      rw.fill('bold');
+      links.push([emptyRt]);
+      mergeRows.push({ r: rowObj.rowNum, h: 30, fs: 10.5 });
+      eventParity = 0;
+    } else if (rowObj.kind === 'WEEK') {
+      rb.fill('#DBEAFE');
+      rf.fill('#1E3A8A');
+      rw.fill('bold');
+      links.push([emptyRt]);
+      mergeRows.push({ r: rowObj.rowNum, h: 27, fs: 9.5 });
+      eventParity = 0;
+    } else if (rowObj.kind === 'DAY') {
+      rb.fill('#F1F5F9');
+      rf.fill('#0F172A');
+      rw.fill('bold');
+      links.push([emptyRt]);
+      mergeRows.push({ r: rowObj.rowNum, h: 25, fs: 9.5 });
+      eventParity = 0;
+    } else {
+      const rec = rowObj.rec;
+      const isLong = rec.dir === 'LONG';
+      const baseBg = (eventParity % 2 === 1) ? '#F8FAFC' : '#FFFFFF';
+      eventParity++;
+      rb.fill(baseBg);
+      rf.fill('#0F172A');
+      rw.fill('normal');
+      rb[1] = isLong ? '#DCFCE7' : '#FEE2E2';
+      rf[1] = isLong ? '#166534' : '#991B1B';
+      rw[1] = 'bold';
+      rw[2] = 'bold';
+      rw[4] = 'bold';
+      rb[5] = isLong ? '#ECFDF5' : '#FEF2F2';
+      rf[5] = isLong ? '#14532D' : '#7F1D1D';
+      rw[5] = 'bold';
+      rw[6] = 'bold';
+      rb[8] = '#FEF3C7';
+      rf[8] = '#92400E';
+      rb[9] = '#E0F2FE';
+      rf[9] = '#0369A1';
+      rw[9] = 'bold';
+      rw[10] = 'bold';
+      rf[11] = '#1D4ED8';
+      links.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + rec.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + rec.sym).build()]);
+    }
+    bgs.push(rb);
+    fcs.push(rf);
+    fws.push(rw);
+  }
+
+  const rng = sh.getRange(4, 1, totalDataRows, HISTORY_COLS_V19);
+  rng.setValues(values)
+    .setBackgrounds(bgs)
+    .setFontColors(fcs)
+    .setFontWeights(fws)
+    .setFontFamily('Arial').setFontSize(9.5).setVerticalAlignment('middle')
+    .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+    .setBorder(true, true, true, true, true, true, '#E2E8F0', SpreadsheetApp.BorderStyle.SOLID);
+
+  sh.getRange(4, 1, totalDataRows, 1).setNumberFormat('@').setHorizontalAlignment('left');
+  sh.getRange(4, 2, totalDataRows, 1).setHorizontalAlignment('center');
+  sh.getRange(4, 3, totalDataRows, 1).setHorizontalAlignment('left');
+  sh.getRange(4, 4, totalDataRows, 1).setHorizontalAlignment('center');
+  sh.getRange(4, 5, totalDataRows, 1).setNumberFormat('General').setHorizontalAlignment('right');
+  sh.getRange(4, 6, totalDataRows, 1).setHorizontalAlignment('center');
+  sh.getRange(4, 7, totalDataRows, 1).setNumberFormat('0"%"').setHorizontalAlignment('center');
+  sh.getRange(4, 8, totalDataRows, 2).setHorizontalAlignment('center');
+  sh.getRange(4, 10, totalDataRows, 1).setNumberFormat('0.00').setHorizontalAlignment('center');
+  sh.getRange(4, 11, totalDataRows, 1).setHorizontalAlignment('right');
+  sh.getRange(4, 12, totalDataRows, 1).setHorizontalAlignment('center').setRichTextValues(links);
+  sh.setRowHeights(4, totalDataRows, 28);
+
+  mergeRows.forEach(m => {
+    try {
+      sh.getRange(m.r, 1, 1, HISTORY_COLS_V19).merge().setFontSize(m.fs).setHorizontalAlignment('left');
+      sh.setRowHeight(m.r, m.h);
+    } catch (me) {}
+  });
+
+  // Вложенные сворачиваемые группы Google Sheets: Уровень 1 (Месяц) → Уровень 2 (Неделя) → Уровень 3 (День)
+  try {
+    sh.setRowGroupControlPosition(SpreadsheetApp.GroupControlTogglePosition.BEFORE);
+  } catch (ge) {}
+
+  model.monthGroups.forEach(g => {
+    try { sh.getRange(g.startRow, 1, g.endRow - g.startRow + 1, 1).shiftRowGroupDepth(1); } catch (e) {}
+  });
+  model.weekGroups.forEach(g => {
+    try { sh.getRange(g.startRow, 1, g.endRow - g.startRow + 1, 1).shiftRowGroupDepth(1); } catch (e) {}
+  });
+  model.dayGroups.forEach(g => {
+    try { sh.getRange(g.startRow, 1, g.endRow - g.startRow + 1, 1).shiftRowGroupDepth(1); } catch (e) {}
+  });
+
+  // По умолчанию держим открытым самый свежий День (внутри свежей Недели и Месяца), а прошлые периоды сворачиваем
+  const newestMonthKey = model.monthGroups.length ? model.monthGroups[0].key : '';
+  const newestWeekKey = model.weekGroups.length ? model.weekGroups[0].key : '';
+  const newestDayKey = model.dayGroups.length ? model.dayGroups[0].key : '';
+
+  model.dayGroups.forEach(g => {
+    if (g.key !== newestDayKey) {
+      try { sh.getRowGroup(g.startRow, 3).collapse(); } catch (e) {}
+    }
+  });
+  model.weekGroups.forEach(g => {
+    if (g.key !== newestWeekKey) {
+      try { sh.getRowGroup(g.startRow, 2).collapse(); } catch (e) {}
+    }
+  });
+  model.monthGroups.forEach(g => {
+    if (g.key !== newestMonthKey) {
+      try { sh.getRowGroup(g.startRow, 1).collapse(); } catch (e) {}
+    }
+  });
+
+  return model;
+}
+
+function appendAndRenderHistoryV19_(ss, newRecords, nowStr) {
+  try {
+    const existing = readHistoryRecordsV19_(ss);
+    const merged = mergeHistoryRecordsV19_(existing, newRecords);
+    const sh = ss.getSheetByName(TAB_HISTORY_V19);
+    // Перерисовываем при первом создании вкладки либо при появлении новых записей (или если история пуста)
+    if (!sh || (newRecords && newRecords.length > 0) || !existing.length) {
+      return renderHistoryTabV19_(ss, merged, nowStr);
+    }
+    return null;
+  } catch (e) {
+    Logger.log('appendAndRenderHistoryV19_ err: ' + e);
+    return null;
+  }
+}
+
+function collapseHistoryMonthsV195() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(TAB_HISTORY_V19);
+  if (!sh) { ss.toast('Вкладка «' + TAB_HISTORY_V19 + '» ещё не создана — сначала запусти скан.', 'ℹ️ История', 5); return; }
+  ss.setActiveSheet(sh);
+  try { sh.collapseAllRowGroups(); } catch (e) {}
+  ss.toast('История свёрнута по месяцам. Нажми [+] слева, чтобы раскрыть нужный месяц, неделю или день.', '📜 История POI', 5);
+}
+
+function expandHistoryAllV195() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(TAB_HISTORY_V19);
+  if (!sh) { ss.toast('Вкладка «' + TAB_HISTORY_V19 + '» ещё не создана — сначала запусти скан.', 'ℹ️ История', 5); return; }
+  ss.setActiveSheet(sh);
+  try { sh.expandAllRowGroups(); } catch (e) {}
+  ss.toast('Все месяцы, недели и дни в истории развёрнуты.', '📜 История POI', 5);
+}
+

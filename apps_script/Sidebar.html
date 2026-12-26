@@ -1042,7 +1042,7 @@
         dBadge.textContent = '4H ' + meta.dir + ' POI';
         dBadge.className = 'badge ' + (meta.dir === 'LONG' ? 'long' : 'short');
         dPoi.style.display = 'block';
-        dPoi.textContent = 'POI: ' + (meta.poiLabel || '—') + (meta.inv ? (' · Инв: ' + meta.inv) : '') + (state.scanMeta ? (' · 4H: ' + state.scanMeta) : '');
+        dPoi.textContent = 'POI: ' + (meta.poiLabel || '—') + (meta.inv ? (' · Инв: ' + meta.inv) : '') + (meta.firstSeen ? (' · ⏱ ' + meta.firstSeen) : (state.scanMeta ? (' · 4H: ' + state.scanMeta) : ''));
         dPoi.title = state.scanMeta ? ('Расчёт 4H POI/инв.: ' + state.scanMeta) : '';
         if (meta.eff > 0) { dEff.style.display = 'inline-block'; dEff.textContent = 'Eff ' + Number(meta.eff).toFixed(2); }
         else { dEff.style.display = 'none'; }

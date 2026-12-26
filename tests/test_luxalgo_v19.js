@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 90;
+const TOTAL = 91;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2605,6 +2605,32 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(!/\breturn;\s*\n/.test(mcBody), 'В runManualCheckV19_ не должно оставаться голых return; без handledKey');
   assert(src.includes('const hasValidCloseExt = bosConfirmed'), '!isFreshImpulse обязан проверять hasValidCloseExt по close-only runExt');
   pass('Diff-audit: safe insertSheet clamp, zero bare return in runManualCheckV19_ & hasValidCloseExt verified');
+}
+
+// Тест 91 (cache-parity): recomputeMtfForLivePriceV19_ синхронизирует fvgStr (matchedFvg || bestFvg) и RANGE hitOb/hitFvg=false
+{
+  const h4Row = {
+    tf: '4h', label: '4H', status: 'OK', dir: 'LONG', biasDir: 'LONG', isRange: false,
+    strongLvl: 100, weakLvl: 200, fibMin: 50, fibMax: 85, atr: 2,
+    obLo: 118, obHi: 122,
+    fvgs: [{ lo: 130, hi: 134 }, { lo: 162, hi: 166 }],
+    fvgStr: '130.0 – 134.0',
+    retracePct: 50, inOte: true, hitOb: false, hitFvg: false, inPoi: true
+  };
+  const baseMtf = { priceUsed: 150, byTf: { '4h': h4Row }, rows: [h4Row] };
+  // Цена заходит во второй FVG (162-166): fvgStr должен переключиться на matchedFvg
+  const mHit = ctx.recomputeMtfForLivePriceV19_(baseMtf, 164);
+  assert.strictEqual(mHit.byTf['4h'].hitFvg, true, 'При lp=164 hitFvg должен быть true');
+  assert(mHit.byTf['4h'].fvgStr.includes('162') && mHit.byTf['4h'].fvgStr.includes('166'), 'fvgStr должен обновиться на активный FVG 162–166, получено: ' + mHit.byTf['4h'].fvgStr);
+  // Цена уходит из обоих FVG (lp=180): fvgStr должен вернуться на bestFvg (130-134, ближе к центру 50-85%)
+  const mMiss = ctx.recomputeMtfForLivePriceV19_(mHit, 180);
+  assert.strictEqual(mMiss.byTf['4h'].hitFvg, false, 'При lp=180 hitFvg должен стать false');
+  assert(mMiss.byTf['4h'].fvgStr.includes('130') && mMiss.byTf['4h'].fvgStr.includes('134'), 'Вне FVG fvgStr должен вернуться к bestFvg 130–134, получено: ' + mMiss.byTf['4h'].fvgStr);
+  // В режиме RANGE hitOb/hitFvg в analyzeSmcTfV19_ также обязаны быть false (исходный инвариант)
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
+  assert(src.includes('const hitOb = (!rng.isRange) && ob ?'), 'analyzeSmcTfV19_ обязан сбрасывать hitOb в false при rng.isRange');
+  assert(src.includes('if (!rng.isRange) {\n    const fvgTol = 0.10 * atr;'), 'analyzeSmcTfV19_ обязан пропускать FVG-хит при rng.isRange');
+  pass('Cache-parity: recomputeMtfForLivePriceV19_ fvgStr sync & RANGE hitOb/hitFvg=false verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

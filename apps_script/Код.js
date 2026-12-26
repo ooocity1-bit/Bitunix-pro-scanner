@@ -2148,16 +2148,18 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
   }
 
   const inOte = (!rng.isRange) && (lp > impLow && lp < impHigh && retracePct >= fibMin && retracePct <= fibMax);
-  const hitOb = ob ? (lp >= ob.lo - 0.15 * atr && lp <= ob.hi + 0.15 * atr) : false;
+  const hitOb = (!rng.isRange) && ob ? (lp >= ob.lo - 0.15 * atr && lp <= ob.hi + 0.15 * atr) : false;
   let hitFvg = false;
   let matchedFvg = null;
-  const fvgTol = 0.10 * atr;
-  for (let fi = 0; fi < activeFvgs.length; fi++) {
-    const f = activeFvgs[fi];
-    if (lp >= f.lo - fvgTol && lp <= f.hi + fvgTol) {
-      hitFvg = true;
-      matchedFvg = f;
-      break;
+  if (!rng.isRange) {
+    const fvgTol = 0.10 * atr;
+    for (let fi = 0; fi < activeFvgs.length; fi++) {
+      const f = activeFvgs[fi];
+      if (lp >= f.lo - fvgTol && lp <= f.hi + fvgTol) {
+        hitFvg = true;
+        matchedFvg = f;
+        break;
+      }
     }
   }
   const fvg = matchedFvg || bestFvg;
@@ -4080,12 +4082,34 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
         }
       }
     }
+    const pickBestFvg = (fvgList, impLow, impHigh, impRange, fibMin, fibMax, biasDir) => {
+      if (!fvgList || !fvgList.length) return null;
+      if (!(isFinite(impRange) && impRange > 0)) return fvgList[fvgList.length - 1];
+      const targetRet = (fibMin + fibMax) / 2;
+      let best = null;
+      let bestScore = Infinity;
+      for (let fi = 0; fi < fvgList.length; fi++) {
+        const f = fvgList[fi];
+        const fMid = (f.lo + f.hi) / 2;
+        const fRet = (biasDir === 'LONG') ? (((impHigh - fMid) / impRange) * 100) : (((fMid - impLow) / impRange) * 100);
+        const inZone = (fRet >= 45 && fRet <= 92);
+        const score = (inZone ? 0 : 1000) + Math.abs(fRet - targetRet);
+        if (score < bestScore) { bestScore = score; best = f; }
+      }
+      return best;
+    };
     const atr = Number(rc.atr || 0);
     if (rc.isRange && hasBox) {
       rc.retracePct = rc.rangePosPct;
       rc.zone = (rc.rangePosPct >= 75) ? 'Верх боковика (RH)' : (rc.rangePosPct <= 25 ? 'Низ боковика (RL)' : 'Середина боковика (EQ)');
       rc.inOte = false; rc.hitOb = false; rc.hitFvg = false; rc.inPoi = false;
       rc.status = 'RANGE';
+      if (Array.isArray(rc.fvgs)) {
+        const impLow = (rc.strongLvl != null && rc.weakLvl != null) ? Math.min(Number(rc.strongLvl), Number(rc.weakLvl)) : 0;
+        const impHigh = (rc.strongLvl != null && rc.weakLvl != null) ? Math.max(Number(rc.strongLvl), Number(rc.weakLvl)) : 0;
+        const bestFvg = pickBestFvg(rc.fvgs, impLow, impHigh, impHigh - impLow, rc.fibMin || 50, rc.fibMax || 88, rc.biasDir);
+        rc.fvgStr = bestFvg ? (fmtPriceV19_(bestFvg.lo) + ' – ' + fmtPriceV19_(bestFvg.hi)) : 'Нет';
+      }
     } else if (rc.strongLvl != null && rc.weakLvl != null && (rc.biasDir === 'LONG' || rc.biasDir === 'SHORT')) {
       const impLow = Math.min(Number(rc.strongLvl), Number(rc.weakLvl));
       const impHigh = Math.max(Number(rc.strongLvl), Number(rc.weakLvl));
@@ -4098,11 +4122,16 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
         rc.inOte = (lp > impLow && lp < impHigh && rc.retracePct >= fibMin && rc.retracePct <= fibMax);
         rc.hitOb = (rc.obLo != null && rc.obHi != null) ? (lp >= rc.obLo - 0.15 * atr && lp <= rc.obHi + 0.15 * atr) : false;
         let hitFvg = false;
+        let matchedFvg = null;
         const fvgList = Array.isArray(rc.fvgs) ? rc.fvgs : [];
         for (let fi = 0; fi < fvgList.length; fi++) {
-          if (lp >= fvgList[fi].lo - 0.10 * atr && lp <= fvgList[fi].hi + 0.10 * atr) { hitFvg = true; break; }
+          if (lp >= fvgList[fi].lo - 0.10 * atr && lp <= fvgList[fi].hi + 0.10 * atr) { hitFvg = true; matchedFvg = fvgList[fi]; break; }
         }
         rc.hitFvg = hitFvg;
+        if (Array.isArray(rc.fvgs)) {
+          const dispFvg = matchedFvg || pickBestFvg(fvgList, impLow, impHigh, impRange, fibMin, fibMax, rc.biasDir);
+          rc.fvgStr = dispFvg ? (fmtPriceV19_(dispFvg.lo) + ' – ' + fmtPriceV19_(dispFvg.hi)) : 'Нет';
+        }
         rc.inPoi = Boolean(rc.inOte || (rc.retracePct >= 45 && rc.retracePct <= 92 && (rc.hitOb || rc.hitFvg)));
         rc.status = rc.inPoi ? 'IN_POI' : 'OK';
       }

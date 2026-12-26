@@ -5375,7 +5375,8 @@ function mergeHistoryRecordsV19_(existingRecords, newRecords) {
   return out;
 }
 
-function buildHistoryGroupedModelV19_(records) {
+function buildHistoryGroupedModelV19_(records, dirFilter) {
+  const onlyDir = (dirFilter === 'LONG' || dirFilter === 'SHORT') ? dirFilter : '';
   const sorted = mergeHistoryRecordsV19_(records, []);
   const monthsMap = {};
   const monthsOrder = [];
@@ -5422,23 +5423,32 @@ function buildHistoryGroupedModelV19_(records) {
   const dayGroups = [];
   let curRow = 4; // Строки 1-3 — закреплённая шапка
 
+  const dirTag = onlyDir === 'LONG' ? '🟢 LONG' : (onlyDir === 'SHORT' ? '🔴 SHORT' : '');
+  const dirIcon = onlyDir === 'LONG' ? '🟢' : (onlyDir === 'SHORT' ? '🔴' : '');
+
   monthsOrder.forEach(mObj => {
     const mHeaderRow = curRow;
-    const mTitle = '📅 МЕСЯЦ: ' + mObj.label + ' (' + mObj.key + ')  ·  Всего: ' + mObj.count + '  (🟢 LONG: ' + mObj.longCnt + ' · 🔴 SHORT: ' + mObj.shortCnt + ')';
+    const mTitle = onlyDir
+      ? ('📅 МЕСЯЦ: ' + mObj.label + ' (' + mObj.key + ')  ·  ' + dirTag + ': ' + mObj.count)
+      : ('📅 МЕСЯЦ: ' + mObj.label + ' (' + mObj.key + ')  ·  Всего: ' + mObj.count + '  (🟢 LONG: ' + mObj.longCnt + ' · 🔴 SHORT: ' + mObj.shortCnt + ')');
     rows.push({ kind: 'MONTH', rowNum: curRow, cells: [mTitle, '', '', '', '', '', '', '', '', '', '', ''] });
     curRow++;
     const mChildStart = curRow;
 
     mObj.weeksOrder.forEach(wObj => {
       const wHeaderRow = curRow;
-      const wTitle = '  📆 Неделя ' + wObj.weekNum + ' (' + wObj.rangeStr + ')  ·  Всего: ' + wObj.count + '  (🟢 ' + wObj.longCnt + ' · 🔴 ' + wObj.shortCnt + ')';
+      const wTitle = onlyDir
+        ? ('  📆 Неделя ' + wObj.weekNum + ' (' + wObj.rangeStr + ')  ·  ' + dirIcon + ' ' + wObj.count)
+        : ('  📆 Неделя ' + wObj.weekNum + ' (' + wObj.rangeStr + ')  ·  Всего: ' + wObj.count + '  (🟢 ' + wObj.longCnt + ' · 🔴 ' + wObj.shortCnt + ')');
       rows.push({ kind: 'WEEK', rowNum: curRow, cells: [wTitle, '', '', '', '', '', '', '', '', '', '', ''] });
       curRow++;
       const wChildStart = curRow;
 
       wObj.daysOrder.forEach(dObj => {
         const dHeaderRow = curRow;
-        const dTitle = '    🗓 ' + dObj.label + '  ·  Всего: ' + dObj.count + '  (🟢 ' + dObj.longCnt + ' · 🔴 ' + dObj.shortCnt + ')';
+        const dTitle = onlyDir
+          ? ('    🗓 ' + dObj.label + '  ·  ' + dirIcon + ' ' + dObj.count)
+          : ('    🗓 ' + dObj.label + '  ·  Всего: ' + dObj.count + '  (🟢 ' + dObj.longCnt + ' · 🔴 ' + dObj.shortCnt + ')');
         rows.push({ kind: 'DAY', rowNum: curRow, cells: [dTitle, '', '', '', '', '', '', '', '', '', '', ''] });
         curRow++;
         const dChildStart = curRow;
@@ -5603,10 +5613,14 @@ function renderHistoryTabV19_(ss, allRecords, nowStr, tabName, isLong) {
   const sh = ensureHistoryTabV19_(ss, name, longMode);
   try { if (sh.getFilter()) sh.getFilter().remove(); } catch (e) {}
 
-  // Удаление строк 5..maxRows в 1 RPC гарантированно снимает все старые группы строк без ошибок shiftRowGroupDepth(-1)
+  // Удаляем только занятые строки данных (5..lastRow), чтобы сбросить старые группы без тяжёлого удаления 996 пустых строк нового листа
   try {
-    const maxR = sh.getMaxRows();
-    if (maxR > 4) sh.deleteRows(5, maxR - 4);
+    const lastR = sh.getLastRow();
+    if (lastR >= 5) {
+      const maxR = sh.getMaxRows();
+      if (maxR <= lastR) sh.insertRowsAfter(maxR, 10);
+      sh.deleteRows(5, lastR - 4);
+    }
   } catch (e) {}
   try {
     sh.getRange(4, 1, 1, sh.getMaxColumns()).breakApart().clear();
@@ -5614,7 +5628,7 @@ function renderHistoryTabV19_(ss, allRecords, nowStr, tabName, isLong) {
 
   const targetDir = longMode ? 'LONG' : 'SHORT';
   const filtered = (allRecords || []).filter(r => r && String(r.dir || '').toUpperCase() === targetDir);
-  const model = buildHistoryGroupedModelV19_(filtered);
+  const model = buildHistoryGroupedModelV19_(filtered, targetDir);
   const dirBadge = longMode ? '🟢 LONG' : '🔴 SHORT';
   const metaText = 'Всего в истории ' + dirBadge + ': ' + model.totalCount +
     ' (Месяцев: ' + model.monthsCount + ' · Недель: ' + model.weekGroups.length + ' · Дней: ' + model.dayGroups.length +
@@ -5786,7 +5800,15 @@ function migrateLegacyHistoryTabIfNeededV19_(ss, nowStr) {
   const mergedShort = mergeHistoryRecordsV19_(existingShort, split.shortRecs);
   renderHistoryTabV19_(ss, mergedLong, nowStr || '', TAB_HISTORY_LONG_V19, true);
   renderHistoryTabV19_(ss, mergedShort, nowStr || '', TAB_HISTORY_SHORT_V19, false);
-  try { ss.deleteSheet(legacySh); } catch (e) {}
+  try {
+    const active = ss.getActiveSheet();
+    if (active && active.getName() === TAB_HISTORY_LEGACY_V19) {
+      const targetSh = ss.getSheetByName(TAB_HISTORY_LONG_V19) || ss.getSheetByName(TAB_BTC_V19);
+      if (targetSh) ss.setActiveSheet(targetSh);
+    }
+    SpreadsheetApp.flush();
+    ss.deleteSheet(legacySh);
+  } catch (e) {}
   return true;
 }
 

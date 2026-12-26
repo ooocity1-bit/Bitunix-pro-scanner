@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 76;
+const TOTAL = 79;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2287,6 +2287,97 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(evDeep.status, 'STRUCT_WAIT_POI');
   assert((evDeep.poiLabel || '').includes('88.1% > 88%'), 'Ожидалась метка 88.1% > 88%, получено: ' + evDeep.poiLabel);
   pass('Micro-price fmtPriceV19_, undefined/zero-range guards & 88.1%>88% boundary rounding verified:', microStr);
+}
+
+// Тест 77: computeCounterTrendRoomV19_ — точная геометрия ETHUSDT и все 7 краевых случаев
+{
+  const lp = 1577.1;
+  const w1Short = { tf: '1w', label: '1W', dir: 'SHORT', isRange: false, inPoi: false, strongLvl: 2806.6, weakLvl: 1303.8, fibMin: 50, fibMax: 79, retracePct: 18, obLo: 2626.4, obHi: 2806.6, fvgs: [{ lo: 2159.3, hi: 2173.0 }], atr: 350 };
+  const rW1 = ctx.computeCounterTrendRoomV19_(w1Short, lp);
+  assert.strictEqual(rW1.state, 'BEFORE_POI');
+  assert.strictEqual(rW1.nearestLabel, '50%');
+  assert(Math.abs(rW1.nearestLvl - 2055.2) < 0.1, '1W 50% должен быть ~2055.2, получено: ' + rW1.nearestLvl);
+  assert(rW1.text.includes('+30.3%') && rW1.text.includes('OB 1W') && rW1.text.includes('+66.5%') && rW1.text.includes('+78.0%'), 'Неверный текст 1W room: ' + rW1.text);
+
+  const d1Long = { tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 1303.8, weakLvl: 1625.4, fibMin: 50, fibMax: 85, retracePct: 15, obLo: 1303.8, obHi: 1414.4, fvgs: [], atr: 80 };
+  const rD1 = ctx.computeCounterTrendRoomV19_(d1Long, lp);
+  assert.strictEqual(rD1.state, 'BEFORE_POI');
+  assert(rD1.text.includes('1464.6') && rD1.text.includes('-7.1%') && rD1.text.includes('-10.3%') && rD1.text.includes('-17.3%'), 'Неверный текст 1D room: ' + rD1.text);
+
+  const h4Long = { tf: '4h', label: '4H', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 1445.3, weakLvl: 1625.4, fibMin: 62, fibMax: 82, retracePct: 27, obLo: 1445.3, obHi: 1507.9, fvgs: [{ lo: 1519.0, hi: 1520.8 }], atr: 30 };
+  const rH4 = ctx.computeCounterTrendRoomV19_(h4Long, lp);
+  assert.strictEqual(rH4.state, 'BEFORE_POI');
+  assert.strictEqual(rH4.nearestLabel, 'FVG');
+  assert(rH4.text.includes('1520.8') && rH4.text.includes('-3.6%') && rH4.text.includes('-8.4%'), 'Неверный текст 4H room: ' + rH4.text);
+
+  // INSIDE_POI, PAST_FIBMAX_BEFORE_STRONG, INVALIDATED, RANGE, micro-price, 0.0% boundary
+  const rIn = ctx.computeCounterTrendRoomV19_(Object.assign({}, d1Long, { inPoi: true, retracePct: 60 }), 1432.4);
+  assert.strictEqual(rIn.state, 'INSIDE_POI');
+  assert(rIn.text.includes('Потолок слома 1D'));
+  const rPast = ctx.computeCounterTrendRoomV19_(Object.assign({}, d1Long, { inPoi: false, retracePct: 90 }), 1335.9);
+  assert.strictEqual(rPast.state, 'PAST_FIBMAX_BEFORE_STRONG');
+  const rInv = ctx.computeCounterTrendRoomV19_(d1Long, 1300);
+  assert.strictEqual(rInv.state, 'INVALIDATED');
+  const rRng = ctx.computeCounterTrendRoomV19_({ tf: '1d', label: '1D', isRange: true, boxLo: 1400, boxHi: 1600 }, 1500);
+  assert.strictEqual(rRng.state, 'RANGE');
+  assert(rRng.text.includes('↑') && rRng.text.includes('↓'));
+  const rMicro = ctx.computeCounterTrendRoomV19_({ tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 1.0e-7, weakLvl: 2.0e-7, fibMin: 50, fibMax: 85, retracePct: 10 }, 1.9e-7);
+  assert.strictEqual(rMicro.state, 'BEFORE_POI');
+  assert(!rMicro.text.includes('-0.0%'), 'Не должно быть -0.0%');
+  const rZero = ctx.computeCounterTrendRoomV19_({ tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 100, weakLvl: 200, fibMin: 50, fibMax: 85, retracePct: 50 }, 150.0001);
+  assert(!rZero.text.includes('-0.0%'), 'Граница 0.0% не должна давать -0.0%: ' + rZero.text);
+  pass('computeCounterTrendRoomV19_ ETHUSDT exact geometry & all 7 edge cases verified');
+}
+
+// Тест 78: populateMtfRolesAndRoomV19_ — запас хода в roleHuman и строгий запрет торговых сигналов
+{
+  const lp = 1577.1;
+  const byTf = {
+    '1w': { tf: '1w', label: '1W', dir: 'SHORT', isRange: false, inPoi: false, strongLvl: 2806.6, weakLvl: 1303.8, fibMin: 50, fibMax: 79, retracePct: 18, zone: 'Discount', obLo: 2626.4, obHi: 2806.6, fvgs: [{ lo: 2159.3, hi: 2173.0 }], atr: 350 },
+    '1d': { tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 1303.8, weakLvl: 1625.4, fibMin: 50, fibMax: 85, retracePct: 15, zone: 'Premium', obLo: 1303.8, obHi: 1414.4, fvgs: [], atr: 80, hasDisp: true, hasFvg: true },
+    '4h': { tf: '4h', label: '4H', dir: 'LONG', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1445.3, weakLvl: 1625.4, fibMin: 62, fibMax: 82, retracePct: 27, zone: 'Premium', obLo: 1445.3, obHi: 1507.9, fvgs: [{ lo: 1519.0, hi: 1520.8 }], atr: 30, hasDisp: true, hasFvg: true },
+    '1h': { tf: '1h', label: '1H', dir: 'SHORT', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1600, weakLvl: 1550, fibMin: 50, fibMax: 65, retracePct: 20, zone: 'Discount' },
+    '15m': { tf: '15m', label: '15m', dir: 'SHORT', minorDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1590, weakLvl: 1570, fibMin: 50, fibMax: 65, retracePct: 30, zone: 'Discount' }
+  };
+  const sum = ctx.populateMtfRolesAndRoomV19_(byTf, lp, 'ETHUSDT');
+  assert(sum.h4SubFakeBos === true && sum.h1FakeBos === true, 'Ожидались h4SubFakeBos и h1FakeBos');
+  assert(byTf['1d'].roleHuman.includes('Запас до 1W 50%: 2055.2 (+30.3%)'), '1D roleHuman без запаса до 1W: ' + byTf['1d'].roleHuman);
+  assert(byTf['4h'].roleHuman.includes('Запас до 4H FVG: 1520.8 (-3.6%)'), '4H roleHuman без запаса до 4H FVG: ' + byTf['4h'].roleHuman);
+  assert(byTf['1h'].roleHuman.includes('До 4H FVG: 1520.8 (-3.6%)') && byTf['1h'].roleHuman.includes('До 1D 50%: 1464.6 (-7.1%)'), '1H roleHuman без запаса: ' + byTf['1h'].roleHuman);
+  assert(byTf['15m'].roleHuman.includes('До 4H FVG: 1520.8 (-3.6%)'), '15m roleHuman без запаса: ' + byTf['15m'].roleHuman);
+  const forbidden = /(tvx|твх|стоп-лосс|тейк-профит|покупай|продавай|stop-loss|take-profit)/i;
+  for (const k of ['1w', '1d', '4h', '1h', '15m']) {
+    assert(!forbidden.test(byTf[k].roleHuman || ''), 'Запрещённые торговые сигналы в ' + k + ': ' + byTf[k].roleHuman);
+  }
+  pass('populateMtfRolesAndRoomV19_ counter-trend room formatting & zero-signal invariant verified');
+}
+
+// Тест 79: 100% cache parity recomputeMtfForLivePriceV19_ по roleHuman, ctRoom, masterHuman и ltfHuman
+{
+  const bars1d = buildBarsFromPivots([100, 140, 120, 180, 150, 210], 14, 1.8);
+  const bars4h = buildBarsFromPivots([180, 200, 188, 210, 195, 205], 12, 0.9);
+  const bars1h = buildBarsFromPivots([205, 198, 202, 193, 197, 190], 10, 0.5);
+  const bars15m = buildBarsFromPivots([197, 192, 195, 190, 193, 189], 10, 0.3);
+  const barsByTf = { '1w': [], '1d': bars1d, '4h': bars4h, '1h': bars1h, '15m': bars15m };
+  const cfg = { swingLen: 5, poiFibMin: 50, poiFibMax: 88 };
+  const baseLp = bars15m[bars15m.length - 1].c;
+  const baseChain = ctx.buildBtcMtfChainV19_(barsByTf, baseLp, cfg, 'ETHUSDT');
+  for (const mult of [0.90, 0.96, 1.04, 1.10]) {
+    const lp = Number((baseLp * mult).toFixed(4));
+    const fresh = ctx.buildBtcMtfChainV19_(barsByTf, lp, cfg, 'ETHUSDT');
+    const recomp = ctx.recomputeMtfForLivePriceV19_(JSON.parse(JSON.stringify(baseChain)), lp);
+    assert.strictEqual(recomp.masterHuman, fresh.masterHuman, 'masterHuman mismatch при lp=' + lp);
+    assert.strictEqual(recomp.ltfHuman, fresh.ltfHuman, 'ltfHuman mismatch при lp=' + lp);
+    assert.strictEqual(recomp.h4SubFakeBos, fresh.h4SubFakeBos, 'h4SubFakeBos mismatch при lp=' + lp);
+    assert.strictEqual(recomp.h1FakeBos, fresh.h1FakeBos, 'h1FakeBos mismatch при lp=' + lp);
+    for (const k of ['1w', '1d', '4h', '1h', '15m']) {
+      assert.strictEqual(recomp.byTf[k].roleHuman, fresh.byTf[k].roleHuman, 'TF ' + k + ' roleHuman mismatch при lp=' + lp);
+      const fState = fresh.byTf[k].ctRoom ? fresh.byTf[k].ctRoom.state : null;
+      const rState = recomp.byTf[k].ctRoom ? recomp.byTf[k].ctRoom.state : null;
+      assert.strictEqual(rState, fState, 'TF ' + k + ' ctRoom.state mismatch при lp=' + lp);
+    }
+  }
+  pass('recomputeMtfForLivePriceV19_ 100% cache parity on roleHuman, ctRoom, masterHuman & ltfHuman verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

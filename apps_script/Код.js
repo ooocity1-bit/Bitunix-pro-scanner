@@ -2218,35 +2218,170 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
  * - 1H:  Strict 5/5 ≥1.4×ATR | Lux 10/5 | BoxWin=28 (PF 3.00 Clean vs 0.90 Range · 76.1% box-hold)
  * - 15m: Strict 3/3 ≥2.0×ATR | Lux 20/5 | BoxWin=24 (PF 2.25 Clean vs 0.95 Range · 80.6% box-hold)
  */
-function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
-  const labelSym = symLabel ? String(symLabel).toUpperCase() : 'BTC';
-  const h4Swing = Math.max(3, Math.min(10, cfg.swingLen || 5));
-  const specs = [
-    { tf: '1w',  label: '1W',  layer: 'StructPro 3/2 · 1.5×ATR',  swingLen: 5,       internalLen: 3,  minorLen: 2, fibMin: 50, fibMax: 79, strictL: 3, strictR: 2, minSwingAtr: 1.5, minClosePenAtr: 0.35, staleExtBars: 8,  staleBosBars: 12, boxWin: 16, freshBosBars: 1 },
-    { tf: '1d',  label: '1D',  layer: 'StructPro 4/3 · 2.0×ATR',  swingLen: 20,      internalLen: 10, minorLen: 3, fibMin: 50, fibMax: 85, strictL: 4, strictR: 3, minSwingAtr: 2.0, minClosePenAtr: 0.35, staleExtBars: 10, staleBosBars: 14, boxWin: 20, freshBosBars: 1 },
-    { tf: '4h',  label: '4H',  layer: 'StructPro 5/3 · 2.0×ATR',  swingLen: h4Swing, internalLen: 3,  minorLen: 2, fibMin: 62, fibMax: 82, strictL: 5, strictR: 3, minSwingAtr: 2.0, minClosePenAtr: 0.35, staleExtBars: 18, staleBosBars: 26, boxWin: 28, freshBosBars: 2 },
-    { tf: '1h',  label: '1H',  layer: 'StructPro 4/3 · 2.0×ATR',  swingLen: 10,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictL: 4, strictR: 3, minSwingAtr: 2.0, minClosePenAtr: 0.35, staleExtBars: 16, staleBosBars: 24, boxWin: 28, freshBosBars: 2 },
-    { tf: '15m', label: '15m', layer: 'StructPro 3/2 · 2.0×ATR',  swingLen: 20,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictL: 3, strictR: 2, minSwingAtr: 2.0, minClosePenAtr: 0.35, staleExtBars: 12, staleBosBars: 20, boxWin: 24, freshBosBars: 3 }
-  ];
-  const byTf = {};
-  specs.forEach(sp => {
-    byTf[sp.tf] = analyzeSmcTfV19_(barsByTf[sp.tf] || [], livePrice, {
-      tf: sp.tf, swingLen: sp.swingLen, internalLen: sp.internalLen, minorLen: sp.minorLen,
-      poiFibMin: sp.fibMin, poiFibMax: sp.fibMax,
-      enableRangeDetect: true, strictL: sp.strictL, strictR: sp.strictR, minSwingAtr: sp.minSwingAtr,
-      minClosePenAtr: sp.minClosePenAtr,
-      staleExtBars: sp.staleExtBars, staleBosBars: sp.staleBosBars, boxWin: sp.boxWin,
-      freshBosBars: sp.freshBosBars
-    });
-    byTf[sp.tf].label = sp.label;
-    byTf[sp.tf].layer = sp.layer;
-  });
+/**
+ * Чистый расчёт запаса хода против старшего тренда (HTF) до его ближайшей зоны интереса (POI)
+ * и потолка слома структуры (Strong). Без торговых сигналов — чистая геометрия LuxAlgo + Fib + OB/FVG.
+ */
+function computeCounterTrendRoomV19_(htfRow, livePrice) {
+  const lp = Number(livePrice);
+  if (!htfRow || typeof htfRow !== 'object' || !(isFinite(lp) && lp > 0)) {
+    return { state: 'NONE', text: '', shortText: '' };
+  }
+  const tfLbl = htfRow.label || String(htfRow.tf || '').toUpperCase();
+  const fmtPct = (target) => {
+    const p = ((target - lp) / lp) * 100;
+    const r = Math.abs(p) < 0.05 ? 0 : p;
+    const sign = r > 0 ? '+' : (r < 0 ? '-' : '');
+    return sign + Math.abs(r).toFixed(1) + '%';
+  };
 
+  if (htfRow.isRange) {
+    const bLo = Number(htfRow.boxLo), bHi = Number(htfRow.boxHi);
+    if (isFinite(bLo) && isFinite(bHi) && bHi > bLo) {
+      const toHiPct = Number((((bHi - lp) / lp) * 100).toFixed(1));
+      const toLoPct = Number((((bLo - lp) / lp) * 100).toFixed(1));
+      const line = 'Края ' + tfLbl + ': ↑ ' + fmtPriceV19_(bHi) + ' (' + fmtPct(bHi) + ') · ↓ ' + fmtPriceV19_(bLo) + ' (' + fmtPct(bLo) + ')';
+      return { state: 'RANGE', tf: tfLbl, boxLo: bLo, boxHi: bHi, toHiPct: toHiPct, toLoPct: toLoPct, text: line, shortText: line };
+    }
+    return { state: 'NONE', text: '', shortText: '' };
+  }
+
+  const dir = htfRow.dir;
+  if (dir !== 'LONG' && dir !== 'SHORT') return { state: 'NONE', text: '', shortText: '' };
+  const strong = Number(htfRow.strongLvl);
+  const weak = Number(htfRow.weakLvl);
+  if (!(isFinite(strong) && isFinite(weak))) return { state: 'NONE', text: '', shortText: '' };
+  const impLo = Math.min(strong, weak);
+  const impHi = Math.max(strong, weak);
+  const impRange = impHi - impLo;
+  if (!(impRange > 0)) return { state: 'NONE', text: '', shortText: '' };
+
+  const isLong = (dir === 'LONG');
+  const fibMin = Number(htfRow.fibMin) || 50;
+  const fibMax = Number(htfRow.fibMax) || 85;
+  const fibMinLvl = isLong ? (impHi - (fibMin / 100) * impRange) : (impLo + (fibMin / 100) * impRange);
+  const fibMaxLvl = isLong ? (impHi - (fibMax / 100) * impRange) : (impLo + (fibMax / 100) * impRange);
+  const strongPct = Number((((strong - lp) / lp) * 100).toFixed(1));
+  const retracePct = isFinite(Number(htfRow.retracePct))
+    ? Number(htfRow.retracePct)
+    : Math.round(isLong ? (((impHi - lp) / impRange) * 100) : (((lp - impLo) / impRange) * 100));
+
+  // 1. Слом HTF уже пробит
+  if ((isLong && lp <= strong) || (!isLong && lp >= strong)) {
+    const line = 'Слом ' + tfLbl + ' уже пробит (' + fmtPriceV19_(strong) + ')';
+    return { state: 'INVALIDATED', tf: tfLbl, strongLvl: strong, strongPct: strongPct, text: line, shortText: line };
+  }
+
+  // 2. Цена уже внутри зоны HTF POI
+  if (htfRow.inPoi) {
+    const fibMaxAhead = isLong ? (fibMaxLvl < lp) : (fibMaxLvl > lp);
+    const fibMaxDist = Math.abs(((fibMaxLvl - lp) / lp) * 100);
+    const line1 = (fibMaxAhead && fibMaxDist >= 0.2)
+      ? ('В зоне ' + tfLbl + ' POI · до ' + fibMax + '% ' + fmtPriceV19_(fibMaxLvl) + ' (' + fmtPct(fibMaxLvl) + ')')
+      : ('В глубокой зоне ' + tfLbl + ' POI');
+    const line2 = 'Потолок слома ' + tfLbl + ': ' + fmtPriceV19_(strong) + ' (' + fmtPct(strong) + ')';
+    return {
+      state: 'INSIDE_POI', tf: tfLbl, fibMaxLvl: fibMaxLvl, strongLvl: strong, strongPct: strongPct,
+      text: line1 + '\n' + line2,
+      shortText: 'В зоне ' + tfLbl + ' · слом ' + fmtPriceV19_(strong) + ' (' + fmtPct(strong) + ')'
+    };
+  }
+
+  // 3. Глубже fibMax%, но слом ещё не пробит
+  if (retracePct > fibMax) {
+    const line1 = 'Глубже ' + fibMax + '% ' + tfLbl + ' (откат ' + retracePct + '%)';
+    const line2 = 'До слома ' + tfLbl + ': ' + fmtPriceV19_(strong) + ' (' + fmtPct(strong) + ')';
+    return {
+      state: 'PAST_FIBMAX_BEFORE_STRONG', tf: tfLbl, strongLvl: strong, strongPct: strongPct,
+      text: line1 + '\n' + line2,
+      shortText: 'До слома ' + tfLbl + ': ' + fmtPriceV19_(strong) + ' (' + fmtPct(strong) + ')'
+    };
+  }
+
+  // 4. BEFORE_POI: ищем ближайший ориентир входа в зону HTF POI по пути против тренда
+  const isAhead = (lvl) => isFinite(lvl) && (isLong ? (lvl <= lp && lvl >= strong) : (lvl >= lp && lvl <= strong));
+  const retOf = (lvl) => isLong ? (((impHi - lvl) / impRange) * 100) : (((lvl - impLo) / impRange) * 100);
+  const cands = [];
+  if (isAhead(fibMinLvl)) cands.push({ label: fibMin + '%', lvl: fibMinLvl });
+
+  let obEdge = null;
+  if (htfRow.obLo != null && htfRow.obHi != null) {
+    const candOb = isLong ? Number(htfRow.obHi) : Number(htfRow.obLo);
+    if (isAhead(candOb)) {
+      obEdge = candOb;
+      const rOb = retOf(candOb);
+      if (rOb >= 45 && rOb <= 92) cands.push({ label: 'OB', lvl: candOb });
+    }
+  }
+
+  let fvgEdge = null;
+  if (Array.isArray(htfRow.fvgs) && htfRow.fvgs.length) {
+    const fvgAhead = [];
+    for (let i = 0; i < htfRow.fvgs.length; i++) {
+      const f = htfRow.fvgs[i];
+      const edge = isLong ? Number(f.hi) : Number(f.lo);
+      if (isAhead(edge)) {
+        const rF = retOf(edge);
+        if (rF >= 45 && rF <= 92) fvgAhead.push(edge);
+      }
+    }
+    if (fvgAhead.length) {
+      fvgEdge = isLong ? Math.max.apply(null, fvgAhead) : Math.min.apply(null, fvgAhead);
+      cands.push({ label: 'FVG', lvl: fvgEdge });
+    }
+  }
+
+  if (!cands.length) cands.push({ label: fibMin + '%', lvl: fibMinLvl });
+  cands.sort((a, b) => Math.abs(a.lvl - lp) - Math.abs(b.lvl - lp));
+  const nearest = cands[0];
+
+  // Потолок зоны (OB, если глубже ближайшего ориентира, иначе fibMax%)
+  let ceilLbl = fibMax + '% ' + tfLbl;
+  let ceilLvl = fibMaxLvl;
+  if (obEdge != null && Math.abs(obEdge - lp) > Math.abs(nearest.lvl - lp) + 1e-12) {
+    ceilLbl = 'OB ' + tfLbl;
+    ceilLvl = obEdge;
+  }
+
+  const nearPct = Number((((nearest.lvl - lp) / lp) * 100).toFixed(1));
+  const ceilPct = Number((((ceilLvl - lp) / lp) * 100).toFixed(1));
+  const atr = Number(htfRow.atr || 0);
+  const nearAtr = atr > 0 ? Number((Math.abs(nearest.lvl - lp) / atr).toFixed(2)) : null;
+  const line1 = 'Запас до ' + tfLbl + ' ' + nearest.label + ': ' + fmtPriceV19_(nearest.lvl) + ' (' + fmtPct(nearest.lvl) + ')';
+  const line2 = ceilLbl + ': ' + fmtPriceV19_(ceilLvl) + ' (' + fmtPct(ceilLvl) + ') · слом ' + fmtPct(strong);
+  const shortText = 'До ' + tfLbl + ' ' + nearest.label + ': ' + fmtPriceV19_(nearest.lvl) + ' (' + fmtPct(nearest.lvl) + ')';
+  return {
+    state: 'BEFORE_POI', tf: tfLbl,
+    nearestLabel: nearest.label, nearestLvl: nearest.lvl, nearestPct: nearPct, nearestAtr: nearAtr,
+    ceilLabel: ceilLbl, ceilLvl: ceilLvl, ceilPct: ceilPct,
+    strongLvl: strong, strongPct: strongPct,
+    text: line1 + '\n' + line2,
+    shortText: shortText
+  };
+}
+
+/**
+ * Единая синхронизация ролей, человеческих подписей, запаса хода до HTF POI и сводных флагов.
+ * Вызывается и из buildBtcMtfChainV19_, и из recomputeMtfForLivePriceV19_ для 100% cache parity.
+ */
+function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
   const w1 = byTf['1w'], d1 = byTf['1d'], h4 = byTf['4h'], h1 = byTf['1h'], m15 = byTf['15m'];
+  if (!w1 || !d1 || !h4 || !h1 || !m15) return null;
+  const sym = labelSym ? String(labelSym).toUpperCase() : 'BTC';
   const d1IsRange = Boolean(d1.isRange);
   const htfDir = d1IsRange ? 'RANGE' : ((d1.dir !== 'NONE') ? d1.dir : w1.dir);
   let inHtfPoi = (!d1IsRange) && Boolean(d1.inPoi || h4.inPoi);
   const qTag = (r) => (r.hasDisp && r.hasFvg) ? ' · 🔥 Disp+FVG' : (r.hasDisp ? ' · Disp (без FVG)' : (r.hasFvg ? ' · FVG (без Disp)' : ' · ⚠️ слабый слом'));
+
+  w1.roleTone = '';
+  d1.roleTone = '';
+  h4.roleTone = '';
+  h1.roleTone = '';
+  m15.roleTone = '';
+  d1.ctRoom = null;
+  h4.ctRoom = null;
+  h1.ctRoom = null;
+  m15.ctRoom = null;
 
   if (w1.isRange) {
     w1.role = '📦 Макро-боковик 1W [' + fmtPriceV19_(w1.boxLo) + '–' + fmtPriceV19_(w1.boxHi) + '] · ' + w1.rangePosPct + '%';
@@ -2344,12 +2479,12 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   }
 
   let masterCode = 'CHOP';
-  let masterBadge = '⚪ НЕТ ЧИСТОЙ СТРУКТУРЫ ' + labelSym;
+  let masterBadge = '⚪ НЕТ ЧИСТОЙ СТРУКТУРЫ ' + sym;
   let masterBg = '#F1F5F9', masterFc = '#475569';
 
   if (d1IsRange) {
     masterCode = 'RANGE_1D';
-    masterBadge = '📦 ' + labelSym + ': 1D БОКОВИК [' + fmtPriceV19_(d1.boxLo) + ' – ' + fmtPriceV19_(d1.boxHi) + '] · ' + d1.rangePosPct + '%';
+    masterBadge = '📦 ' + sym + ': 1D БОКОВИК [' + fmtPriceV19_(d1.boxLo) + ' – ' + fmtPriceV19_(d1.boxHi) + '] · ' + d1.rangePosPct + '%';
     masterBg = '#E0E7FF'; masterFc = '#3730A3';
   } else if (htfDir === 'NONE') {
     masterCode = 'CHOP';
@@ -2364,7 +2499,7 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     masterFc = (htfDir === 'LONG') ? '#166534' : '#991B1B';
   } else if (inHtfPoi) {
     masterCode = 'IN_HTF_POI_WAIT_LTF';
-    masterBadge = '🎯 ' + labelSym + ' В ЗОНЕ HTF POI (' + htfDir + ') — ЖДЁМ СЛОМ 1H/15m';
+    masterBadge = '🎯 ' + sym + ' В ЗОНЕ HTF POI (' + htfDir + ') — ЖДЁМ СЛОМ 1H/15m';
     masterBg = (htfDir === 'LONG') ? '#DCFCE7' : '#FEE2E2';
     masterFc = (htfDir === 'LONG') ? '#166534' : '#991B1B';
   } else if (h4.dir === htfDir) {
@@ -2379,24 +2514,31 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
 
   const d1Short = d1IsRange ? ('БОКОВИК[' + fmtPriceV19_(d1.boxLo) + '–' + fmtPriceV19_(d1.boxHi) + ']') : (d1.dir + '(' + d1.retracePct + '%)');
   const h4Short = h4.isRange ? 'БОКОВИК' : (h4FakeBos ? 'FAKE BOS' : (h4.dir + '(' + h4.retracePct + '%)'));
-  const shortCtx = labelSym + ' LuxAlgo: 1D ' + d1Short + ' · 4H ' + h4Short;
+  const shortCtx = sym + ' LuxAlgo: 1D ' + d1Short + ' · 4H ' + h4Short;
   const freshBosTfs = [w1, d1, h4, h1, m15].filter(r => r.isFreshBos);
   const freshBosBadge = freshBosTfs.length
     ? ('🔥 Свежий BOS: ' + freshBosTfs.map(r => r.label + ' ' + (r.freshBosDir === 'LONG' ? '↑' : '↓') + ' @ ' + fmtPriceV19_(r.freshBosLvl)).join(', '))
     : '';
 
-  // Понятные подписи на простом русском языке (без технического жаргона)
+  // Понятные подписи на простом русском языке + запас хода против старшего тренда до HTF POI
   const dirWordRu = (d) => d === 'LONG' ? 'вверх' : (d === 'SHORT' ? 'вниз' : 'вбок');
+  const roomW1 = computeCounterTrendRoomV19_(w1, livePrice);
+  const roomD1 = computeCounterTrendRoomV19_(d1, livePrice);
+  const roomH4 = computeCounterTrendRoomV19_(h4, livePrice);
+  const withRoom = (head, room) => (room && room.text) ? (head + '\n' + room.text) : head;
+
   w1.roleHuman = w1.isRange
     ? ('📦 Неделя в боковике (' + w1.rangePosPct + '% от низа)')
     : (w1.dir === 'NONE' ? 'Нет данных' : ('Недельный фон: идёт ' + dirWordRu(w1.dir) + ' (откат ' + w1.retracePct + '%)'));
 
   if (d1IsRange) {
-    d1.roleHuman = '📦 День в боковике уже ' + d1.boxAge + ' дн. (ждём выход из границ)';
+    d1.ctRoom = roomD1;
+    d1.roleHuman = withRoom('📦 День в боковике ' + d1.boxAge + ' дн. (ждём выход)', roomD1);
   } else if (d1.dir === 'NONE') {
     d1.roleHuman = 'Нет чёткого дневного тренда';
   } else if (w1.dir !== 'NONE' && !w1.isRange && d1.dir !== w1.dir) {
-    d1.roleHuman = '⚠️ День идёт против недели (коррекция)';
+    d1.ctRoom = roomW1;
+    d1.roleHuman = withRoom('⚠️ День идёт против недели (коррекция)', roomW1);
   } else {
     d1.roleHuman = d1.inPoi
       ? ('✅ Главный тренд ' + dirWordRu(d1.dir) + ' — цена в зоне отката!')
@@ -2404,17 +2546,23 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   }
 
   if (d1IsRange) {
-    h4.roleHuman = h4.isRange ? '📦 4H тоже в боковике внутри дня' : ('📦 Локальная волна ' + dirWordRu(h4.dir) + ' внутри дневного боковика');
+    h4.ctRoom = roomD1;
+    h4.roleHuman = h4.isRange
+      ? '📦 4H тоже в боковике внутри дня'
+      : withRoom('📦 Локальная волна ' + dirWordRu(h4.dir) + ' внутри 1D', roomD1);
   } else if (h4.isRange) {
     h4.roleHuman = '📦 4H в боковике (' + h4.boxAge + ' св.) — ждём выход ' + dirWordRu(d1.dir);
   } else if (h4.dir === 'NONE') {
     h4.roleHuman = 'Нет чёткого 4H тренда';
   } else if (h4FakeBos) {
-    h4.roleHuman = '⚠️ Откат против дневного тренда (риск ложного пробоя)';
+    h4.ctRoom = roomD1;
+    h4.roleHuman = withRoom('⚠️ Откат 4H против дня (риск ложн. пробоя)', roomD1);
   } else if (d1.dir !== 'NONE' && h4.dir !== d1.dir) {
-    h4.roleHuman = '⚠️ 4H идёт против дня (ждём разворот)';
+    h4.ctRoom = roomD1;
+    h4.roleHuman = withRoom('⚠️ 4H идёт против дня (ждём разворот)', roomD1);
   } else if (h4SubFakeBos) {
-    h4.roleHuman = '⚠️ 4H совпадает с днём, но внутри идёт коррекция (' + h4.retracePct + '%)';
+    h4.ctRoom = roomH4;
+    h4.roleHuman = withRoom('⚠️ 4H по дню, но внутри коррекция (' + h4.retracePct + '%)', roomH4);
   } else {
     h4.roleHuman = h4.inPoi ? '✅ 4H совпадает с днём — цена в зоне отката!' : ('✅ 4H совпадает с днём (откат ' + h4.retracePct + '%)');
   }
@@ -2423,15 +2571,31 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     h1.roleHuman = h1.isRange ? '📦 1H в боковике' : ('📦 Локально ' + dirWordRu(h1.dir) + ' внутри дневного боковика');
     m15.roleHuman = m15.isRange ? '📦 15m в боковике (шум)' : ('📦 Микро-движение ' + dirWordRu(m15.dir) + ' внутри боковика');
   } else if (!inHtfPoi) {
-    h1.roleHuman = h1FakeBos ? ('⏸ Идёт против старшего тренда (ждём зону на 1D/4H)') : '⏸ Ждём откат цены в зону 1D/4H';
-    m15.roleHuman = '⏸ Ждём откат в зону 1D/4H (сейчас шум)';
+    const h4Synced = (!h4.isRange && h4.dir !== 'NONE' && h4.dir === htfDir && roomH4 && roomH4.shortText);
+    const d1HasRoom = (roomD1 && roomD1.shortText);
+    const htfPrimaryRoom = h4Synced ? roomH4 : (d1HasRoom ? roomD1 : null);
+    h1.ctRoom = htfPrimaryRoom;
+    m15.ctRoom = htfPrimaryRoom;
+    if (h1FakeBos) {
+      const lines = ['⏸ 1H против старшего (ждём 1D/4H)'];
+      if (h4Synced) lines.push(roomH4.shortText);
+      if (d1HasRoom) lines.push(roomD1.shortText);
+      h1.roleHuman = lines.join('\n');
+    } else {
+      h1.roleHuman = (htfPrimaryRoom && htfPrimaryRoom.shortText)
+        ? ('⏸ Ждём откат цены в зону 1D/4H\n' + htfPrimaryRoom.shortText)
+        : '⏸ Ждём откат цены в зону 1D/4H';
+    }
+    m15.roleHuman = (htfPrimaryRoom && htfPrimaryRoom.shortText)
+      ? ('⏸ Ждём откат в зону 1D/4H (шум)\n' + htfPrimaryRoom.shortText)
+      : '⏸ Ждём откат в зону 1D/4H (сейчас шум)';
   } else {
     h1.roleHuman = h1.isRange ? '📦 1H в боковике — ждём выход' : ((h1.dir === htfDir || h1.subDir === htfDir) ? ('✅ 1H подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 1H ' + dirWordRu(htfDir)));
     m15.roleHuman = m15.isRange ? '📦 15m в боковике — ждём выход' : ((m15.dir === htfDir || m15.minorDir === htfDir) ? ('✅ 15m подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 15m ' + dirWordRu(htfDir)));
   }
 
   let masterHuman = '⚪ Нет чёткого тренда';
-  if (d1IsRange) masterHuman = '📦 ' + labelSym + ': Дневной боковик (' + d1.rangePosPct + '% от низа)';
+  if (d1IsRange) masterHuman = '📦 ' + sym + ': Дневной боковик (' + d1.rangePosPct + '% от низа)';
   else if (h4FakeBos) masterHuman = '⚠️ 4H откатывает против дневного тренда (' + d1.dir + ')';
   else if (inHtfPoi && ltfStatus === 'ACTIVE_CONFIRMED') masterHuman = (htfDir === 'LONG' ? '🟢 ' : '🔴 ') + 'Все таймфреймы смотрят ' + dirWordRu(htfDir) + ' и цена в зоне!';
   else if (inHtfPoi) masterHuman = '🎯 Цена в старшей зоне (' + htfDir + ') — ждём подтверждение на 1H/15m';
@@ -2446,6 +2610,7 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   else if (ltfStatus === 'ACTIVE_WAIT_CHOCH') ltfHuman = '⏳ Цена в зоне — ждём слом на 1H/15m ' + dirWordRu(htfDir);
 
   return {
+    symLabel: sym,
     htfDir: htfDir,
     inHtfPoi: inHtfPoi,
     h4FakeBos: h4FakeBos,
@@ -2461,7 +2626,38 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     masterFc: masterFc,
     shortCtx: shortCtx,
     freshBosTfs: freshBosTfs,
-    freshBosBadge: freshBosBadge,
+    freshBosBadge: freshBosBadge
+  };
+}
+
+function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
+  const labelSym = symLabel ? String(symLabel).toUpperCase() : 'BTC';
+  const h4Swing = Math.max(3, Math.min(10, cfg.swingLen || 5));
+  const specs = [
+    { tf: '1w',  label: '1W',  layer: 'StructPro 3/2 · 1.5×ATR',  swingLen: 5,       internalLen: 3,  minorLen: 2, fibMin: 50, fibMax: 79, strictL: 3, strictR: 2, minSwingAtr: 1.5, minClosePenAtr: 0.35, staleExtBars: 8,  staleBosBars: 12, boxWin: 16, freshBosBars: 1 },
+    { tf: '1d',  label: '1D',  layer: 'StructPro 4/3 · 2.0×ATR',  swingLen: 20,      internalLen: 10, minorLen: 3, fibMin: 50, fibMax: 85, strictL: 4, strictR: 3, minSwingAtr: 2.0, minClosePenAtr: 0.35, staleExtBars: 10, staleBosBars: 14, boxWin: 20, freshBosBars: 1 },
+    { tf: '4h',  label: '4H',  layer: 'StructPro 5/3 · 2.0×ATR',  swingLen: h4Swing, internalLen: 3,  minorLen: 2, fibMin: 62, fibMax: 82, strictL: 5, strictR: 3, minSwingAtr: 2.0, minClosePenAtr: 0.35, staleExtBars: 18, staleBosBars: 26, boxWin: 28, freshBosBars: 2 },
+    { tf: '1h',  label: '1H',  layer: 'StructPro 4/3 · 2.0×ATR',  swingLen: 10,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictL: 4, strictR: 3, minSwingAtr: 2.0, minClosePenAtr: 0.35, staleExtBars: 16, staleBosBars: 24, boxWin: 28, freshBosBars: 2 },
+    { tf: '15m', label: '15m', layer: 'StructPro 3/2 · 2.0×ATR',  swingLen: 20,      internalLen: 5,  minorLen: 3, fibMin: 50, fibMax: 65, strictL: 3, strictR: 2, minSwingAtr: 2.0, minClosePenAtr: 0.35, staleExtBars: 12, staleBosBars: 20, boxWin: 24, freshBosBars: 3 }
+  ];
+  const byTf = {};
+  specs.forEach(sp => {
+    byTf[sp.tf] = analyzeSmcTfV19_(barsByTf[sp.tf] || [], livePrice, {
+      tf: sp.tf, swingLen: sp.swingLen, internalLen: sp.internalLen, minorLen: sp.minorLen,
+      poiFibMin: sp.fibMin, poiFibMax: sp.fibMax,
+      enableRangeDetect: true, strictL: sp.strictL, strictR: sp.strictR, minSwingAtr: sp.minSwingAtr,
+      minClosePenAtr: sp.minClosePenAtr,
+      staleExtBars: sp.staleExtBars, staleBosBars: sp.staleBosBars, boxWin: sp.boxWin,
+      freshBosBars: sp.freshBosBars
+    });
+    byTf[sp.tf].label = sp.label;
+    byTf[sp.tf].layer = sp.layer;
+  });
+
+  const w1 = byTf['1w'], d1 = byTf['1d'], h4 = byTf['4h'], h1 = byTf['1h'], m15 = byTf['15m'];
+  const summary = populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym);
+
+  return Object.assign({}, summary, {
     liq1d: (function() {
       const b1d = barsByTf['1d'] || [];
       let intraH = 0, intraL = 0, intraCloseH = 0, intraCloseL = 0;
@@ -2495,7 +2691,7 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     liq4h: analyzeLiquidityTfV19_(barsByTf['4h'] || [], livePrice, { tf: '4h', pivotLR: 3, lookbackBars: 8, includePrevBar: false }),
     rows: [w1, d1, h4, h1, m15],
     byTf: byTf
-  };
+  });
 }
 
 function fetchSymbolMtfChainV19_(sym, livePrice, cfg) {
@@ -3124,7 +3320,7 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
       ['bold', 'bold', 'bold', 'bold', 'bold', 'normal', 'normal']
     ]);
 
-  const widths = [118, 128, 225, 220, 235, 220, 255];
+  const widths = [118, 128, 225, 220, 235, 220, 285];
   for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
   sh.setRowHeight(1, 32);
   sh.setRowHeight(2, 26);
@@ -3132,7 +3328,7 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   sh.setRowHeight(4, 36);
   sh.setRowHeight(5, 26);
   sh.setRowHeight(6, 30);
-  sh.setRowHeights(tfStartRow, 5, 44);
+  sh.setRowHeights(tfStartRow, 5, 56);
   sh.setRowHeight(luxHdrRow, 26);
   sh.setRowHeights(luxHdrRow + 1, 3, 36);
   sh.setFrozenRows(2);
@@ -3802,36 +3998,9 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
   newRows.forEach(r => { if (r && r.tf) newByTf[r.tf] = r; });
   out.byTf = newByTf;
 
-  // Синхронизируем сводные поля (inHtfPoi, h4FakeBos, ltfStatus, masterCode) по обновлённым строкам
-  const w1 = newByTf['1w'], d1 = newByTf['1d'], h4 = newByTf['4h'], h1 = newByTf['1h'], m15 = newByTf['15m'];
-  if (d1 && h4) {
-    const d1IsRange = Boolean(d1.isRange);
-    const htfDir = d1IsRange ? 'RANGE' : ((d1.dir !== 'NONE') ? d1.dir : (w1 ? w1.dir : 'NONE'));
-    let h4FakeBos = false;
-    if (!d1IsRange && !h4.isRange && d1.dir !== 'NONE' && h4.dir !== 'NONE' && h4.dir !== d1.dir) {
-      if (d1.retracePct < 50 || !(h4.hasDisp && h4.hasFvg)) h4FakeBos = true;
-    }
-    let inHtfPoi = (!d1IsRange) && Boolean(d1.inPoi || h4.inPoi);
-    if (h4FakeBos && !d1.inPoi) inHtfPoi = false;
-    out.htfDir = htfDir;
-    out.h4FakeBos = h4FakeBos;
-    out.inHtfPoi = inHtfPoi;
-    let ltfStatus = 'INACTIVE_OUTSIDE_POI';
-    if (d1IsRange) ltfStatus = 'RANGE_MODE';
-    else if (inHtfPoi && h1 && m15) {
-      const h1Al = (!h1.isRange) && (h1.dir === htfDir || h1.subDir === htfDir);
-      const m15Al = (!m15.isRange) && (m15.dir === htfDir || m15.minorDir === htfDir);
-      ltfStatus = (h1Al && m15Al) ? 'ACTIVE_CONFIRMED' : ((h1Al || m15Al) ? 'ACTIVE_PARTIAL' : 'ACTIVE_WAIT_CHOCH');
-    }
-    out.ltfStatus = ltfStatus;
-    if (d1IsRange) out.masterCode = 'RANGE_1D';
-    else if (htfDir === 'NONE') out.masterCode = 'CHOP';
-    else if (h4FakeBos) out.masterCode = 'FAKE_BOS_4H';
-    else if (inHtfPoi && ltfStatus === 'ACTIVE_CONFIRMED') out.masterCode = 'FULL_SYNC_POI';
-    else if (inHtfPoi) out.masterCode = 'IN_HTF_POI_WAIT_LTF';
-    else if (h4.dir === htfDir) out.masterCode = 'SYNC_OUTSIDE_POI';
-    else out.masterCode = 'MIXED';
-  }
+  // Полная 100% синхронизация ролей, roleHuman, ctRoom и сводных полей через единый helper
+  const summary = populateMtfRolesAndRoomV19_(newByTf, lp, mtf.symLabel || 'BTC');
+  if (summary) Object.assign(out, summary);
   return out;
 }
 
@@ -3948,7 +4117,7 @@ function ensureManualTabV19_(ss, forceStyle) {
       sh.getRange('B2').setDataValidation(symRule);
     }
 
-    const widths = [118, 128, 225, 220, 235, 220, 255];
+    const widths = [118, 128, 225, 220, 235, 220, 285];
     for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
     sh.setRowHeight(1, 32);
     sh.setRowHeight(2, 30);
@@ -3958,7 +4127,7 @@ function ensureManualTabV19_(ss, forceStyle) {
     sh.setRowHeight(13, 26);
     sh.setRowHeight(14, 34);
     sh.setRowHeight(15, 30);
-    sh.setRowHeights(16, 5, 44);
+    sh.setRowHeights(16, 5, 56);
     sh.setFrozenRows(2);
 
     try {
@@ -4179,6 +4348,8 @@ function renderManualCardV19_(sh, card, nowStr) {
     mtfWeights.push(f.weights);
   }
   sh.getRange(16, 1, 5, MANUAL_COLS_V19).setValues(mtfVals).setBackgrounds(mtfBgs).setFontColors(mtfFcs).setFontWeights(mtfWeights);
+  sh.setColumnWidth(7, 285);
+  sh.setRowHeights(16, 5, 56);
 }
 
 function runManualCheckV19_(ss, sh, silent, override) {

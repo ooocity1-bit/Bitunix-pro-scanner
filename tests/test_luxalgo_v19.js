@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 73;
+const TOTAL = 76;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2198,6 +2198,95 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   // Проверка отсутствия искусственного потолка 10000 в readSettingsV19_
   assert(!code.includes('Math.min(10000'), 'В readSettingsV19_ не должно оставаться искусственного потолка 10000 на maxScanPairs');
   pass('POI firstSeen timestamp persistence, new-impulse history logging & zero maxScanPairs cap verified');
+}
+
+// Тест 74: Walk-forward 0.00% zero-repainting (extractStrictSwingsV19_ + runStrictBosCheckV19_ + runLuxAlgoLegV19_)
+{
+  const bars = buildBarsFromPivots([100, 128, 114, 152, 134, 146, 122, 138, 108, 130, 118, 155, 136, 162], 7, 1.1);
+  let prevSw = null, prevStrict = null, prevLux = null;
+  let swRepaints = 0, strictRepaints = 0, luxRepaints = 0, steps = 0;
+  for (let t = 35; t < bars.length; t++) {
+    const slice = bars.slice(0, t + 1);
+    const atr = ctx.calcAtr14V19_(slice);
+    const sw = ctx.extractStrictSwingsV19_(slice, 5, 3, 2.0, atr);
+    const sb = ctx.runStrictBosCheckV19_(slice, sw, atr, { strictR: 3, minClosePenAtr: 0.35 });
+    const lx = ctx.runLuxAlgoLegV19_(slice, 5, atr);
+    if (prevSw) {
+      steps++;
+      for (let k = 0; k < prevSw.length - 1; k++) {
+        if (!sw[k] || sw[k].i !== prevSw[k].i || sw[k].t !== prevSw[k].t || sw[k].p !== prevSw[k].p) {
+          swRepaints++;
+          break;
+        }
+      }
+      if (prevStrict.lastTagIdx >= 0 && sb.lastTagIdx !== t) {
+        if (sb.lastTagIdx !== prevStrict.lastTagIdx || sb.lastTag !== prevStrict.lastTag || sb.dir !== prevStrict.dir) {
+          strictRepaints++;
+        }
+      }
+      if (prevLux.lastTagIdx >= 0 && lx.lastTagIdx !== t) {
+        if (lx.lastTagIdx !== prevLux.lastTagIdx || lx.lastTag !== prevLux.lastTag || lx.dir !== prevLux.dir) {
+          luxRepaints++;
+        }
+      }
+    }
+    prevSw = sw; prevStrict = sb; prevLux = lx;
+  }
+  assert(steps >= 40, 'Недостаточно шагов walk-forward: ' + steps);
+  assert.strictEqual(swRepaints, 0, 'extractStrictSwingsV19_ не должен перерисовывать историю!');
+  assert.strictEqual(strictRepaints, 0, 'runStrictBosCheckV19_ не должен перерисовывать историю!');
+  assert.strictEqual(luxRepaints, 0, 'runLuxAlgoLegV19_ не должен перерисовывать историю!');
+  pass('Walk-forward 0.00% zero-repainting across strict swings, Strict BOS & LuxAlgo BOS verified (' + steps + ' steps)');
+}
+
+// Тест 75: 100% паритет recomputeMtfForLivePriceV19_ с buildBtcMtfChainV19_ (dir/isRange/inPoi/masterCode/liq1d.swept)
+{
+  const bars1d = buildBarsFromPivots([100, 120, 108, 136, 122, 130, 124, 132, 125, 131], 8, 1.0);
+  const bars4h = buildBarsFromPivots([115, 132, 122, 140, 128, 134], 10, 0.9);
+  const bars1h = buildBarsFromPivots([126, 135, 129, 138, 131, 134], 10, 0.6);
+  const bars15m = buildBarsFromPivots([131, 136, 132, 137, 133, 134], 10, 0.4);
+  const baseLp = 134;
+  const baseChain = ctx.buildBtcMtfChainV19_(bars1d, bars4h, bars1h, bars15m, baseLp, { poiFibMin: 50, poiFibMax: 88 });
+  for (const mult of [0.92, 0.97, 1.03, 1.08]) {
+    const lp = Number((baseLp * mult).toFixed(4));
+    const fresh = ctx.buildBtcMtfChainV19_(bars1d, bars4h, bars1h, bars15m, lp, { poiFibMin: 50, poiFibMax: 88 });
+    const recomp = ctx.recomputeMtfForLivePriceV19_(JSON.parse(JSON.stringify(baseChain)), lp);
+    assert.strictEqual(recomp.masterCode, fresh.masterCode, 'masterCode mismatch при lp=' + lp);
+    assert.strictEqual(recomp.htfDir, fresh.htfDir, 'htfDir mismatch при lp=' + lp);
+    assert.strictEqual(!!recomp.inHtfPoi, !!fresh.inHtfPoi, 'inHtfPoi mismatch при lp=' + lp);
+    assert.strictEqual(recomp.ltfStatus, fresh.ltfStatus, 'ltfStatus mismatch при lp=' + lp);
+    for (const k of ['1w', '1d', '4h', '1h', '15m']) {
+      assert.strictEqual(recomp.byTf[k].dir, fresh.byTf[k].dir, 'TF ' + k + ' dir mismatch при lp=' + lp);
+      assert.strictEqual(!!recomp.byTf[k].isRange, !!fresh.byTf[k].isRange, 'TF ' + k + ' isRange mismatch при lp=' + lp);
+      assert.strictEqual(!!recomp.byTf[k].inPoi, !!fresh.byTf[k].inPoi, 'TF ' + k + ' inPoi mismatch при lp=' + lp);
+      assert.strictEqual(recomp.byTf[k].status, fresh.byTf[k].status, 'TF ' + k + ' status mismatch при lp=' + lp);
+    }
+    const fSw = (fresh.liq1d && fresh.liq1d.swept ? fresh.liq1d.swept : []).map(x => x.label + '@' + x.lvl).join(',');
+    const rSw = (recomp.liq1d && recomp.liq1d.swept ? recomp.liq1d.swept : []).map(x => x.label + '@' + x.lvl).join(',');
+    assert.strictEqual(rSw, fSw, 'liq1d.swept mismatch при lp=' + lp);
+  }
+  pass('recomputeMtfForLivePriceV19_ 100% cache parity with buildBtcMtfChainV19_ verified');
+}
+
+// Тест 76: Микроцены fmtPriceV19_, гарды cfg=undefined / impRange=0 / livePrice=0, и граничное округление 88.1% > 88%
+{
+  const microStr = ctx.fmtPriceV19_(1.23e-8);
+  assert(microStr.includes('123') && Number(microStr) > 0, 'Микроцена 1.23e-8 не должна обнуляться: ' + microStr);
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 160], 8, 0.8);
+  const stNoCfg = ctx.extract4hStructureStateV19_(bars, undefined);
+  assert(stNoCfg && stNoCfg.st, 'extract4hStructureStateV19_ не должен падать без cfg');
+  const evNoCfg = ctx.evaluateLivePoiFromStateV19_(stNoCfg, 145, undefined);
+  assert(evNoCfg && evNoCfg.status, 'evaluateLivePoiFromStateV19_ не должен падать без cfg');
+  const evBadPrice = ctx.evaluateLivePoiFromStateV19_(stNoCfg, 0, { poiFibMin: 50, poiFibMax: 88 });
+  assert.strictEqual(evBadPrice.status, 'NO_DATA', 'Невалидная livePrice=0 должна безопасно возвращать NO_DATA');
+  const zeroImpSt = Object.assign({}, stNoCfg, { st: 'ACTIVE', dir: 'LONG', impHigh: 150, impLow: 150, invLvl: 140 });
+  const evZeroImp = ctx.evaluateLivePoiFromStateV19_(zeroImpSt, 150, { poiFibMin: 50, poiFibMax: 88 });
+  assert.strictEqual(evZeroImp.status, 'NO_DATA', 'Нулевой диапазон импульса impRange=0 должен безопасно возвращать NO_DATA');
+  const deepSt = { st: 'ACTIVE', dir: 'LONG', impLow: 100, impHigh: 200, invLvl: 100, eff: 0.5, atr: 2, obs: [], fvgs: [] };
+  const evDeep = ctx.evaluateLivePoiFromStateV19_(deepSt, 111.96, { poiFibMin: 50, poiFibMax: 88 });
+  assert.strictEqual(evDeep.status, 'STRUCT_WAIT_POI');
+  assert((evDeep.poiLabel || '').includes('88.1% > 88%'), 'Ожидалась метка 88.1% > 88%, получено: ' + evDeep.poiLabel);
+  pass('Micro-price fmtPriceV19_, undefined/zero-range guards & 88.1%>88% boundary rounding verified:', microStr);
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 79;
+const TOTAL = 84;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2378,6 +2378,115 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
     }
   }
   pass('recomputeMtfForLivePriceV19_ 100% cache parity on roleHuman, ctRoom, masterHuman & ltfHuman verified');
+}
+
+
+// Тест 80: 1W room-to-POI + 1D vs 1W ETHUSDT + отрицательный retracePct (beyondExtreme)
+{
+  const lp = 1577.1;
+  const byTf = {
+    '1w': { tf: '1w', label: '1W', dir: 'SHORT', isRange: false, inPoi: false, strongLvl: 2806.6, weakLvl: 1303.8, fibMin: 50, fibMax: 79, retracePct: 18, zone: 'Discount', obLo: 2626.4, obHi: 2806.6, fvgs: [{ lo: 2159.3, hi: 2173.0 }], atr: 350 },
+    '1d': { tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 1303.8, weakLvl: 1625.4, fibMin: 50, fibMax: 85, retracePct: 15, zone: 'Premium', obLo: 1303.8, obHi: 1414.4, fvgs: [], atr: 80, hasDisp: true, hasFvg: true },
+    '4h': { tf: '4h', label: '4H', dir: 'LONG', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1445.3, weakLvl: 1625.4, fibMin: 62, fibMax: 82, retracePct: 27, zone: 'Premium', obLo: 1445.3, obHi: 1507.9, fvgs: [{ lo: 1519.0, hi: 1520.8 }], atr: 30, hasDisp: true, hasFvg: true },
+    '1h': { tf: '1h', label: '1H', dir: 'SHORT', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1600, weakLvl: 1550, fibMin: 50, fibMax: 65, retracePct: 20, zone: 'Discount' },
+    '15m': { tf: '15m', label: '15m', dir: 'SHORT', minorDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1590, weakLvl: 1570, fibMin: 50, fibMax: 65, retracePct: 30, zone: 'Discount' }
+  };
+  const sum = ctx.populateMtfRolesAndRoomV19_(byTf, lp, 'ETHUSDT');
+  assert.strictEqual(sum.d1VsW1, true, 'Ожидался флаг d1VsW1=true для ETHUSDT');
+  assert(byTf['1w'].roleHuman.includes('Запас до 1W 50%: 2055.2 (+30.3%)'), '1W должен показывать запас до 1W 50%: ' + byTf['1w'].roleHuman);
+  assert(byTf['1d'].roleHuman.includes('Запас до 1W 50%: 2055.2 (+30.3%)'), '1D должен показывать запас до 1W 50%: ' + byTf['1d'].roleHuman);
+  // Отрицательный retracePct (новый экстремум за Weak)
+  const extRoom = ctx.computeCounterTrendRoomV19_({ tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 1300, weakLvl: 1600, fibMin: 50, fibMax: 85 }, 1650);
+  assert.strictEqual(extRoom.state, 'BEFORE_POI');
+  assert.strictEqual(extRoom.beyondExtreme, true, 'Ожидался beyondExtreme=true при цене выше Weak');
+  assert(extRoom.text.includes('(за Weak)'), 'Ожидалась пометка (за Weak): ' + extRoom.text);
+  pass('1W room-to-POI, d1VsW1 & beyondExtreme (negative retracePct) verified');
+}
+
+// Тест 81: buildManualCardDataV19_ Block 1 (строки 5, 7, 9 Fib, 10 OB/FVG)
+{
+  const lp = 1577.1;
+  const byTf = {
+    '1w': { tf: '1w', label: '1W', dir: 'SHORT', isRange: false, inPoi: false, strongLvl: 2806.6, weakLvl: 1303.8, fibMin: 50, fibMax: 79, retracePct: 18, zone: 'Discount', obLo: 2626.4, obHi: 2806.6, fvgs: [{ lo: 2159.3, hi: 2173.0 }], atr: 350 },
+    '1d': { tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 1303.8, weakLvl: 1625.4, fibMin: 50, fibMax: 85, retracePct: 15, zone: 'Premium', obLo: 1303.8, obHi: 1414.4, fvgs: [], atr: 80, hasDisp: true, hasFvg: true },
+    '4h': { tf: '4h', label: '4H', dir: 'LONG', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1445.3, weakLvl: 1625.4, fibMin: 62, fibMax: 82, retracePct: 27, zone: 'Premium', obLo: 1445.3, obHi: 1507.9, fvgs: [{ lo: 1519.0, hi: 1520.8 }], atr: 30, hasDisp: true, hasFvg: true },
+    '1h': { tf: '1h', label: '1H', dir: 'SHORT', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1600, weakLvl: 1550, fibMin: 50, fibMax: 65, retracePct: 20, zone: 'Discount' },
+    '15m': { tf: '15m', label: '15m', dir: 'SHORT', minorDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1590, weakLvl: 1570, fibMin: 50, fibMax: 65, retracePct: 30, zone: 'Discount' }
+  };
+  const mtf = Object.assign({ byTf, rows: ['1w','1d','4h','1h','15m'].map(k => byTf[k]) }, ctx.populateMtfRolesAndRoomV19_(byTf, lp, 'ETHUSDT'));
+  const pre = {
+    h4Res: {
+      status: 'STRUCT_WAIT_POI', dir: 'SHORT', inPoi: false, retracePct: 27,
+      impBoundsStr: '1445.3 – 1625.4', invLvl: 1445.3, distInvPct: 8.4, eff: 0.62,
+      oteZoneStr: '1535.3 – 1477.7', obZoneStr: '1445.3 – 1507.9', fvgZoneStr: '1519.0 – 1520.8',
+      hitOte: false, hitOb: false, hitFvg: false, reason: 'Откат против 1D'
+    },
+    mtf
+  };
+  const card = ctx.buildManualCardDataV19_('ETHUSDT', 'SHORT', { price: lp, chgPct: 1.2, bv24: 5e7, vol7Override: 1e9, precomputed: pre }, {}, { minEff: 0.35, poiFibMin: 50, poiFibMax: 88 }, {}, 'BTC LuxAlgo: —', null);
+  assert.strictEqual(card.cardRows.length, 8, 'В блоке 1 должно остаться ровно 8 строк');
+  assert(card.cardRows[0].exp.includes('До 1D 50%: 1464.6 (-7.1%)'), 'Row 5 без запаса 1D: ' + card.cardRows[0].exp);
+  assert(card.cardRows[2].exp.includes('1D против 1W: До 1W 50%: 2055.2 (+30.3%)'), 'Row 7 без запаса 1D≠1W: ' + card.cardRows[2].exp);
+  assert(card.cardRows[4].exp.includes('до края -2.7%') || card.cardRows[4].exp.includes('до края -2.6%'), 'Row 9 Fib без % дистанции: ' + card.cardRows[4].exp);
+  assert(card.cardRows[5].exp.includes('OB: до края') && card.cardRows[5].exp.includes('FVG: до края'), 'Row 10 OB/FVG без % дистанции: ' + card.cardRows[5].exp);
+  pass('buildManualCardDataV19_ Block 1 room-to-POI in rows 5, 7, 9, 10 verified');
+}
+
+// Тест 82: masterHuman и ltfHuman баннеры содержат запас хода и флаг 1D≠1W
+{
+  const lp = 1577.1;
+  const byTf = {
+    '1w': { tf: '1w', label: '1W', dir: 'SHORT', isRange: false, inPoi: false, strongLvl: 2806.6, weakLvl: 1303.8, fibMin: 50, fibMax: 79, retracePct: 18, zone: 'Discount', obLo: 2626.4, obHi: 2806.6, fvgs: [{ lo: 2159.3, hi: 2173.0 }], atr: 350 },
+    '1d': { tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 1303.8, weakLvl: 1625.4, fibMin: 50, fibMax: 85, retracePct: 15, zone: 'Premium', obLo: 1303.8, obHi: 1414.4, fvgs: [], atr: 80, hasDisp: true, hasFvg: true },
+    '4h': { tf: '4h', label: '4H', dir: 'LONG', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1445.3, weakLvl: 1625.4, fibMin: 62, fibMax: 82, retracePct: 27, zone: 'Premium', obLo: 1445.3, obHi: 1507.9, fvgs: [{ lo: 1519.0, hi: 1520.8 }], atr: 30, hasDisp: true, hasFvg: true },
+    '1h': { tf: '1h', label: '1H', dir: 'SHORT', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1600, weakLvl: 1550, fibMin: 50, fibMax: 65, retracePct: 20, zone: 'Discount' },
+    '15m': { tf: '15m', label: '15m', dir: 'SHORT', minorDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1590, weakLvl: 1570, fibMin: 50, fibMax: 65, retracePct: 30, zone: 'Discount' }
+  };
+  const sum = ctx.populateMtfRolesAndRoomV19_(byTf, lp, 'ETHUSDT');
+  assert(sum.masterHuman.includes('1D≠1W') && sum.masterHuman.includes('До 4H FVG: 1520.8 (-3.6%)') && sum.masterHuman.includes('До 1W 50%: 2055.2 (+30.3%)'), 'masterHuman без флага/запаса: ' + sum.masterHuman);
+  assert(sum.ltfHuman.includes('До 4H FVG: 1520.8 (-3.6%)') && sum.ltfHuman.includes('1W 50%: 2055.2 (+30.3%)'), 'ltfHuman без запаса: ' + sum.ltfHuman);
+  pass('masterHuman & ltfHuman banners room-to-POI and 1D≠1W flag verified');
+}
+
+// Тест 83: Восстановление устаревшего кэша (mixed-case byTf, без label/ctRoom/roleHuman)
+{
+  const stale = {
+    priceUsed: 1550,
+    byTf: {
+      '1W': { tf: '1W', dir: 'SHORT', biasDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 2806.6, weakLvl: 1303.8, fibMin: 50, fibMax: 79, atr: 350 },
+      '1D': { tf: '1D', dir: 'LONG', biasDir: 'LONG', isRange: false, inPoi: false, strongLvl: 1303.8, weakLvl: 1625.4, fibMin: 50, fibMax: 85, atr: 80 },
+      '4H': { tf: '4H', dir: 'LONG', biasDir: 'LONG', isRange: false, inPoi: false, strongLvl: 1445.3, weakLvl: 1625.4, fibMin: 62, fibMax: 82, atr: 30 },
+      '1H': { tf: '1H', dir: 'SHORT', biasDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1600, weakLvl: 1550, fibMin: 50, fibMax: 65, atr: 15 },
+      '15M': { tf: '15M', dir: 'SHORT', biasDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1590, weakLvl: 1570, fibMin: 50, fibMax: 65, atr: 8 }
+    },
+    rows: []
+  };
+  const rec = ctx.recomputeMtfForLivePriceV19_(stale, 1577.1);
+  assert(rec.byTf['1w'] && rec.byTf['1w'].label === '1W', 'Ожидалась нормализация ключа 1w и label 1W');
+  assert(rec.byTf['1d'].ctRoom && rec.byTf['1d'].ctRoom.state === 'BEFORE_POI', 'Ожидалось восстановление ctRoom на 1D');
+  assert(rec.byTf['1w'].roleHuman.includes('Запас до 1W 50%: 2055.2 (+30.3%)'), 'Ожидалось восстановление 1W roleHuman');
+  assert(rec.masterHuman && rec.masterHuman.includes('1D≠1W'), 'Ожидалось восстановление masterHuman');
+  pass('Stale pre-deploy cache recovery (mixed-case byTf & missing label/ctRoom) verified');
+}
+
+// Тест 84: Кириллический аудит нулевых торговых сигналов + 7 вкладок в KEEP_TABS_V19
+{
+  const lp = 1577.1;
+  const byTf = {
+    '1w': { tf: '1w', label: '1W', dir: 'SHORT', isRange: false, inPoi: false, strongLvl: 2806.6, weakLvl: 1303.8, fibMin: 50, fibMax: 79, retracePct: 18, zone: 'Discount', obLo: 2626.4, obHi: 2806.6, fvgs: [{ lo: 2159.3, hi: 2173.0 }], atr: 350 },
+    '1d': { tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 1303.8, weakLvl: 1625.4, fibMin: 50, fibMax: 85, retracePct: 15, zone: 'Premium', obLo: 1303.8, obHi: 1414.4, fvgs: [], atr: 80, hasDisp: true, hasFvg: true },
+    '4h': { tf: '4h', label: '4H', dir: 'LONG', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1445.3, weakLvl: 1625.4, fibMin: 62, fibMax: 82, retracePct: 27, zone: 'Premium', obLo: 1445.3, obHi: 1507.9, fvgs: [{ lo: 1519.0, hi: 1520.8 }], atr: 30, hasDisp: true, hasFvg: true },
+    '1h': { tf: '1h', label: '1H', dir: 'SHORT', subDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1600, weakLvl: 1550, fibMin: 50, fibMax: 65, retracePct: 20, zone: 'Discount' },
+    '15m': { tf: '15m', label: '15m', dir: 'SHORT', minorDir: 'SHORT', isRange: false, inPoi: false, strongLvl: 1590, weakLvl: 1570, fibMin: 50, fibMax: 65, retracePct: 30, zone: 'Discount' }
+  };
+  const sum = ctx.populateMtfRolesAndRoomV19_(byTf, lp, 'ETHUSDT');
+  const forbidden = /(tvx|твх|стоп-лосс|тейк-профит|точка входа|покупай|продавай|сигнал|stop-loss|take-profit|entry point)/i;
+  const allTexts = [sum.masterHuman, sum.ltfHuman, ...['1w','1d','4h','1h','15m'].map(k => byTf[k].roleHuman || '')];
+  for (const t of allTexts) {
+    assert(!forbidden.test(t), 'Запрещённое слово в тексте: ' + t);
+  }
+  assert.strictEqual(vm.runInContext('KEEP_TABS_V19.length', ctx), 7, 'В KEEP_TABS_V19 должно быть ровно 7 вкладок (одна вкладка ИСТОРИЯ POI)');
+  pass('Zero-signal Cyrillic audit & 7-tab single-history invariant verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

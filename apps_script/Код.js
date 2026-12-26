@@ -2222,6 +2222,32 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
  * Чистый расчёт запаса хода против старшего тренда (HTF) до его ближайшей зоны интереса (POI)
  * и потолка слома структуры (Strong). Без торговых сигналов — чистая геометрия LuxAlgo + Fib + OB/FVG.
  */
+function parseZoneRangeV19_(str) {
+  if (!str || typeof str !== 'string') return null;
+  const cleaned = str.replace(/^[A-Za-zА-Яа-я0-9 ]+:\s*/, '').trim();
+  const m = cleaned.match(/([0-9]+(?:\.[0-9]+)?)\s*[–—-]\s*([0-9]+(?:\.[0-9]+)?)/);
+  if (!m) return null;
+  const a = Number(m[1]), b = Number(m[2]);
+  if (!(isFinite(a) && isFinite(b) && a > 0 && b > 0)) return null;
+  return { lo: Math.min(a, b), hi: Math.max(a, b) };
+}
+
+function fmtZoneWithDistV19_(baseStr, livePrice, alreadyInside) {
+  if (!baseStr || baseStr === '—' || baseStr === 'Нет') return '';
+  const lp = Number(livePrice);
+  if (!(isFinite(lp) && lp > 0)) return '';
+  const rng = parseZoneRangeV19_(baseStr);
+  if (!rng) return '';
+  if (alreadyInside || (lp >= rng.lo && lp <= rng.hi)) return 'цена внутри';
+  const distLo = Math.abs(rng.lo - lp);
+  const distHi = Math.abs(rng.hi - lp);
+  const edge = distLo <= distHi ? rng.lo : rng.hi;
+  const p = ((edge - lp) / lp) * 100;
+  const r = Math.abs(p) < 0.05 ? 0 : p;
+  const sign = r > 0 ? '+' : (r < 0 ? '-' : '');
+  return 'до края ' + sign + Math.abs(r).toFixed(1) + '%';
+}
+
 function computeCounterTrendRoomV19_(htfRow, livePrice) {
   const lp = Number(livePrice);
   if (!htfRow || typeof htfRow !== 'object' || !(isFinite(lp) && lp > 0)) {
@@ -2257,14 +2283,19 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
   if (!(impRange > 0)) return { state: 'NONE', text: '', shortText: '' };
 
   const isLong = (dir === 'LONG');
-  const fibMin = Number(htfRow.fibMin) || 50;
-  const fibMax = Number(htfRow.fibMax) || 85;
+  const rawFibMin = Number(htfRow.fibMin) || 50;
+  const rawFibMax = Number(htfRow.fibMax) || 85;
+  const fibMin = Math.min(rawFibMin, rawFibMax);
+  const fibMax = Math.max(rawFibMin, rawFibMax);
   const fibMinLvl = isLong ? (impHi - (fibMin / 100) * impRange) : (impLo + (fibMin / 100) * impRange);
   const fibMaxLvl = isLong ? (impHi - (fibMax / 100) * impRange) : (impLo + (fibMax / 100) * impRange);
   const strongPct = Number((((strong - lp) / lp) * 100).toFixed(1));
+  const weakPct = Number((((weak - lp) / lp) * 100).toFixed(1));
+  const rawRetrace = isLong ? (((impHi - lp) / impRange) * 100) : (((lp - impLo) / impRange) * 100);
+  const beyondExtreme = Boolean(rawRetrace < 0 || (isFinite(Number(htfRow.retracePct)) && Number(htfRow.retracePct) < 0));
   const retracePct = isFinite(Number(htfRow.retracePct))
     ? Number(htfRow.retracePct)
-    : Math.round(isLong ? (((impHi - lp) / impRange) * 100) : (((lp - impLo) / impRange) * 100));
+    : Math.round(rawRetrace);
 
   // 1. Слом HTF уже пробит
   if ((isLong && lp <= strong) || (!isLong && lp >= strong)) {
@@ -2305,7 +2336,7 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
   if (isAhead(fibMinLvl)) cands.push({ label: fibMin + '%', lvl: fibMinLvl });
 
   let obEdge = null;
-  if (htfRow.obLo != null && htfRow.obHi != null) {
+  if (htfRow.obLo != null && htfRow.obHi != null && isFinite(Number(htfRow.obLo)) && isFinite(Number(htfRow.obHi))) {
     const candOb = isLong ? Number(htfRow.obHi) : Number(htfRow.obLo);
     if (isAhead(candOb)) {
       obEdge = candOb;
@@ -2319,6 +2350,7 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
     const fvgAhead = [];
     for (let i = 0; i < htfRow.fvgs.length; i++) {
       const f = htfRow.fvgs[i];
+      if (!f || f.lo == null || f.hi == null) continue;
       const edge = isLong ? Number(f.hi) : Number(f.lo);
       if (isAhead(edge)) {
         const rF = retOf(edge);
@@ -2346,14 +2378,17 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
   const nearPct = Number((((nearest.lvl - lp) / lp) * 100).toFixed(1));
   const ceilPct = Number((((ceilLvl - lp) / lp) * 100).toFixed(1));
   const atr = Number(htfRow.atr || 0);
-  const nearAtr = atr > 0 ? Number((Math.abs(nearest.lvl - lp) / atr).toFixed(2)) : null;
-  const line1 = 'Запас до ' + tfLbl + ' ' + nearest.label + ': ' + fmtPriceV19_(nearest.lvl) + ' (' + fmtPct(nearest.lvl) + ')';
+  const nearAtr = (isFinite(atr) && atr > 0) ? Number((Math.abs(nearest.lvl - lp) / atr).toFixed(2)) : null;
+  const extTag = beyondExtreme ? ' (за Weak)' : '';
+  const line1 = 'Запас до ' + tfLbl + ' ' + nearest.label + ': ' + fmtPriceV19_(nearest.lvl) + ' (' + fmtPct(nearest.lvl) + ')' + extTag;
   const line2 = ceilLbl + ': ' + fmtPriceV19_(ceilLvl) + ' (' + fmtPct(ceilLvl) + ') · слом ' + fmtPct(strong);
   const shortText = 'До ' + tfLbl + ' ' + nearest.label + ': ' + fmtPriceV19_(nearest.lvl) + ' (' + fmtPct(nearest.lvl) + ')';
   return {
     state: 'BEFORE_POI', tf: tfLbl,
+    beyondExtreme: beyondExtreme,
     nearestLabel: nearest.label, nearestLvl: nearest.lvl, nearestPct: nearPct, nearestAtr: nearAtr,
     ceilLabel: ceilLbl, ceilLvl: ceilLvl, ceilPct: ceilPct,
+    weakLvl: weak, weakPct: weakPct,
     strongLvl: strong, strongPct: strongPct,
     text: line1 + '\n' + line2,
     shortText: shortText
@@ -2526,32 +2561,45 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
   const roomD1 = computeCounterTrendRoomV19_(d1, livePrice);
   const roomH4 = computeCounterTrendRoomV19_(h4, livePrice);
   const withRoom = (head, room) => (room && room.text) ? (head + '\n' + room.text) : head;
+  const d1VsW1 = Boolean(!d1IsRange && d1.dir !== 'NONE' && w1.dir !== 'NONE' && !w1.isRange && d1.dir !== w1.dir);
+  const h4SyncedGlobal = (!h4.isRange && h4.dir !== 'NONE' && h4.dir === htfDir && roomH4 && roomH4.shortText);
+  const d1HasRoomGlobal = Boolean(roomD1 && roomD1.shortText);
+  const htfPrimaryRoomGlobal = h4SyncedGlobal ? roomH4 : (d1HasRoomGlobal ? roomD1 : null);
 
+  w1.ctRoom = (roomW1 && roomW1.state !== 'NONE') ? roomW1 : null;
   w1.roleHuman = w1.isRange
-    ? ('📦 Неделя в боковике (' + w1.rangePosPct + '% от низа)')
-    : (w1.dir === 'NONE' ? 'Нет данных' : ('Недельный фон: идёт ' + dirWordRu(w1.dir) + ' (откат ' + w1.retracePct + '%)'));
+    ? withRoom('📦 Неделя в боковике (' + w1.rangePosPct + '% от низа)', roomW1)
+    : (w1.dir === 'NONE'
+      ? 'Нет данных'
+      : withRoom('Недельный фон: идёт ' + dirWordRu(w1.dir) + ' (откат ' + w1.retracePct + '%)', roomW1));
 
   if (d1IsRange) {
     d1.ctRoom = roomD1;
     d1.roleHuman = withRoom('📦 День в боковике ' + d1.boxAge + ' дн. (ждём выход)', roomD1);
   } else if (d1.dir === 'NONE') {
-    d1.roleHuman = 'Нет чёткого дневного тренда';
-  } else if (w1.dir !== 'NONE' && !w1.isRange && d1.dir !== w1.dir) {
+    d1.ctRoom = (roomW1 && roomW1.state !== 'NONE') ? roomW1 : null;
+    d1.roleHuman = (roomW1 && roomW1.shortText)
+      ? ('Нет чёткого дневного тренда\n' + roomW1.shortText)
+      : 'Нет чёткого дневного тренда';
+  } else if (d1VsW1) {
     d1.ctRoom = roomW1;
     d1.roleHuman = withRoom('⚠️ День идёт против недели (коррекция)', roomW1);
   } else {
-    d1.roleHuman = d1.inPoi
+    d1.ctRoom = (roomD1 && roomD1.state !== 'NONE') ? roomD1 : null;
+    const d1Head = d1.inPoi
       ? ('✅ Главный тренд ' + dirWordRu(d1.dir) + ' — цена в зоне отката!')
       : ('✅ Главный тренд ' + dirWordRu(d1.dir) + ' (ждём откат в зону)');
+    d1.roleHuman = withRoom(d1Head, roomD1);
   }
 
   if (d1IsRange) {
     h4.ctRoom = roomD1;
     h4.roleHuman = h4.isRange
-      ? '📦 4H тоже в боковике внутри дня'
+      ? withRoom('📦 4H тоже в боковике внутри дня', roomD1)
       : withRoom('📦 Локальная волна ' + dirWordRu(h4.dir) + ' внутри 1D', roomD1);
   } else if (h4.isRange) {
-    h4.roleHuman = '📦 4H в боковике (' + h4.boxAge + ' св.) — ждём выход ' + dirWordRu(d1.dir);
+    h4.ctRoom = (roomH4 && roomH4.state !== 'NONE') ? roomH4 : ((roomD1 && roomD1.state !== 'NONE') ? roomD1 : null);
+    h4.roleHuman = withRoom('📦 4H в боковике (' + h4.boxAge + ' св.) — ждём выход ' + dirWordRu(d1.dir), roomH4);
   } else if (h4.dir === 'NONE') {
     h4.roleHuman = 'Нет чёткого 4H тренда';
   } else if (h4FakeBos) {
@@ -2564,55 +2612,83 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
     h4.ctRoom = roomH4;
     h4.roleHuman = withRoom('⚠️ 4H по дню, но внутри коррекция (' + h4.retracePct + '%)', roomH4);
   } else {
-    h4.roleHuman = h4.inPoi ? '✅ 4H совпадает с днём — цена в зоне отката!' : ('✅ 4H совпадает с днём (откат ' + h4.retracePct + '%)');
+    h4.ctRoom = (roomH4 && roomH4.state !== 'NONE') ? roomH4 : null;
+    const h4Head = h4.inPoi ? '✅ 4H совпадает с днём — цена в зоне отката!' : ('✅ 4H совпадает с днём (откат ' + h4.retracePct + '%)');
+    h4.roleHuman = withRoom(h4Head, roomH4);
   }
 
   if (d1IsRange) {
-    h1.roleHuman = h1.isRange ? '📦 1H в боковике' : ('📦 Локально ' + dirWordRu(h1.dir) + ' внутри дневного боковика');
-    m15.roleHuman = m15.isRange ? '📦 15m в боковике (шум)' : ('📦 Микро-движение ' + dirWordRu(m15.dir) + ' внутри боковика');
+    h1.ctRoom = (roomD1 && roomD1.state !== 'NONE') ? roomD1 : null;
+    m15.ctRoom = (roomD1 && roomD1.state !== 'NONE') ? roomD1 : null;
+    const d1Edge = (roomD1 && roomD1.shortText) ? ('\n' + roomD1.shortText) : '';
+    h1.roleHuman = (h1.isRange ? '📦 1H в боковике' : ('📦 Локально ' + dirWordRu(h1.dir) + ' внутри дневного боковика')) + d1Edge;
+    m15.roleHuman = (m15.isRange ? '📦 15m в боковике (шум)' : ('📦 Микро-движение ' + dirWordRu(m15.dir) + ' внутри боковика')) + d1Edge;
   } else if (!inHtfPoi) {
-    const h4Synced = (!h4.isRange && h4.dir !== 'NONE' && h4.dir === htfDir && roomH4 && roomH4.shortText);
-    const d1HasRoom = (roomD1 && roomD1.shortText);
-    const htfPrimaryRoom = h4Synced ? roomH4 : (d1HasRoom ? roomD1 : null);
-    h1.ctRoom = htfPrimaryRoom;
-    m15.ctRoom = htfPrimaryRoom;
+    h1.ctRoom = htfPrimaryRoomGlobal;
+    m15.ctRoom = htfPrimaryRoomGlobal;
     if (h1FakeBos) {
       const lines = ['⏸ 1H против старшего (ждём 1D/4H)'];
-      if (h4Synced) lines.push(roomH4.shortText);
-      if (d1HasRoom) lines.push(roomD1.shortText);
+      if (h4SyncedGlobal) lines.push(roomH4.shortText);
+      if (d1HasRoomGlobal) lines.push(roomD1.shortText);
       h1.roleHuman = lines.join('\n');
     } else {
-      h1.roleHuman = (htfPrimaryRoom && htfPrimaryRoom.shortText)
-        ? ('⏸ Ждём откат цены в зону 1D/4H\n' + htfPrimaryRoom.shortText)
+      h1.roleHuman = (htfPrimaryRoomGlobal && htfPrimaryRoomGlobal.shortText)
+        ? ('⏸ Ждём откат цены в зону 1D/4H\n' + htfPrimaryRoomGlobal.shortText)
         : '⏸ Ждём откат цены в зону 1D/4H';
     }
-    m15.roleHuman = (htfPrimaryRoom && htfPrimaryRoom.shortText)
-      ? ('⏸ Ждём откат в зону 1D/4H (шум)\n' + htfPrimaryRoom.shortText)
+    m15.roleHuman = (htfPrimaryRoomGlobal && htfPrimaryRoomGlobal.shortText)
+      ? ('⏸ Ждём откат в зону 1D/4H (шум)\n' + htfPrimaryRoomGlobal.shortText)
       : '⏸ Ждём откат в зону 1D/4H (сейчас шум)';
   } else {
-    h1.roleHuman = h1.isRange ? '📦 1H в боковике — ждём выход' : ((h1.dir === htfDir || h1.subDir === htfDir) ? ('✅ 1H подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 1H ' + dirWordRu(htfDir)));
-    m15.roleHuman = m15.isRange ? '📦 15m в боковике — ждём выход' : ((m15.dir === htfDir || m15.minorDir === htfDir) ? ('✅ 15m подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 15m ' + dirWordRu(htfDir)));
+    const poiRoom = (d1.inPoi && roomD1 && roomD1.shortText) ? roomD1 : ((h4.inPoi && roomH4 && roomH4.shortText) ? roomH4 : (d1HasRoomGlobal ? roomD1 : null));
+    h1.ctRoom = poiRoom;
+    m15.ctRoom = poiRoom;
+    const poiTail = (poiRoom && poiRoom.shortText) ? ('\n' + poiRoom.shortText) : '';
+    h1.roleHuman = (h1.isRange ? '📦 1H в боковике — ждём выход' : ((h1.dir === htfDir || h1.subDir === htfDir) ? ('✅ 1H подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 1H ' + dirWordRu(htfDir)))) + poiTail;
+    m15.roleHuman = (m15.isRange ? '📦 15m в боковике — ждём выход' : ((m15.dir === htfDir || m15.minorDir === htfDir) ? ('✅ 15m подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 15m ' + dirWordRu(htfDir)))) + poiTail;
   }
 
   let masterHuman = '⚪ Нет чёткого тренда';
-  if (d1IsRange) masterHuman = '📦 ' + sym + ': Дневной боковик (' + d1.rangePosPct + '% от низа)';
-  else if (h4FakeBos) masterHuman = '⚠️ 4H откатывает против дневного тренда (' + d1.dir + ')';
-  else if (inHtfPoi && ltfStatus === 'ACTIVE_CONFIRMED') masterHuman = (htfDir === 'LONG' ? '🟢 ' : '🔴 ') + 'Все таймфреймы смотрят ' + dirWordRu(htfDir) + ' и цена в зоне!';
-  else if (inHtfPoi) masterHuman = '🎯 Цена в старшей зоне (' + htfDir + ') — ждём подтверждение на 1H/15m';
-  else if (h4.dir === htfDir && htfDir !== 'NONE') masterHuman = '⏳ 1D и 4H смотрят ' + dirWordRu(htfDir) + ', но цена ещё вне зоны отката';
-  else if (d1.dir !== 'NONE') masterHuman = '⏳ День ' + dirWordRu(d1.dir) + ', а 4H пока ' + (h4.isRange ? 'в боковике' : dirWordRu(h4.dir));
-  else if (htfDir !== 'NONE') masterHuman = '⏳ 1D без тренда, 1W ' + dirWordRu(w1.dir) + ' / 4H ' + (h4.isRange ? 'в боковике' : dirWordRu(h4.dir));
+  if (d1IsRange) {
+    masterHuman = '📦 ' + sym + ': Дневной боковик (' + d1.rangePosPct + '% от низа)' + ((roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : '');
+  } else if (h4FakeBos) {
+    masterHuman = '⚠️ 4H откатывает против дневного тренда (' + d1.dir + ')' + ((roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : '') + (d1VsW1 ? ' · ⚠️ 1D≠1W' : '');
+  } else if (inHtfPoi && ltfStatus === 'ACTIVE_CONFIRMED') {
+    masterHuman = (htfDir === 'LONG' ? '🟢 ' : '🔴 ') + 'Все таймфреймы смотрят ' + dirWordRu(htfDir) + ' и цена в зоне!' + (d1VsW1 ? ' · ⚠️ 1D≠1W' : '');
+  } else if (inHtfPoi) {
+    const pRoom = (d1.inPoi && roomD1 && roomD1.shortText) ? roomD1.shortText : ((roomH4 && roomH4.shortText) ? roomH4.shortText : '');
+    masterHuman = '🎯 Цена в старшей зоне (' + htfDir + ') — ждём подтверждение на 1H/15m' + (pRoom ? (' · ' + pRoom) : '') + (d1VsW1 ? ' · ⚠️ 1D≠1W' : '');
+  } else if (h4.dir === htfDir && htfDir !== 'NONE') {
+    masterHuman = '⏳ 1D и 4H смотрят ' + dirWordRu(htfDir) + ', но цена ещё вне зоны отката' + ((htfPrimaryRoomGlobal && htfPrimaryRoomGlobal.shortText) ? (' · ' + htfPrimaryRoomGlobal.shortText) : '') + (d1VsW1 && roomW1 && roomW1.shortText ? (' · ⚠️ 1D≠1W (' + roomW1.shortText + ')') : (d1VsW1 ? ' · ⚠️ 1D≠1W' : ''));
+  } else if (d1.dir !== 'NONE') {
+    masterHuman = '⏳ День ' + dirWordRu(d1.dir) + ', а 4H пока ' + (h4.isRange ? 'в боковике' : dirWordRu(h4.dir)) + ((roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : '') + (d1VsW1 && roomW1 && roomW1.shortText ? (' · ⚠️ 1D≠1W (' + roomW1.shortText + ')') : (d1VsW1 ? ' · ⚠️ 1D≠1W' : ''));
+  } else if (htfDir !== 'NONE') {
+    masterHuman = '⏳ 1D без тренда, 1W ' + dirWordRu(w1.dir) + ' / 4H ' + (h4.isRange ? 'в боковике' : dirWordRu(h4.dir)) + ((roomW1 && roomW1.shortText) ? (' · ' + roomW1.shortText) : '');
+  }
 
   let ltfHuman = '⏸ Младшие (1H/15m) пока не важны — ждём цену в старшей зоне';
-  if (d1IsRange) ltfHuman = '📦 Дневной боковик: смотрим только края коробки или выход из неё';
-  else if (ltfStatus === 'ACTIVE_CONFIRMED') ltfHuman = '✅ 1H и 15m уже подтверждают старший тренд ' + dirWordRu(htfDir);
-  else if (ltfStatus === 'ACTIVE_PARTIAL') ltfHuman = '⏳ Частичное подтверждение на 1H/15m';
-  else if (ltfStatus === 'ACTIVE_WAIT_CHOCH') ltfHuman = '⏳ Цена в зоне — ждём слом на 1H/15m ' + dirWordRu(htfDir);
+  if (d1IsRange) {
+    ltfHuman = '📦 Дневной боковик: смотрим только края коробки или выход из неё' + ((roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : '');
+  } else if (ltfStatus === 'ACTIVE_CONFIRMED') {
+    const pRoomL = (d1.inPoi && roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : ((h4.inPoi && roomH4 && roomH4.shortText) ? (' · ' + roomH4.shortText) : '');
+    ltfHuman = '✅ 1H и 15m уже подтверждают старший тренд ' + dirWordRu(htfDir) + pRoomL;
+  } else if (ltfStatus === 'ACTIVE_PARTIAL') {
+    const pRoomL = (d1.inPoi && roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : ((h4.inPoi && roomH4 && roomH4.shortText) ? (' · ' + roomH4.shortText) : '');
+    ltfHuman = '⏳ Частичное подтверждение на 1H/15m' + pRoomL;
+  } else if (ltfStatus === 'ACTIVE_WAIT_CHOCH') {
+    const pRoomL = (d1.inPoi && roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : ((h4.inPoi && roomH4 && roomH4.shortText) ? (' · ' + roomH4.shortText) : '');
+    ltfHuman = '⏳ Цена в зоне — ждём слом на 1H/15m ' + dirWordRu(htfDir) + pRoomL;
+  } else if (htfPrimaryRoomGlobal && htfPrimaryRoomGlobal.shortText) {
+    ltfHuman += ' · ' + htfPrimaryRoomGlobal.shortText + (d1VsW1 && roomW1 && roomW1.shortText ? (' · ⚠️ 1D≠1W: ' + roomW1.shortText) : '');
+  } else if (d1VsW1 && roomW1 && roomW1.shortText) {
+    ltfHuman += ' · ⚠️ 1D≠1W: ' + roomW1.shortText;
+  }
 
   return {
     symLabel: sym,
     htfDir: htfDir,
     inHtfPoi: inHtfPoi,
+    d1VsW1: d1VsW1,
     h4FakeBos: h4FakeBos,
     h4SubFakeBos: h4SubFakeBos,
     h1FakeBos: h1FakeBos,
@@ -3260,9 +3336,14 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
     'Уровень слома 4H', btcRes.invLvl ? (fmtPriceV19_(btcRes.invLvl) + ' (до слома ' + (btcRes.distInvPct || 0) + '%)') : '—',
     'Чистота: ' + (btcRes.eff ? btcRes.eff.toFixed(2) : '—') + ' (≥' + cfg.minEff + ')'
   ]);
+  const btcOteDist = fmtZoneWithDistV19_(btcRes.oteZoneStr, price, btcRes.hitOte);
+  const btcObDist = fmtZoneWithDistV19_(btcRes.obZoneStr, price, btcRes.hitOb);
+  const btcFvgDist = fmtZoneWithDistV19_(btcRes.fvgZoneStr, price, btcRes.hitFvg);
   rows.push([
-    'Зона отката Fib', btcRes.oteZoneStr || '—', '4H OB', btcRes.obZoneStr || 'Нет',
-    '4H FVG', btcRes.fvgZoneStr || 'Нет', 'Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%)'
+    'Зона отката Fib', (btcRes.oteZoneStr || '—') + (btcOteDist ? (' (' + btcOteDist + ')') : ''),
+    '4H OB', (btcRes.obZoneStr || 'Нет') + (btcObDist ? (' (' + btcObDist + ')') : ''),
+    '4H FVG', (btcRes.fvgZoneStr || 'Нет') + (btcFvgDist ? (' (' + btcFvgDist + ')') : ''),
+    'Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%)'
   ]);
   const l1d = formatLiquidityCardRowV19_(mtf.liq1d, '1D');
   const l4h = formatLiquidityCardRowV19_(mtf.liq4h, '4H');
@@ -3320,17 +3401,19 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
       ['bold', 'bold', 'bold', 'bold', 'bold', 'normal', 'normal']
     ]);
 
-  const widths = [118, 128, 225, 220, 235, 220, 285];
+  const widths = [118, 128, 225, 220, 235, 220, 310];
   for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
   sh.setRowHeight(1, 32);
   sh.setRowHeight(2, 26);
   sh.setRowHeight(3, 26);
-  sh.setRowHeight(4, 36);
+  sh.setRowHeight(4, 46);
   sh.setRowHeight(5, 26);
   sh.setRowHeight(6, 30);
-  sh.setRowHeights(tfStartRow, 5, 56);
+  sh.setRowHeights(tfStartRow, 5, 66);
   sh.setRowHeight(luxHdrRow, 26);
-  sh.setRowHeights(luxHdrRow + 1, 3, 36);
+  sh.setRowHeight(luxHdrRow + 1, 36);
+  sh.setRowHeight(luxHdrRow + 2, 42);
+  sh.setRowHeight(luxHdrRow + 3, 36);
   sh.setFrozenRows(2);
 
   try {
@@ -3992,10 +4075,28 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
   const out = Object.assign({}, mtf, { priceUsed: lp });
   out.liq1d = updateLiq(mtf.liq1d, true);
   out.liq4h = updateLiq(mtf.liq4h, false);
-  const newRows = Array.isArray(mtf.rows) ? mtf.rows.map(updateRow) : [];
+  const tfLabelMap = { '1w': '1W', '1d': '1D', '4h': '4H', '1h': '1H', '15m': '15m' };
+  const normRow = (r, fallbackKey) => {
+    const rc = updateRow(r);
+    if (rc && typeof rc === 'object') {
+      const k = String(rc.tf || fallbackKey || '').toLowerCase();
+      if (k) {
+        rc.tf = k;
+        if (!rc.label) rc.label = tfLabelMap[k] || k.toUpperCase();
+      }
+    }
+    return rc;
+  };
+  const newRows = Array.isArray(mtf.rows) ? mtf.rows.map(r => normRow(r)) : [];
   out.rows = newRows;
-  const newByTf = Object.assign({}, mtf.byTf || {});
-  newRows.forEach(r => { if (r && r.tf) newByTf[r.tf] = r; });
+  const newByTf = {};
+  if (mtf.byTf && typeof mtf.byTf === 'object') {
+    Object.keys(mtf.byTf).forEach(k => {
+      const nk = String(k).toLowerCase();
+      newByTf[nk] = normRow(mtf.byTf[k], nk);
+    });
+  }
+  newRows.forEach(r => { if (r && r.tf) newByTf[String(r.tf).toLowerCase()] = r; });
   out.byTf = newByTf;
 
   // Полная 100% синхронизация ролей, roleHuman, ctRoom и сводных полей через единый helper
@@ -4117,17 +4218,17 @@ function ensureManualTabV19_(ss, forceStyle) {
       sh.getRange('B2').setDataValidation(symRule);
     }
 
-    const widths = [118, 128, 225, 220, 235, 220, 285];
+    const widths = [118, 128, 225, 220, 235, 220, 310];
     for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
     sh.setRowHeight(1, 32);
     sh.setRowHeight(2, 30);
     sh.setRowHeight(3, 26);
     sh.setRowHeight(4, 28);
-    sh.setRowHeights(5, 8, 34);
+    sh.setRowHeights(5, 8, 44);
     sh.setRowHeight(13, 26);
-    sh.setRowHeight(14, 34);
+    sh.setRowHeight(14, 46);
     sh.setRowHeight(15, 30);
-    sh.setRowHeights(16, 5, 56);
+    sh.setRowHeights(16, 5, 66);
     sh.setFrozenRows(2);
 
     try {
@@ -4242,6 +4343,11 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   if (h4Mtf && h4Mtf.isRange && has4hStruct) {
     statusExp += ' · (внутри 4H сейчас боковик)';
   }
+  const d1RoomObj = d1Mtf ? (d1Mtf.ctRoom || computeCounterTrendRoomV19_(d1Mtf, livePrice)) : null;
+  if (counter1d && d1Mtf && !d1Mtf.isRange) {
+    const d1DirectRoom = computeCounterTrendRoomV19_(d1Mtf, livePrice);
+    if (d1DirectRoom && d1DirectRoom.shortText) statusExp += ' · ' + d1DirectRoom.shortText;
+  }
 
   const priceLine = fmtPriceV19_(livePrice) + '  (' + (chgPct >= 0 ? '+' : '') + chgPct.toFixed(2) + '%)';
   const volExp = hasExtVol
@@ -4251,10 +4357,20 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   const trendVal = a.dir
     ? ((a.dir === 'LONG' ? '🟢 ВВЕРХ (LONG)' : '🔴 ВНИЗ (SHORT)') + (a.eff > 0 ? (' · чистота ' + effStr) : ''))
     : '⚪ Нет тренда';
-  const trendExp = (a.impBoundsStr && a.impBoundsStr !== '—')
+  let trendExp = (a.impBoundsStr && a.impBoundsStr !== '—')
     ? ('Последний импульс: ' + a.impBoundsStr + (a.retracePct != null ? (' · откат ' + a.retracePct + '%') : '') + ' (порог чистоты ≥ ' + minEff + ')')
     : ('Чистота тренда: ' + effStr + ' (нужно ≥ ' + minEff + ')');
+  const w1Mtf = mtf && mtf.byTf ? mtf.byTf['1w'] : null;
+  const d1VsW1Card = Boolean(d1Mtf && !d1Mtf.isRange && d1Mtf.dir !== 'NONE' && w1Mtf && !w1Mtf.isRange && w1Mtf.dir !== 'NONE' && d1Mtf.dir !== w1Mtf.dir);
+  if (d1VsW1Card && d1RoomObj && d1RoomObj.shortText) {
+    trendExp += ' · 1D против 1W: ' + d1RoomObj.shortText;
+  }
   const invStr = (a.invLvl != null) ? (fmtPriceV19_(a.invLvl) + (a.distInvPct != null ? (' (до слома ' + a.distInvPct + '%)') : '')) : '—';
+
+  const oteDist = fmtZoneWithDistV19_(a.oteZoneStr, livePrice, a.hitOte);
+  const oteExp = a.hitOte
+    ? '✅ Цена в зоне выгодного отката'
+    : (oteDist ? ('Цена вне зоны отката (' + oteDist + ')') : 'Цена пока вне зоны отката');
 
   const hasOb = Boolean(a.obZoneStr && a.obZoneStr !== '—' && a.obZoneStr !== 'Нет');
   const hasFvg = Boolean(a.fvgZoneStr && a.fvgZoneStr !== '—' && a.fvgZoneStr !== 'Нет');
@@ -4268,13 +4384,25 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   else if (a.hitOb) obFvgExp = '✅ Цена прямо в 4H Order Block';
   else if (a.hitFvg) obFvgExp = '✅ Цена прямо в 4H FVG';
   else if (!poiParts.length) obFvgExp = 'На текущем импульсе нет свободных OB/FVG';
+  else {
+    const distParts = [];
+    if (hasOb) {
+      const obD = fmtZoneWithDistV19_(a.obZoneStr, livePrice, a.hitOb);
+      if (obD) distParts.push('OB: ' + obD);
+    }
+    if (hasFvg) {
+      const fvgD = fmtZoneWithDistV19_(a.fvgZoneStr, livePrice, a.hitFvg);
+      if (fvgD) distParts.push('FVG: ' + fvgD);
+    }
+    if (distParts.length) obFvgExp = 'Вне 4H OB/FVG · ' + distParts.join(' · ');
+  }
 
   const cardRows = [
     { param: 'Итог по 4H (подходит под ' + cleanDir + '?)', val: verdict, valBg: vBg, valFc: vFc, exp: statusExp },
     { param: 'Цена LIVE / Изм. день UTC', val: priceLine, valBg: '#FFFFFF', valFc: '#0F172A', exp: volExp },
     { param: 'Тренд 4H и чистота', val: trendVal, valBg: '#FFFFFF', valFc: a.dir === 'LONG' ? '#166534' : (a.dir === 'SHORT' ? '#991B1B' : '#475569'), exp: trendExp },
     { param: 'Уровень слома (инвалидация 4H)', val: invStr, valBg: '#FEF3C7', valFc: '#92400E', exp: 'Если 4H свеча закроется за этим уровнем — тренд сломан' },
-    { param: 'Зона отката (Fib ' + fibMin + '–' + fibMax + '%)', val: a.oteZoneStr || '—', valBg: a.hitOte ? '#DCFCE7' : '#FFFFFF', valFc: a.hitOte ? '#166534' : '#0F172A', exp: a.hitOte ? '✅ Цена в зоне выгодного отката' : 'Цена пока вне зоны отката' },
+    { param: 'Зона отката (Fib ' + fibMin + '–' + fibMax + '%)', val: a.oteZoneStr || '—', valBg: a.hitOte ? '#DCFCE7' : '#FFFFFF', valFc: a.hitOte ? '#166534' : '#0F172A', exp: oteExp },
     { param: 'Зоны интереса (4H OB и FVG)', val: obFvgVal, valBg: obFvgHit ? '#DCFCE7' : '#FFFFFF', valFc: obFvgHit ? '#166534' : '#0F172A', exp: obFvgExp },
     formatLiquidityCardRowV19_(mtf ? mtf.liq1d : null, '1D'),
     formatLiquidityCardRowV19_(mtf ? mtf.liq4h : null, '4H')
@@ -4348,8 +4476,9 @@ function renderManualCardV19_(sh, card, nowStr) {
     mtfWeights.push(f.weights);
   }
   sh.getRange(16, 1, 5, MANUAL_COLS_V19).setValues(mtfVals).setBackgrounds(mtfBgs).setFontColors(mtfFcs).setFontWeights(mtfWeights);
-  sh.setColumnWidth(7, 285);
-  sh.setRowHeights(16, 5, 56);
+  sh.setColumnWidth(7, 310);
+  sh.setRowHeight(14, 46);
+  sh.setRowHeights(16, 5, 66);
 }
 
 function runManualCheckV19_(ss, sh, silent, override) {

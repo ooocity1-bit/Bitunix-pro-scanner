@@ -18,7 +18,9 @@ const VERSION_V19 = 'v19.7';
 const TAB_BTC_V19 = '₿ BTC 4H (Структура + POI)';
 const TAB_LONG_POI_V19 = '🟢 4H LONG (Зона POI)';
 const TAB_SHORT_POI_V19 = '🔴 4H SHORT (Зона POI)';
-const TAB_HISTORY_V19 = '📜 ИСТОРИЯ POI';
+const TAB_HISTORY_LONG_V19 = '🟢 ИСТОРИЯ LONG';
+const TAB_HISTORY_SHORT_V19 = '🔴 ИСТОРИЯ SHORT';
+const TAB_HISTORY_LEGACY_V19 = '📜 ИСТОРИЯ POI';
 const TAB_MANUAL_V19 = '🎯 ПРОВЕРКА ВХОДА';
 const TAB_LIVE_V19 = '📡 РЫНОК LIVE (ВСЕ ПАРЫ)';
 const TAB_SETTINGS_V19 = '⚙️ НАСТРОЙКИ';
@@ -27,7 +29,8 @@ const KEEP_TABS_V19 = [
   TAB_BTC_V19,
   TAB_LONG_POI_V19,
   TAB_SHORT_POI_V19,
-  TAB_HISTORY_V19,
+  TAB_HISTORY_LONG_V19,
+  TAB_HISTORY_SHORT_V19,
   TAB_MANUAL_V19,
   TAB_LIVE_V19,
   TAB_SETTINGS_V19
@@ -4509,6 +4512,9 @@ function writeLiveMarketSheetV19_(ss, tickers, ext, forceStyle, listInfo) {
 
 // ===================== УПРАВЛЕНИЕ ВКЛАДКАМИ, ТРИГГЕРАМИ И КОМАНДАМИ МЕНЮ =====================
 function cleanupAndOrderTabsV19_(ss) {
+  // 0. Бесшовная миграция старой единой вкладки «📜 ИСТОРИЯ POI» в две раздельные (LONG / SHORT) ДО удаления лишних вкладок
+  try { migrateLegacyHistoryTabIfNeededV19_(ss, ''); } catch (e) { Logger.log('migrateLegacyHistory err: ' + e); }
+
   // 1. Гарантируем наличие вкладки BTC, затем СРАЗУ удаляем все лишние старые вкладки
   if (!ss.getSheetByName(TAB_BTC_V19)) ss.insertSheet(TAB_BTC_V19, 0);
 
@@ -4521,9 +4527,11 @@ function cleanupAndOrderTabsV19_(ss) {
     }
   });
 
-  // 2. Инициализируем ровно 6 нужных вкладок (без конфликта объединённых ячеек)
+  // 2. Инициализируем все рабочие вкладки (без конфликта объединённых ячеек)
   ensurePoiTabV19_(ss, TAB_LONG_POI_V19, true);
   ensurePoiTabV19_(ss, TAB_SHORT_POI_V19, false);
+  ensureHistoryTabV19_(ss, TAB_HISTORY_LONG_V19, true);
+  ensureHistoryTabV19_(ss, TAB_HISTORY_SHORT_V19, false);
   ensureManualTabV19_(ss, false);
   ensureLiveTabV19_(ss, false);
   ensureSettingsTabV19_(ss, false);
@@ -5488,17 +5496,34 @@ function buildHistoryGroupedModelV19_(records) {
   };
 }
 
-function ensureHistoryTabV19_(ss) {
-  let sh = ss.getSheetByName(TAB_HISTORY_V19);
+function splitHistoryByDirectionV19_(records) {
+  const longRecs = [];
+  const shortRecs = [];
+  (records || []).forEach(r => {
+    if (!r) return;
+    const d = String(r.dir || '').toUpperCase();
+    if (d === 'LONG' || d.indexOf('LONG') >= 0) longRecs.push(Object.assign({}, r, { dir: 'LONG' }));
+    else if (d === 'SHORT' || d.indexOf('SHORT') >= 0) shortRecs.push(Object.assign({}, r, { dir: 'SHORT' }));
+  });
+  return { longRecs: longRecs, shortRecs: shortRecs };
+}
+
+function ensureHistoryTabV19_(ss, tabName, isLong) {
+  const name = tabName || (isLong === false ? TAB_HISTORY_SHORT_V19 : TAB_HISTORY_LONG_V19);
+  const longMode = (isLong != null) ? !!isLong : (name === TAB_HISTORY_LONG_V19);
+  let sh = ss.getSheetByName(name);
   const needInit = (!sh)
     || (sh.getMaxColumns() < HISTORY_COLS_V19)
     || (String(sh.getRange('A3').getValue() || '').indexOf('Дата и время') < 0);
-  if (!sh) sh = ss.insertSheet(TAB_HISTORY_V19);
+  if (!sh) sh = ss.insertSheet(name);
 
   if (needInit) {
     safeClearSheetV19_(sh, 6, HISTORY_COLS_V19);
+    const title = longMode
+      ? '🟢 ИСТОРИЯ 4H LONG POI (БЕЗ ЛИМИТОВ · СВОРАЧИВАНИЕ ПО МЕСЯЦАМ / НЕДЕЛЯМ / ДНЯМ)'
+      : '🔴 ИСТОРИЯ 4H SHORT POI (БЕЗ ЛИМИТОВ · СВОРАЧИВАНИЕ ПО МЕСЯЦАМ / НЕДЕЛЯМ / ДНЯМ)';
     const hdr = [
-      ['📜 ИСТОРИЯ ПОЯВЛЕНИЙ В ЗОНЕ 4H POI (БЕЗ ЛИМИТОВ · СВОРАЧИВАНИЕ ПО МЕСЯЦАМ / НЕДЕЛЯМ / ДНЯМ)', '', '', '', '', '', '', '', '', '', '', ''],
+      [title, '', '', '', '', '', '', '', '', '', '', ''],
       ['Загрузка истории...', '', '', '', '', '', '', '', '', '', '', ''],
       ['Дата и время', 'Направление', 'Тикер', 'Рынок', 'Цена появления', 'Зона POI (4H)', 'Откат (%)', 'Импульс (4H)', 'Инвалидация', 'Чистота (Anti-Chop)', 'Объём 24ч (7 бирж)', 'График Bitunix']
     ];
@@ -5508,11 +5533,11 @@ function ensureHistoryTabV19_(ss) {
       .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
 
     sh.getRange(1, 1, 1, HISTORY_COLS_V19).merge()
-      .setBackground('#1E293B').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11);
+      .setBackground(longMode ? '#14532D' : '#7F1D1D').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(11);
     sh.getRange(2, 1, 1, HISTORY_COLS_V19).merge()
-      .setBackground('#F1F5F9').setFontColor('#0F172A').setFontWeight('bold').setFontSize(9.5);
+      .setBackground(longMode ? '#F0FDF4' : '#FEF2F2').setFontColor('#0F172A').setFontWeight('bold').setFontSize(9.5);
     sh.getRange(3, 1, 1, HISTORY_COLS_V19)
-      .setBackground('#334155').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+      .setBackground(longMode ? '#166534' : '#991B1B').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
 
     const widths = [138, 100, 120, 74, 110, 185, 86, 158, 142, 112, 126, 125];
     for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
@@ -5528,20 +5553,18 @@ function ensureHistoryTabV19_(ss) {
   return sh;
 }
 
-function readHistoryRecordsV19_(ss) {
+function readHistoryRecordsFromSheetV19_(sh, tz, forcedDir) {
   const out = [];
-  const sh = ss.getSheetByName(TAB_HISTORY_V19);
   if (!sh || sh.getLastRow() < 4) return out;
   const cols = Math.min(HISTORY_COLS_V19, sh.getLastColumn());
   if (cols < 6) return out;
-  const tz = (ss && typeof ss.getSpreadsheetTimeZone === 'function') ? (ss.getSpreadsheetTimeZone() || 'UTC') : 'UTC';
   const vals = sh.getRange(4, 1, sh.getLastRow() - 3, cols).getValues();
   for (let i = 0; i < vals.length; i++) {
     const r = vals[i];
     const tsStr = formatHistoryTsV19_(r[0], tz);
     if (!tsStr) continue; // Пропускаем строки-заголовки месяцев/недель/дней
     const dirRaw = String(r[1] || '').toUpperCase();
-    const dir = (dirRaw.indexOf('SHORT') >= 0) ? 'SHORT' : ((dirRaw.indexOf('LONG') >= 0) ? 'LONG' : '');
+    const dir = forcedDir || ((dirRaw.indexOf('SHORT') >= 0) ? 'SHORT' : ((dirRaw.indexOf('LONG') >= 0) ? 'LONG' : ''));
     const sym = String(r[2] || '').toUpperCase().trim();
     if (!dir || !isUsdtFuturesSymV19_(sym)) continue;
     const invStr = cols >= 9 ? String(r[8] || '') : '';
@@ -5563,8 +5586,21 @@ function readHistoryRecordsV19_(ss) {
   return out;
 }
 
-function renderHistoryTabV19_(ss, allRecords, nowStr) {
-  const sh = ensureHistoryTabV19_(ss);
+function readHistoryRecordsV19_(ss, tabName, forcedDir) {
+  const tz = (ss && typeof ss.getSpreadsheetTimeZone === 'function') ? (ss.getSpreadsheetTimeZone() || 'UTC') : 'UTC';
+  if (tabName) {
+    return readHistoryRecordsFromSheetV19_(ss.getSheetByName(tabName), tz, forcedDir || '');
+  }
+  const longList = readHistoryRecordsFromSheetV19_(ss.getSheetByName(TAB_HISTORY_LONG_V19), tz, 'LONG');
+  const shortList = readHistoryRecordsFromSheetV19_(ss.getSheetByName(TAB_HISTORY_SHORT_V19), tz, 'SHORT');
+  const legacyList = readHistoryRecordsFromSheetV19_(ss.getSheetByName(TAB_HISTORY_LEGACY_V19), tz, '');
+  return mergeHistoryRecordsV19_(longList.concat(shortList), legacyList);
+}
+
+function renderHistoryTabV19_(ss, allRecords, nowStr, tabName, isLong) {
+  const name = tabName || (isLong === false ? TAB_HISTORY_SHORT_V19 : TAB_HISTORY_LONG_V19);
+  const longMode = (isLong != null) ? !!isLong : (name === TAB_HISTORY_LONG_V19);
+  const sh = ensureHistoryTabV19_(ss, name, longMode);
   try { if (sh.getFilter()) sh.getFilter().remove(); } catch (e) {}
 
   // Удаление строк 5..maxRows в 1 RPC гарантированно снимает все старые группы строк без ошибок shiftRowGroupDepth(-1)
@@ -5576,14 +5612,18 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
     sh.getRange(4, 1, 1, sh.getMaxColumns()).breakApart().clear();
   } catch (e) {}
 
-  const model = buildHistoryGroupedModelV19_(allRecords);
-  const metaText = 'Всего в истории: ' + model.totalCount + ' (🟢 LONG: ' + model.longCount + ' · 🔴 SHORT: ' + model.shortCount +
-    ' · Месяцев: ' + model.monthsCount + ' · Дней: ' + model.dayGroups.length + ') | Без лимитов | Клик по [−]/[+] слева сворачивает Месяц → Неделю → День | Обновлено: ' + nowStr;
+  const targetDir = longMode ? 'LONG' : 'SHORT';
+  const filtered = (allRecords || []).filter(r => r && String(r.dir || '').toUpperCase() === targetDir);
+  const model = buildHistoryGroupedModelV19_(filtered);
+  const dirBadge = longMode ? '🟢 LONG' : '🔴 SHORT';
+  const metaText = 'Всего в истории ' + dirBadge + ': ' + model.totalCount +
+    ' (Месяцев: ' + model.monthsCount + ' · Недель: ' + model.weekGroups.length + ' · Дней: ' + model.dayGroups.length +
+    ') | Без лимитов | Клик по [−]/[+] слева сворачивает Месяц → Неделю → День' + (nowStr ? (' | Обновлено: ' + nowStr) : '');
   sh.getRange('A2').setValue(metaText);
 
   if (!model.rows.length) {
     sh.getRange(4, 1, 1, HISTORY_COLS_V19).merge()
-      .setValue('История пока пуста — как только инструмент войдёт в зону 4H POI, запись с точным временем появится здесь автоматически.')
+      .setValue('История ' + dirBadge + ' пока пуста — как только инструмент войдёт в зону 4H ' + targetDir + ' POI, запись с точным временем появится здесь автоматически.')
       .setFontFamily('Arial').setFontSize(10).setFontStyle('italic').setFontColor('#64748B')
       .setHorizontalAlignment('center').setBackground('#F8FAFC');
     sh.setRowHeight(4, 34);
@@ -5734,16 +5774,41 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
   return model;
 }
 
+function migrateLegacyHistoryTabIfNeededV19_(ss, nowStr) {
+  const legacySh = ss.getSheetByName(TAB_HISTORY_LEGACY_V19);
+  if (!legacySh) return false;
+  const tz = (ss && typeof ss.getSpreadsheetTimeZone === 'function') ? (ss.getSpreadsheetTimeZone() || 'UTC') : 'UTC';
+  const legacyRecs = readHistoryRecordsFromSheetV19_(legacySh, tz, '');
+  const split = splitHistoryByDirectionV19_(legacyRecs);
+  const existingLong = readHistoryRecordsV19_(ss, TAB_HISTORY_LONG_V19, 'LONG');
+  const existingShort = readHistoryRecordsV19_(ss, TAB_HISTORY_SHORT_V19, 'SHORT');
+  const mergedLong = mergeHistoryRecordsV19_(existingLong, split.longRecs);
+  const mergedShort = mergeHistoryRecordsV19_(existingShort, split.shortRecs);
+  renderHistoryTabV19_(ss, mergedLong, nowStr || '', TAB_HISTORY_LONG_V19, true);
+  renderHistoryTabV19_(ss, mergedShort, nowStr || '', TAB_HISTORY_SHORT_V19, false);
+  try { ss.deleteSheet(legacySh); } catch (e) {}
+  return true;
+}
+
 function appendAndRenderHistoryV19_(ss, newRecords, nowStr) {
   try {
-    const existing = readHistoryRecordsV19_(ss);
-    const merged = mergeHistoryRecordsV19_(existing, newRecords);
-    const sh = ss.getSheetByName(TAB_HISTORY_V19);
-    // Перерисовываем при первом создании вкладки, при появлении новых записей, если история пуста или не хватает буферных строк внизу
-    if (!sh || (newRecords && newRecords.length > 0) || !existing.length || sh.getMaxRows() <= sh.getLastRow()) {
-      return renderHistoryTabV19_(ss, merged, nowStr);
-    }
-    return null;
+    const migrated = migrateLegacyHistoryTabIfNeededV19_(ss, nowStr);
+    const splitNew = splitHistoryByDirectionV19_(newRecords);
+    const out = { longModel: null, shortModel: null };
+
+    const specs = [
+      { tab: TAB_HISTORY_LONG_V19, isLong: true, dir: 'LONG', recs: splitNew.longRecs, key: 'longModel' },
+      { tab: TAB_HISTORY_SHORT_V19, isLong: false, dir: 'SHORT', recs: splitNew.shortRecs, key: 'shortModel' }
+    ];
+    specs.forEach(sp => {
+      const sh = ss.getSheetByName(sp.tab);
+      const existing = readHistoryRecordsV19_(ss, sp.tab, sp.dir);
+      const merged = mergeHistoryRecordsV19_(existing, sp.recs);
+      if (!sh || (sp.recs && sp.recs.length > 0) || !existing.length || sh.getMaxRows() <= sh.getLastRow() || (migrated && sp.recs.length > 0)) {
+        out[sp.key] = renderHistoryTabV19_(ss, merged, nowStr, sp.tab, sp.isLong);
+      }
+    });
+    return out;
   } catch (e) {
     Logger.log('appendAndRenderHistoryV19_ err: ' + e);
     return null;
@@ -5752,19 +5817,31 @@ function appendAndRenderHistoryV19_(ss, newRecords, nowStr) {
 
 function collapseHistoryMonthsV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ss.getSheetByName(TAB_HISTORY_V19);
-  if (!sh) { ss.toast('Вкладка «' + TAB_HISTORY_V19 + '» ещё не создана — сначала запусти скан.', 'ℹ️ История', 5); return; }
-  ss.setActiveSheet(sh);
-  try { sh.collapseAllRowGroups(); } catch (e) {}
-  ss.toast('История свёрнута по месяцам. Нажми [+] слева, чтобы раскрыть нужный месяц, неделю или день.', '📜 История POI', 5);
+  const shL = ss.getSheetByName(TAB_HISTORY_LONG_V19);
+  const shS = ss.getSheetByName(TAB_HISTORY_SHORT_V19);
+  if (!shL && !shS) { ss.toast('Вкладки истории LONG/SHORT ещё не созданы — сначала запусти скан.', 'ℹ️ История', 5); return; }
+  const active = ss.getActiveSheet();
+  const activeName = active ? active.getName() : '';
+  if (shL) { try { shL.collapseAllRowGroups(); } catch (e) {} }
+  if (shS) { try { shS.collapseAllRowGroups(); } catch (e) {} }
+  if (activeName !== TAB_HISTORY_LONG_V19 && activeName !== TAB_HISTORY_SHORT_V19) {
+    ss.setActiveSheet(shL || shS);
+  }
+  ss.toast('История LONG и SHORT свёрнута по месяцам. Нажми [+] слева, чтобы раскрыть нужный период.', '📜 История POI', 5);
 }
 
 function expandHistoryAllV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ss.getSheetByName(TAB_HISTORY_V19);
-  if (!sh) { ss.toast('Вкладка «' + TAB_HISTORY_V19 + '» ещё не создана — сначала запусти скан.', 'ℹ️ История', 5); return; }
-  ss.setActiveSheet(sh);
-  try { sh.expandAllRowGroups(); } catch (e) {}
-  ss.toast('Все месяцы, недели и дни в истории развёрнуты.', '📜 История POI', 5);
+  const shL = ss.getSheetByName(TAB_HISTORY_LONG_V19);
+  const shS = ss.getSheetByName(TAB_HISTORY_SHORT_V19);
+  if (!shL && !shS) { ss.toast('Вкладки истории LONG/SHORT ещё не созданы — сначала запусти скан.', 'ℹ️ История', 5); return; }
+  const active = ss.getActiveSheet();
+  const activeName = active ? active.getName() : '';
+  if (shL) { try { shL.expandAllRowGroups(); } catch (e) {} }
+  if (shS) { try { shS.expandAllRowGroups(); } catch (e) {} }
+  if (activeName !== TAB_HISTORY_LONG_V19 && activeName !== TAB_HISTORY_SHORT_V19) {
+    ss.setActiveSheet(shL || shS);
+  }
+  ss.toast('Все месяцы, недели и дни в истории LONG и SHORT развёрнуты.', '📜 История POI', 5);
 }
 

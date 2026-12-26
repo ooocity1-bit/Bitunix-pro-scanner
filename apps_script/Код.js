@@ -1622,18 +1622,37 @@ function extractStrictSwingsV19_(bars, left, right, minSwingAtr, atr) {
     return out;
   };
   let sw = mergeAlt(raw);
-  const minProm = (minSwingAtr || 1.3) * (atr || 0);
-  if (!(minProm > 0) || sw.length < 3) return sw;
+  const minAtrMult = minSwingAtr || 1.3;
+  const fallbackAtr = Number(atr) || 0;
+  if (!(minAtrMult > 0) || !(fallbackAtr > 0) || sw.length < 3) return sw;
 
+  // S3A-07: Локальный 14-барный ATR для каждой свечи, чтобы всплеск волатильности в конце не стирал исторические свинги
+  const trArr = new Array(bars.length);
+  const localAtr = new Array(bars.length);
+  let trSum = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const prevC = (i > 0) ? bars[i - 1].c : bars[i].o;
+    const tr = Math.max(bars[i].h - bars[i].l, Math.abs(bars[i].h - prevC), Math.abs(bars[i].l - prevC));
+    trArr[i] = isFinite(tr) && tr > 0 ? tr : 0;
+    trSum += trArr[i];
+    if (i >= 14) trSum -= trArr[i - 14];
+    const win = Math.min(i + 1, 14);
+    const a = trSum / win;
+    localAtr[i] = (isFinite(a) && a > 0) ? a : fallbackAtr;
+  }
+
+  const maxGuard = Math.max(120, raw.length + 10);
   let guard = 0;
-  while (sw.length >= 3 && guard < 120) {
+  while (sw.length >= 3 && guard < maxGuard) {
     guard++;
-    let minLeg = Infinity, minIdx = -1;
+    let minRatio = Infinity, minIdx = -1;
     for (let k = 0; k < sw.length - 1; k++) {
       const d = Math.abs(sw[k + 1].p - sw[k].p);
-      if (d < minLeg) { minLeg = d; minIdx = k; }
+      const legAtr = (localAtr[sw[k].i] + localAtr[sw[k + 1].i]) * 0.5 || fallbackAtr;
+      const ratio = d / legAtr;
+      if (ratio < minRatio) { minRatio = ratio; minIdx = k; }
     }
-    if (minLeg >= minProm) break;
+    if (minRatio >= minAtrMult) break;
     if (minIdx === 0) {
       sw.splice(0, 1);
     } else if (minIdx === sw.length - 2) {
@@ -2628,7 +2647,10 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
             }
           } else if (b.c > lvl && nb && nb.c <= lvl) {
             const sweepExt = Math.max(b.h, nb.h);
-            if ((sweepExt - lvl) >= minPierce) {
+            const nbRange = Math.max(nb.h - nb.l, 1e-12);
+            // S3B-08: Для PDH в 2-свечном SFP_1BAR требуем реальный возврат тела ниже lvl (>= minPierce) или тень отбоя >= 30%
+            const reclaimOk = !isPdPool || ((lvl - nb.c) >= minPierce) || ((nb.h - Math.max(nb.o, nb.c)) / nbRange >= 0.30);
+            if ((sweepExt - lvl) >= minPierce && reclaimOk) {
               everSwept = true;
               lastSweep = { side: 'BSL', kind: pool.kind, lvl: lvl, sweepExt: sweepExt, sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
               consecBeyond = 0;
@@ -2654,7 +2676,10 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
             }
           } else if (b.c < lvl && nb && nb.c >= lvl) {
             const sweepExt = Math.min(b.l, nb.l);
-            if ((lvl - sweepExt) >= minPierce) {
+            const nbRange = Math.max(nb.h - nb.l, 1e-12);
+            // S3B-08: Для PDL в 2-свечном SFP_1BAR требуем реальный возврат тела выше lvl (>= minPierce) или тень отбоя >= 30%
+            const reclaimOk = !isPdPool || ((nb.c - lvl) >= minPierce) || ((Math.min(nb.o, nb.c) - nb.l) / nbRange >= 0.30);
+            if ((lvl - sweepExt) >= minPierce && reclaimOk) {
               everSwept = true;
               lastSweep = { side: 'SSL', kind: pool.kind, lvl: lvl, sweepExt: sweepExt, sweepBarIdx: j + 1, sweepType: 'SFP_1BAR', priority: pool.priority };
               consecBeyond = 0;

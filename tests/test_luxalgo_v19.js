@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 67;
+const TOTAL = 70;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2006,6 +2006,58 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(sbHtml.includes("chgVal > 0 ? 'chg-cell pos' : (chgVal < 0 ? 'chg-cell neg' : 'chg-cell')"), 'S5-13: 0.00% должен быть нейтрального цвета');
 
   pass('S6-03 (+S6-02/R6/R12/S5 polish): Sidebar JS syntax, +x deploy script, no scan.yml schedule:, CI always() cleanup verified');
+}
+
+// Тест 68 (S3A-07): Локальный 14-барный ATR в extractStrictSwingsV19_ защищает исторические свинги спокойного режима от всплеска волатильности в хвосте
+{
+  const calm = buildBarsFromPivots([100, 108, 102, 112, 105, 115], 6, 0.4);
+  const lastCalm = calm[calm.length - 1];
+  const spike = [];
+  for (let i = 0; i < 16; i++) {
+    const ts = lastCalm.ts + (i + 1) * 86400 * 1000;
+    const base = 115 + (i % 2 === 0 ? 18 : -18);
+    spike.push({ ts: ts, o: base, h: base + 12, l: base - 12, c: base + (i % 2 === 0 ? 8 : -8), v: 1000 });
+  }
+  const combined = calm.concat(spike);
+  const tailAtr = ctx.calcAtr14V19_(combined);
+  assert(tailAtr > 15, 'Хвостовой ATR должен отражать всплеск волатильности: ' + tailAtr);
+  const sw = ctx.extractStrictSwingsV19_(combined, 2, 2, 1.3, tailAtr);
+  const calmSwings = sw.filter(s => s.i < calm.length);
+  assert(calmSwings.length >= 3, 'S3A-07: исторические свинги спокойного режима не должны стираться хвостовым всплеском ATR: ' + JSON.stringify(calmSwings));
+  pass('S3A-07: local 14-bar ATR swing pruning preserves calm-regime historical swings during late volatility spike');
+}
+
+// Тест 69 (S3B-08): В 2-свечном SFP_1BAR для PDH/PDL есть проверка reclaimOk (возврат тела >= minPierce или тень >= 30%), а Swing H/L SFP_1BAR работает штатно
+{
+  const mkD = (o, h, l, c, idx) => ({ ts: 1700000000000 + idx * 86400000, o, h, l, c, v: 1000 });
+  const swingSfpBars = [
+    mkD(98, 99, 97, 98.5, 0),
+    mkD(98.5, 99.5, 98, 99, 1),
+    mkD(99, 101, 99, 100.5, 2),
+    mkD(100.5, 102, 100, 101.5, 3),
+    mkD(101.5, 105.0, 101, 103, 4), // Swing H = 105.0 (pivotLR=2 -> confirmIdx=6)
+    mkD(103, 104, 101, 102, 5),
+    mkD(102, 103, 100.5, 101.5, 6),
+    mkD(101.5, 102.5, 100, 102, 7),
+    mkD(102, 106.5, 101.8, 105.8, 8), // b: close > 105.0
+    mkD(105.8, 105.9, 104.99, 105.0, 9) // nb: close === 105.0 (Swing H -> isPdPool=false -> валиден)
+  ];
+  const rSwingSfp = ctx.analyzeLiquidityTfV19_(swingSfpBars, 104.9, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
+  assert.strictEqual(rSwingSfp.swept, true, 'S3B-08: Swing H SFP_1BAR должен оставаться валидным');
+  assert.strictEqual(rSwingSfp.sweep.sweepType, 'SFP_1BAR', 'S3B-08: тип снятия должен быть SFP_1BAR');
+  assert(code.includes('const reclaimOk = !isPdPool || ((lvl - nb.c) >= minPierce)') && code.includes('const reclaimOk = !isPdPool || ((nb.c - lvl) >= minPierce)'), 'S3B-08: в ветках SFP_1BAR должна присутствовать проверка reclaimOk для PDH/PDL');
+  pass('S3B-08: PDH/PDL SFP_1BAR reclaim/wick guard verified without regressing Swing H/L SFP_1BAR');
+}
+
+// Тест 70 (S6-01): Минимальные oauthScopes и webapp.access === MYSELF в apps_script/appsscript.json
+{
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'appsscript.json'), 'utf8'));
+  assert.strictEqual(manifest.webapp && manifest.webapp.access, 'MYSELF', 'S6-01: webapp.access должен быть MYSELF');
+  assert(Array.isArray(manifest.oauthScopes) && manifest.oauthScopes.length === 6, 'S6-01: должно быть 6 минимальных oauthScopes');
+  assert(manifest.oauthScopes.includes('https://www.googleapis.com/auth/spreadsheets.currentonly'), 'S6-01: должен использоваться spreadsheets.currentonly');
+  assert(!manifest.oauthScopes.includes('https://www.googleapis.com/auth/spreadsheets'), 'S6-01: широкий скоуп spreadsheets не должен использоваться');
+  assert(!manifest.oauthScopes.some(s => s.includes('/drive')), 'S6-01: скоуп drive не должен использоваться');
+  pass('S6-01: appsscript.json minimal oauthScopes (6 scopes, currentonly) & webapp.access=MYSELF verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

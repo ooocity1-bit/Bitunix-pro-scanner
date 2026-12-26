@@ -5610,8 +5610,8 @@ function appendAndRenderHistoryV19_(ss, newRecords, nowStr) {
     const existing = readHistoryRecordsV19_(ss);
     const merged = mergeHistoryRecordsV19_(existing, newRecords);
     const sh = ss.getSheetByName(TAB_HISTORY_V19);
-    // Перерисовываем при первом создании вкладки либо при появлении новых записей (или если история пуста)
-    if (!sh || (newRecords && newRecords.length > 0) || !existing.length) {
+    // Перерисовываем при первом создании вкладки, при появлении новых записей, если история пуста или не хватает буферных строк внизу
+    if (!sh || (newRecords && newRecords.length > 0) || !existing.length || sh.getMaxRows() <= sh.getLastRow()) {
       return renderHistoryTabV19_(ss, merged, nowStr);
     }
     return null;

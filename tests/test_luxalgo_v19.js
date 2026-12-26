@@ -2045,8 +2045,34 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const rSwingSfp = ctx.analyzeLiquidityTfV19_(swingSfpBars, 104.9, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: false });
   assert.strictEqual(rSwingSfp.swept, true, 'S3B-08: Swing H SFP_1BAR должен оставаться валидным');
   assert.strictEqual(rSwingSfp.sweep.sweepType, 'SFP_1BAR', 'S3B-08: тип снятия должен быть SFP_1BAR');
-  assert(code.includes('const reclaimOk = !isPdPool || ((lvl - nb.c) >= minPierce)') && code.includes('const reclaimOk = !isPdPool || ((nb.c - lvl) >= minPierce)'), 'S3B-08: в ветках SFP_1BAR должна присутствовать проверка reclaimOk для PDH/PDL');
-  pass('S3B-08: PDH/PDL SFP_1BAR reclaim/wick guard verified without regressing Swing H/L SFP_1BAR');
+
+  // Поведенческая проверка PDH SFP_1BAR через bars[n-3] (F-01 + S3B-08): слабый возврат отклоняется, сильный принимается
+  const pdhBase = [
+    mkD(90, 92, 89, 91, 0),
+    mkD(91, 93, 90, 92, 1),
+    mkD(92, 94, 91, 93, 2),
+    mkD(93, 95, 92, 94, 3),
+    mkD(94, 96, 93, 95, 4),
+    mkD(95, 97, 94, 96, 5),
+    mkD(96, 98, 95, 97, 6),
+    mkD(97, 100.0, 96, 99, 7)
+  ];
+  const pdhWeakSfp = pdhBase.concat([
+    mkD(99, 102.0, 98.5, 101.2, 8),
+    mkD(101.2, 101.3, 99.9, 99.98, 9)
+  ]);
+  const rPdhWeak = ctx.analyzeLiquidityTfV19_(pdhWeakSfp, 99.95, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: true });
+  assert.strictEqual(rPdhWeak.swept, false, 'F-01/S3B-08: слабый PDH SFP_1BAR без reclaimOk должен отклоняться');
+
+  const pdhStrongSfp = pdhBase.concat([
+    mkD(99, 102.0, 98.5, 101.2, 8),
+    mkD(101.2, 101.5, 98.0, 98.5, 9)
+  ]);
+  const rPdhStrong = ctx.analyzeLiquidityTfV19_(pdhStrongSfp, 98.4, { tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: true });
+  assert.strictEqual(rPdhStrong.swept, true, 'F-01/S3B-08: сильный 2-свечной PDH SFP_1BAR должен детектироваться');
+  assert.strictEqual(rPdhStrong.sweep.kind, 'PDH', 'F-01/S3B-08: kind должен быть PDH');
+  assert.strictEqual(rPdhStrong.sweep.sweepType, 'SFP_1BAR', 'F-01/S3B-08: sweepType должен быть SFP_1BAR');
+  pass('S3B-08: PDH/PDL SFP_1BAR reclaim/wick guard verified behaviorally without regressing Swing H/L SFP_1BAR');
 }
 
 // Тест 70 (S6-01): Минимальные oauthScopes и webapp.access === MYSELF в apps_script/appsscript.json
@@ -2081,16 +2107,18 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
       getScriptProperties: () => ({
         getProperty: (k) => (Object.prototype.hasOwnProperty.call(store71, k) ? store71[k] : null),
         setProperty: (k, v) => { assert(Buffer.byteLength(String(v), 'utf8') <= 9000, 'Ключ PropertiesService ' + k + ' превысил 9 КБ'); store71[k] = String(v); },
+        setProperties: (map) => { store71.__batchCalls = (store71.__batchCalls || 0) + 1; Object.keys(map).forEach(k => { assert(Buffer.byteLength(String(map[k]), 'utf8') <= 9000, 'Ключ PropertiesService ' + k + ' превысил 9 КБ'); store71[k] = String(map[k]); }); },
         deleteProperty: (k) => { delete store71[k]; }
       })
     }
   });
   vm.runInContext(code, chunkCtx);
   chunkCtx.saveSidebarBucketsV19_(bigBuckets);
+  assert.strictEqual(store71.__batchCalls, 1, 'F-02: чанки корзин должны записываться атомарно одним вызовом setProperties');
   assert(Number(store71.SIDEBAR_BUCKETS_V19_N) >= 2, 'Большая карта корзин (450 пар) должна сохраняться чанками');
   const restored = chunkCtx.readSidebarBucketsV19_();
   assert.strictEqual(Object.keys(restored).length, 450, 'Чанкованное чтение корзин должно восстановить все 450 пар без потерь');
-  pass('Unlimited sidebar pipeline (>80) & chunked PropertiesService buckets (450 pairs) verified');
+  pass('Unlimited sidebar pipeline (>80) & atomic chunked PropertiesService buckets (450 pairs) verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

@@ -607,7 +607,8 @@
       utcSyncedCount: 0,
       scanMeta: '',
       refreshInFlight: false,
-      refreshTimer: null
+      refreshTimer: null,
+      refreshReqSeq: 0
     };
 
     function fmtPrice(p) {
@@ -1279,6 +1280,7 @@
       const btn = document.getElementById('btnReload');
       if (state.refreshInFlight || (btn && btn.disabled)) return;
       state.refreshInFlight = true;
+      const reqSeq = ++state.refreshReqSeq;
       if (state.debounceTimer) {
         clearTimeout(state.debounceTimer);
         state.debounceTimer = null;
@@ -1299,12 +1301,15 @@
         }
       };
       state.refreshTimer = setTimeout(() => {
+        if (reqSeq !== state.refreshReqSeq) return;
+        ++state.refreshReqSeq;
         unlock();
         setStatus('⚠️ Таймаут ответа от таблицы — попробуй обновить снова', 'syncing');
       }, 300000);
       setStatus('⏳ Обновляю все пары + 4H...', 'syncing');
       google.script.run
         .withSuccessHandler((data) => {
+          if (reqSeq !== state.refreshReqSeq) return;
           unlock();
           applyData(data);
           if (data && data.scanSummary) {
@@ -1322,6 +1327,7 @@
           }
         })
         .withFailureHandler((err) => {
+          if (reqSeq !== state.refreshReqSeq) return;
           unlock();
           setStatus('Ошибка обновления: ' + (err && err.message ? err.message : err), '');
           if (state.pendingSync && !state.syncInFlight) {

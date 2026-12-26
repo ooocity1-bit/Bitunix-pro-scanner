@@ -1666,7 +1666,7 @@ function extractStrictSwingsV19_(bars, left, right, minSwingAtr, atr) {
 }
 
 /**
- * Строгий stateful-движок SMC StructPro v19.8 поверх ATR-подтверждённых свингов (zero-lookahead).
+ * Строгий stateful-движок SMC StructPro v19.7 поверх ATR-подтверждённых свингов (zero-lookahead).
  * - Пивот активируется строго после подтверждения (piv.i + strictLR).
  * - Строго различает BOS (продолжение по тренду) и CHoCH (разворот против тренда) — никогда не путает их.
  * - Фильтр Body-Acceptance + Anti-SFP: пробой требует закрытия тела >= 0.08*ATR за уровнем ИЛИ 2 закрытия подряд,
@@ -2599,7 +2599,11 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     pools.push({ side: 'SSL', kind: 'Swing L', lvl: lows[i].p, confirmIdx: lows[i].i + pivotLR, priority: 2 });
   }
 
-  // 3) PDH / PDL на 1D: позавчерашний — только для проверки снятия вчерашней свечой; вчерашний закрытый — актуальные PDH/PDL магниты на сегодня
+  // 3) PDH / PDL на 1D: n-3 — для 2-свечного SFP_1BAR (пробой n-2 + возврат n-1); n-2 — для 1-свечного WICK на n-1; n-1 — актуальные PDH/PDL магниты на сегодня
+  if (includePrevBar && n >= 3) {
+    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 3].h, confirmIdx: n - 3, priority: 1, forSweepOnly: true });
+    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 3].l, confirmIdx: n - 3, priority: 1, forSweepOnly: true });
+  }
   if (includePrevBar && n >= 2) {
     pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 2].h, confirmIdx: n - 2, priority: 1, forSweepOnly: true });
     pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 2].l, confirmIdx: n - 2, priority: 1, forSweepOnly: true });
@@ -4157,7 +4161,12 @@ function runManualCheckV19_(ss, sh, silent, override) {
       });
     });
     let resps = [];
-    try { resps = UrlFetchApp.fetchAll(reqs); } catch (e) {}
+    try {
+      resps = UrlFetchApp.fetchAll(reqs);
+    } catch (e) {
+      Logger.log('runManualCheckV19_ fetchAll err (' + sym + '): ' + e);
+      resps = reqs.map(r => { try { return UrlFetchApp.fetch(r.url, r); } catch (fe) { return null; } });
+    }
 
     if (needTicker) {
       const tk = parseTickerResp(resps[0]);
@@ -4732,8 +4741,9 @@ function saveSidebarBucketsV19_(bucketsMap) {
       const chunkSize = 7500;
       const chunks = [];
       for (let i = 0; i < raw.length; i += chunkSize) chunks.push(raw.slice(i, i + chunkSize));
-      for (let i = 0; i < chunks.length; i++) props.setProperty('SIDEBAR_BUCKETS_V19_' + i, chunks[i]);
-      props.setProperty('SIDEBAR_BUCKETS_V19_N', String(chunks.length));
+      const chunkMap = { SIDEBAR_BUCKETS_V19_N: String(chunks.length) };
+      for (let i = 0; i < chunks.length; i++) chunkMap['SIDEBAR_BUCKETS_V19_' + i] = chunks[i];
+      props.setProperties(chunkMap, false);
       try { props.deleteProperty('SIDEBAR_BUCKETS_V19'); } catch (de) {}
       for (let i = chunks.length; i < prevChunks; i++) { try { props.deleteProperty('SIDEBAR_BUCKETS_V19_' + i); } catch (de) {} }
     }

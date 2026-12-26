@@ -1,5 +1,8 @@
 name: Deploy to Google Apps Script (Test-Gated)
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ main ]
@@ -39,7 +42,7 @@ jobs:
           fi
           printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
           chmod 600 "$HOME/.clasprc.json"
-          npm install -g @google/clasp
+          npm install -g @google/clasp@3.4.1
           if [ ! -f apps_script/.clasp.json ]; then
             printf '{"scriptId":"1SpyreY6OHdw4uk3NwvtVrNVL-zOuYhjme1R_jk-Xme9xXGPc996sXNcs","rootDir":"."}\n' > apps_script/.clasp.json
           fi

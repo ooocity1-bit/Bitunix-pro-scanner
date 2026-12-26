@@ -585,7 +585,7 @@ function fetchExternalVolsV19_(forceRefresh) {
   } catch (e) {}
 
   const result = { map: map, okCount: okCount };
-  if (okCount > 0 && Object.keys(map).length > 0) cachePutChunkedV19_(CACHE_KEY, result, 1800);
+  if (okCount > 0 && Object.keys(map).length > 0) cachePutChunkedV19_(CACHE_KEY, result, 3300);
   return result;
 }
 
@@ -3851,7 +3851,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec);
   renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (ждут POI ' + longWaitPoi + ' · ждут BOS ' + longWaitBos + ' · отсеяно против 1D: ' + longCounter1d + ')' + metaCommon, cfg.minEff);
   renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (ждут POI ' + shortWaitPoi + ' · ждут BOS ' + shortWaitBos + ' · отсеяно против 1D: ' + shortCounter1d + ')' + metaCommon, cfg.minEff);
-  appendAndRenderHistoryV19_(ss, newHistoryRecs, nowStr);
+  appendAndRenderHistoryV19_(ss, newHistoryRecs, nowStr, { deferRender: (Date.now() - t0) > 260000 });
 
   if (cfg.emailEnabled) {
     if (longPoi.length || shortPoi.length) {
@@ -5984,6 +5984,7 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
   const bgs = [];
   const fcs = [];
   const fws = [];
+  const fss = [];
   const links = [];
   const mergeRows = [];
   const emptyRt = SpreadsheetApp.newRichTextValue().setText('').build();
@@ -5995,27 +5996,29 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
     const rb = new Array(HISTORY_COLS_V19);
     const rf = new Array(HISTORY_COLS_V19);
     const rw = new Array(HISTORY_COLS_V19);
+    const rfs = new Array(HISTORY_COLS_V19).fill(9.5);
 
     if (rowObj.kind === 'MONTH') {
       rb.fill('#1E3A5F');
       rf.fill('#FFFFFF');
       rw.fill('bold');
+      rfs.fill(10.5);
       links.push([emptyRt]);
-      mergeRows.push({ r: rowObj.rowNum, h: 30, fs: 10.5 });
+      mergeRows.push({ r: rowObj.rowNum, h: 30 });
       eventParity = 0;
     } else if (rowObj.kind === 'WEEK') {
       rb.fill('#DBEAFE');
       rf.fill('#1E3A8A');
       rw.fill('bold');
       links.push([emptyRt]);
-      mergeRows.push({ r: rowObj.rowNum, h: 27, fs: 9.5 });
+      mergeRows.push({ r: rowObj.rowNum, h: 27 });
       eventParity = 0;
     } else if (rowObj.kind === 'DAY') {
       rb.fill('#F1F5F9');
       rf.fill('#0F172A');
       rw.fill('bold');
       links.push([emptyRt]);
-      mergeRows.push({ r: rowObj.rowNum, h: 25, fs: 9.5 });
+      mergeRows.push({ r: rowObj.rowNum, h: 25 });
       eventParity = 0;
     } else {
       const rec = rowObj.rec;
@@ -6046,6 +6049,7 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
     bgs.push(rb);
     fcs.push(rf);
     fws.push(rw);
+    fss.push(rfs);
   }
 
   const rng = sh.getRange(4, 1, totalDataRows, HISTORY_COLS_V19);
@@ -6053,7 +6057,8 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
     .setBackgrounds(bgs)
     .setFontColors(fcs)
     .setFontWeights(fws)
-    .setFontFamily('Arial').setFontSize(9.5).setVerticalAlignment('middle')
+    .setFontSizes(fss)
+    .setFontFamily('Arial').setVerticalAlignment('middle')
     .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
     .setBorder(true, true, true, true, true, true, '#E2E8F0', SpreadsheetApp.BorderStyle.SOLID);
 
@@ -6072,7 +6077,7 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
 
   mergeRows.forEach(m => {
     try {
-      sh.getRange(m.r, 1, 1, HISTORY_COLS_V19).merge().setFontSize(m.fs).setHorizontalAlignment('left');
+      sh.getRange(m.r, 1, 1, HISTORY_COLS_V19).merge();
       sh.setRowHeight(m.r, m.h);
     } catch (me) {}
   });
@@ -6101,16 +6106,33 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
   return model;
 }
 
-function appendAndRenderHistoryV19_(ss, newRecords, nowStr) {
+function appendAndRenderHistoryV19_(ss, newRecords, nowStr, opts) {
+  const PENDING_KEY = 'PENDING_HISTORY_RECS_V19';
   try {
-    const existing = readHistoryRecordsV19_(ss);
-    const merged = mergeHistoryRecordsV19_(existing, newRecords);
+    let pending = [];
+    try {
+      const raw = PropertiesService.getScriptProperties().getProperty(PENDING_KEY);
+      if (raw) { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) pending = parsed; }
+    } catch (pe) {}
+    const combinedNew = mergeHistoryRecordsV19_(pending, newRecords || []);
     const sh = ss.getSheetByName(TAB_HISTORY_V19);
     const hasTmpSplitTabs = !!(ss.getSheetByName('🟢 ИСТОРИЯ LONG') || ss.getSheetByName('🔴 ИСТОРИЯ SHORT'));
+    // Защита от таймаута 360с на холодном скане: если времени осталось мало и вкладка уже существует, сохраняем новые записи в буфер до следующего горячего запуска
+    if (opts && opts.deferRender && sh && !hasTmpSplitTabs) {
+      if (combinedNew.length > 0) {
+        try { PropertiesService.getScriptProperties().setProperty(PENDING_KEY, JSON.stringify(combinedNew)); } catch (se) {}
+      }
+      return { deferred: true, pendingCount: combinedNew.length };
+    }
+    const existing = readHistoryRecordsV19_(ss);
+    const merged = mergeHistoryRecordsV19_(existing, combinedNew);
     // Перерисовываем при первом создании вкладки, при появлении новых записей, если история пуста, не хватает буферных строк или есть временные вкладки
     let res = null;
-    if (!sh || hasTmpSplitTabs || (newRecords && newRecords.length > 0) || !existing.length || sh.getMaxRows() <= sh.getLastRow()) {
+    if (!sh || hasTmpSplitTabs || combinedNew.length > 0 || !existing.length || sh.getMaxRows() <= sh.getLastRow()) {
       res = renderHistoryTabV19_(ss, merged, nowStr);
+    }
+    if (pending.length > 0) {
+      try { PropertiesService.getScriptProperties().deleteProperty(PENDING_KEY); } catch (de) {}
     }
     if (hasTmpSplitTabs) {
       const histSh = ss.getSheetByName(TAB_HISTORY_V19);

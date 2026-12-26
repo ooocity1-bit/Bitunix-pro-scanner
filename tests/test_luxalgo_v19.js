@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 91;
+const TOTAL = 92;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2631,6 +2631,17 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(src.includes('const hitOb = (!rng.isRange) && ob ?'), 'analyzeSmcTfV19_ обязан сбрасывать hitOb в false при rng.isRange');
   assert(src.includes('if (!rng.isRange) {\n    const fvgTol = 0.10 * atr;'), 'analyzeSmcTfV19_ обязан пропускать FVG-хит при rng.isRange');
   pass('Cache-parity: recomputeMtfForLivePriceV19_ fvgStr sync & RANGE hitOb/hitFvg=false verified');
+}
+
+// Тест 92 (perf-audit): TTL fetchExternalVolsV19_ = 3300с, батч setFontSizes в renderHistoryTabV19_ и deferRender-буфер истории
+{
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
+  assert(src.includes('cachePutChunkedV19_(CACHE_KEY, result, 3300)'), 'fetchExternalVolsV19_ должен кэшировать на 3300с');
+  assert(src.includes('.setFontSizes(fss)'), 'renderHistoryTabV19_ должен применять setFontSizes батчем');
+  assert(!src.includes('merge().setFontSize(m.fs)'), 'В mergeRows.forEach не должно быть поштучного setFontSize/setHorizontalAlignment');
+  assert(src.includes('deferRender: (Date.now() - t0) > 260000'), 'run4hPoiScanV19_ должен передавать deferRender при t0 > 260с');
+  assert(src.includes("const PENDING_KEY = 'PENDING_HISTORY_RECS_V19'"), 'appendAndRenderHistoryV19_ должен буферизовать отложенные записи');
+  pass('Perf-audit: 3300s ext-vol TTL, batched setFontSizes & deferRender history buffer verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

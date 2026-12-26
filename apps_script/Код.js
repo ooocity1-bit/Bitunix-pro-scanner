@@ -1051,14 +1051,30 @@ function extract4hStructureStateV19_(bars, cfg) {
     for (let k = sw[4].i + 1; k < bars.length; k++) {
       const beyond = (dir === 'LONG') ? (bars[k].c > sw[3].p) : (bars[k].c < sw[3].p);
       if (!bosConfirmed) {
-        consecBos = beyond ? (consecBos + 1) : 0;
-        if (dir === 'LONG' && bars[k].h > runExt) { runExt = bars[k].h; impEndIdx = k; }
-        if (dir === 'SHORT' && bars[k].l < runExt) { runExt = bars[k].l; impEndIdx = k; }
-        if (consecBos >= 2) bosConfirmed = true;
+        if (beyond) {
+          consecBos++;
+          if (dir === 'LONG' && bars[k].h > runExt) { runExt = bars[k].h; impEndIdx = k; }
+          if (dir === 'SHORT' && bars[k].l < runExt) { runExt = bars[k].l; impEndIdx = k; }
+          if (consecBos >= 2) bosConfirmed = true;
+        } else {
+          consecBos = 0;
+        }
       } else {
         if (dir === 'LONG' && bars[k].c > runExt) { runExt = Math.max(runExt, bars[k].h); impEndIdx = k; }
         if (dir === 'SHORT' && bars[k].c < runExt) { runExt = Math.min(runExt, bars[k].l); impEndIdx = k; }
       }
+    }
+    const hasValidCloseExt = bosConfirmed && (dir === 'LONG' ? (runExt > sw[3].p + 0.5 * atr) : (runExt < sw[3].p - 0.5 * atr));
+    if (!hasValidCloseExt) {
+      return {
+        st: 'WAIT_BOS',
+        dir: dir,
+        eff: Number(eff.toFixed(2)),
+        chain: chainStr,
+        invLvl: freshInv,
+        sw4t: sw[4].t,
+        impBoundsStr: fmtPriceV19_(sw[2].p) + ' → ' + fmtPriceV19_(sw[3].p)
+      };
     }
     impLow = (dir === 'LONG') ? freshInv : runExt;
     impHigh = (dir === 'LONG') ? runExt : freshInv;
@@ -2304,10 +2320,8 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
   const strongPct = Number((((strong - lp) / lp) * 100).toFixed(1));
   const weakPct = Number((((weak - lp) / lp) * 100).toFixed(1));
   const rawRetrace = isLong ? (((impHi - lp) / impRange) * 100) : (((lp - impLo) / impRange) * 100);
-  const beyondExtreme = Boolean(rawRetrace < 0 || (isFinite(Number(htfRow.retracePct)) && Number(htfRow.retracePct) < 0));
-  const retracePct = isFinite(Number(htfRow.retracePct))
-    ? Number(htfRow.retracePct)
-    : Math.round(rawRetrace);
+  const beyondExtreme = Boolean(rawRetrace < 0);
+  const retracePct = Math.round(rawRetrace);
 
   // 1. Слом HTF уже пробит
   if ((isLong && lp <= strong) || (!isLong && lp >= strong)) {
@@ -4008,7 +4022,11 @@ function canReuseManualMtfCacheV19_(cached, livePrice) {
   if (!(cp > 0) || Math.abs(livePrice - cp) / cp >= 0.008) return false;
   const liqCrossed = (lq) => Boolean(lq && (
     (lq.nearestBsl && Number(lq.nearestBsl.lvl) > 0 && livePrice >= Number(lq.nearestBsl.lvl)) ||
-    (lq.nearestSsl && Number(lq.nearestSsl.lvl) > 0 && livePrice <= Number(lq.nearestSsl.lvl))
+    (lq.nearestSsl && Number(lq.nearestSsl.lvl) > 0 && livePrice <= Number(lq.nearestSsl.lvl)) ||
+    (lq.swept && lq.sweep && isFinite(Number(lq.sweep.sweepExt)) && (
+      (lq.sweep.side === 'BSL' && livePrice > Number(lq.sweep.sweepExt)) ||
+      (lq.sweep.side === 'SSL' && livePrice < Number(lq.sweep.sweepExt))
+    ))
   ));
   if (liqCrossed(cached.mtf.liq1d) || liqCrossed(cached.mtf.liq4h)) return false;
   return true;
@@ -4123,6 +4141,8 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
   }
   newRows.forEach(r => { if (r && r.tf) newByTf[String(r.tf).toLowerCase()] = r; });
   out.byTf = newByTf;
+  const orderedRows = ['1w', '1d', '4h', '1h', '15m'].map(k => newByTf[k]).filter(Boolean);
+  if (orderedRows.length === 5 || !newRows.length) out.rows = orderedRows;
 
   // Полная 100% синхронизация ролей, roleHuman, ctRoom и сводных полей через единый helper
   const summary = populateMtfRolesAndRoomV19_(newByTf, lp, mtf.symLabel || 'BTC');
@@ -4531,7 +4551,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
   if (!rawSym) {
     ensureManualTabV19_(ss, true);
     if (!silent) ss.toast('Введи тикер в жёлтую ячейку B2 (например, ETHUSDT).', '🎯 ПРОВЕРКА ВХОДА', 5);
-    return '';
+    return '|' + rawDir;
   }
 
   const openSet = getOpenSetFastV19_();
@@ -4649,7 +4669,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
         reason: 'Проверь тикер (например, ETHUSDT или SOLUSDT)'
       });
       renderManualCardV19_(sh, card, nowStr);
-      return;
+      return handledKey;
     }
 
     barsByTf = {};
@@ -5105,10 +5125,10 @@ function onEditV195(e) {
     try {
       const ss = sh.getParent();
       ensureManualTabV19_(ss, false);
-      const handledKey = runManualCheckV19_(ss, sh, true) || '';
+      const handledKey = runManualCheckV19_(ss, sh, true);
       const afterBD = sh.getRange('B2:D2').getValues()[0];
       const afterKey = String(afterBD[0] || '').trim().toUpperCase() + '|' + String(afterBD[2] || '').trim().toUpperCase();
-      if (handledKey && afterKey !== handledKey) {
+      if (typeof handledKey === 'string' && afterKey !== handledKey) {
         runManualCheckV19_(ss, sh, true);
       }
     } finally {
@@ -5813,7 +5833,7 @@ function ensureHistoryTabV19_(ss) {
   const needInit = (!sh)
     || (sh.getMaxColumns() < HISTORY_COLS_V19)
     || (String(sh.getRange('A3').getValue() || '').indexOf('Дата и время') < 0);
-  if (!sh) sh = ss.insertSheet(TAB_HISTORY_V19, 3);
+  if (!sh) sh = ss.insertSheet(TAB_HISTORY_V19, Math.min(3, ss.getSheets().length));
 
   if (needInit) {
     safeClearSheetV19_(sh, 6, HISTORY_COLS_V19);

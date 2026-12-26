@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 88;
+const TOTAL = 90;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2468,6 +2468,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(rec.byTf['1d'].ctRoom && rec.byTf['1d'].ctRoom.state === 'BEFORE_POI', 'Ожидалось восстановление ctRoom на 1D');
   assert(rec.byTf['1w'].roleHuman.includes('Запас до 1W 50%: 2055.2 (+30.3%)'), 'Ожидалось восстановление 1W roleHuman');
   assert(rec.masterHuman && rec.masterHuman.includes('1D≠1W'), 'Ожидалось восстановление masterHuman');
+  assert.strictEqual(rec.rows.length, 5, 'recomputeMtfForLivePriceV19_ обязан восстанавливать 5 строк out.rows из byTf');
   pass('Stale pre-deploy cache recovery (mixed-case byTf & missing label/ctRoom) verified');
 }
 
@@ -2554,7 +2555,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const idxDel = src.indexOf('if (KEEP_TABS_V19.indexOf(sh.getName()) < 0 && remaining > 1)');
   assert(idxMig > 0 && idxDel > idxMig, 'AUD-01: миграция временных вкладок истории должна идти ДО их удаления');
   assert(src.includes('ensureHistoryTabV19_(ss);'), 'AUD-01: cleanupAndOrderTabsV19_ должен вызывать ensureHistoryTabV19_(ss)');
-  assert(src.includes('ss.insertSheet(TAB_HISTORY_V19, 3)'), 'AUD-01: ensureHistoryTabV19_ должен вставлять вкладку на позицию 3');
+  assert(src.includes('ss.insertSheet(TAB_HISTORY_V19, Math.min(3, ss.getSheets().length))'), 'AUD-01: ensureHistoryTabV19_ должен безопасно вставлять вкладку на позицию 3');
   assert(src.includes('sh.collapseAllRowGroups();') && !src.includes('sh.getRowGroup(g.startRow, 3).collapse()'), 'AUD-06: рендер истории обязан использовать O(1) collapseAllRowGroups');
   assert(src.includes('const handledKey = runManualCheckV19_(ss, sh, true)'), 'AUD-05: onEditV195 должен сравнивать afterKey с handledKey');
   assert(src.includes('Math.max(sh.getLastRow(), Math.min(sh.getMaxRows(), 4))'), 'AUD-11: renderPoiTabV19_ должен разъединять строку 4 даже при пустом A4');
@@ -2574,6 +2575,36 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const invMd = fs.readFileSync(path.join(__dirname, '..', 'docs', 'rules', 'INVARIANT_RULES.md'), 'utf8');
   assert(invMd.includes('Строго 7 вкладок') && invMd.includes('📜 ИСТОРИЯ POI'), 'AUD-09: INVARIANT_RULES.md R6 должен описывать 7 вкладок');
   pass('AUD-08/09/10 Sidebar micro-price, deploy R15/R13 gate & 7-tab docs verified');
+}
+
+
+// Тест 89 (diff-audit): computeCounterTrendRoomV19_ игнорирует retracePct: null/устаревший и считает по livePrice
+{
+  const rowNull = { tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 100, weakLvl: 200, fibMin: 50, fibMax: 85, retracePct: null };
+  // livePrice=110 -> реальный откат 90% (> fibMax 85%), не должно превращаться в retracePct=0 / BEFORE_POI
+  const r1 = ctx.computeCounterTrendRoomV19_(rowNull, 110);
+  assert.strictEqual(r1.state, 'PAST_FIBMAX_BEFORE_STRONG', 'retracePct:null при 90% откате должен давать PAST_FIBMAX_BEFORE_STRONG, а не ' + r1.state);
+  const rowStale = Object.assign({}, rowNull, { retracePct: 10 });
+  const r2 = ctx.computeCounterTrendRoomV19_(rowStale, 110);
+  assert.strictEqual(r2.state, 'PAST_FIBMAX_BEFORE_STRONG', 'Устаревший retracePct=10 при lp=110 должен пересчитываться по livePrice');
+  // sweepExt guard в canReuseManualMtfCacheV19_
+  const cachedSw = { cachedPrice: 100, h4State: { st: 'ACTIVE' }, mtf: { liq1d: { swept: true, sweep: { side: 'BSL', sweepExt: 100.4 }, nearestBsl: { lvl: 105 }, nearestSsl: { lvl: 95 } }, liq4h: null } };
+  assert.strictEqual(ctx.canReuseManualMtfCacheV19_(cachedSw, 100.5), false, 'Пробой sweepExt (100.4) должен сбрасывать кэш');
+  pass('Diff-audit: computeCounterTrendRoomV19_ live retracePct (no null->0) & sweepExt cache guard verified');
+}
+
+// Тест 90 (diff-audit): safe insertSheet index при <3 вкладках, !isFreshImpulse beyond-only & onEditV195 return handledKey
+{
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
+  assert(src.includes('ss.insertSheet(TAB_HISTORY_V19, Math.min(3, ss.getSheets().length))'), 'ensureHistoryTabV19_ обязан клэмпить индекс вставки по ss.getSheets().length');
+  assert(src.includes("return '|' + rawDir;"), 'runManualCheckV19_ при пустом B2 обязан возвращать |rawDir');
+  assert(src.includes("typeof handledKey === 'string' && afterKey !== handledKey"), 'onEditV195 обязан сравнивать handledKey даже при пустом B2');
+  const mcStart = src.indexOf('function runManualCheckV19_');
+  const mcEnd = src.indexOf('function ensureLiveTabV19_');
+  const mcBody = src.slice(mcStart, mcEnd);
+  assert(!/\breturn;\s*\n/.test(mcBody), 'В runManualCheckV19_ не должно оставаться голых return; без handledKey');
+  assert(src.includes('const hasValidCloseExt = bosConfirmed'), '!isFreshImpulse обязан проверять hasValidCloseExt по close-only runExt');
+  pass('Diff-audit: safe insertSheet clamp, zero bare return in runManualCheckV19_ & hasValidCloseExt verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

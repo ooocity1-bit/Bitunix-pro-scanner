@@ -604,7 +604,10 @@
       pendingBuckets: [],
       bucketConfirmed: {},
       livePricesOk: true,
-      utcSyncedCount: 0
+      utcSyncedCount: 0,
+      scanMeta: '',
+      refreshInFlight: false,
+      refreshTimer: null
     };
 
     function fmtPrice(p) {
@@ -619,8 +622,9 @@
 
     function fmtVol(v) {
       const n = Number(v);
-      if (!n || isNaN(n) || n <= 0) return '—';
+      if (!isFinite(n) || n <= 0) return '—';
       if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+      if (n >= 1e8) return (n / 1e6).toFixed(0) + 'M';
       if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
       if (n >= 1e3) return (n / 1e3).toFixed(0) + 'K';
       return String(Math.round(n));
@@ -751,31 +755,37 @@
         else state.buckets[p.sym] = p.target;
       });
 
+      let autoTabNote = '';
       if (!state.initialized) {
         state.initialized = true;
         if (state.tab === 'long' && getMergedCount('long') === 0) {
-          if (getMergedCount('short') > 0) state.tab = 'short';
-          else if (getMergedCount('watch') > 0) state.tab = 'watch';
-          else state.tab = 'all';
+          if (getMergedCount('short') > 0) { state.tab = 'short'; autoTabNote = ' · авто: Шорт (Лонг пуст)'; }
+          else if (getMergedCount('watch') > 0) { state.tab = 'watch'; autoTabNote = ' · авто: Посмотр. (Лонг пуст)'; }
+          else { state.tab = 'all'; autoTabNote = ' · авто: Все (Лонг пуст)'; }
         }
       }
 
       state.livePricesOk = Boolean(d.livePricesOk);
       state.utcSyncedCount = Number(d.utcSyncedCount || 0);
+      state.scanMeta = String(d.scanMeta || '');
 
       updateTabCounters();
       renderTabs();
       rebuildFiltered(true);
 
       const utcWarn = (state.all.length > 0 && d.utcSyncedCount === 0) ? ' · % дня: кэш листа' : '';
+      const scanPart = state.scanMeta ? (' · 4H: ' + state.scanMeta) : '';
       if (!d.livePricesOk) {
-        setStatus('⚠️ Цены с листа (LIVE API недоступен)' + utcWarn, 'syncing');
+        setStatus('⚠️ Цены с листа (LIVE API недоступен)' + utcWarn + autoTabNote + scanPart, 'syncing');
       } else if (utcWarn) {
-        setStatus('Обновлено: ' + state.all.length + ' OPEN пар' + utcWarn, 'syncing');
+        setStatus('Обновлено: ' + state.all.length + ' OPEN пар' + utcWarn + autoTabNote + scanPart, 'syncing');
       } else {
-        setStatus('Обновлено: ' + state.all.length + ' OPEN пар', 'ok');
+        setStatus('Обновлено: ' + state.all.length + ' OPEN пар' + autoTabNote + scanPart, 'ok');
       }
-      document.getElementById('list').focus();
+      const searchEl = document.getElementById('searchInput');
+      if (!searchEl || document.activeElement !== searchEl) {
+        document.getElementById('list').focus();
+      }
     }
 
     function updateTabCounters() {
@@ -954,7 +964,7 @@
 
         const chgVal = Number(item.chg || 0);
         const chgStr = (chgVal > 0 ? '+' : '') + chgVal.toFixed(2) + '%';
-        const chgCls = chgVal >= 0 ? 'chg-cell pos' : 'chg-cell neg';
+        const chgCls = chgVal > 0 ? 'chg-cell pos' : (chgVal < 0 ? 'chg-cell neg' : 'chg-cell');
 
         const safeSym = escHtml(item.sym);
         row.innerHTML =
@@ -1031,7 +1041,8 @@
         dBadge.textContent = '4H ' + meta.dir + ' POI';
         dBadge.className = 'badge ' + (meta.dir === 'LONG' ? 'long' : 'short');
         dPoi.style.display = 'block';
-        dPoi.textContent = 'POI: ' + (meta.poiLabel || '—') + (meta.inv ? (' · Инв: ' + meta.inv) : '');
+        dPoi.textContent = 'POI: ' + (meta.poiLabel || '—') + (meta.inv ? (' · Инв: ' + meta.inv) : '') + (state.scanMeta ? (' · 4H: ' + state.scanMeta) : '');
+        dPoi.title = state.scanMeta ? ('Расчёт 4H POI/инв.: ' + state.scanMeta) : '';
         if (meta.eff > 0) { dEff.style.display = 'inline-block'; dEff.textContent = 'Eff ' + Number(meta.eff).toFixed(2); }
         else { dEff.style.display = 'none'; }
       } else if (wbInfo) {
@@ -1058,7 +1069,7 @@
       dPrice.textContent = fmtPrice(item.price);
       const chgVal = Number(item.chg || 0);
       dChg.textContent = (chgVal > 0 ? '+' : '') + chgVal.toFixed(2) + '%';
-      dChg.className = 'detail-chg ' + (chgVal >= 0 ? 'pos' : 'neg');
+      dChg.className = 'detail-chg' + (chgVal > 0 ? ' pos' : (chgVal < 0 ? ' neg' : ''));
       dVol.textContent = 'Объём 7б: $' + fmtVol(item.vol);
       dMarket.textContent = '● Bitunix OPEN · ' + (item.mkt || 'Крипто');
       dLink.href = 'https://www.bitunix.com/contract-trade/' + encodeURIComponent(item.sym);
@@ -1095,7 +1106,7 @@
       }
       const sym = state.selectedSym;
       if (!sym) return;
-      if (state.syncInFlight) {
+      if (state.syncInFlight || state.refreshInFlight) {
         state.pendingSync = { sym: sym, dirHint: getDirHintForSym(sym), force: false };
         setStatus('⏳ В очереди: ' + sym + '...', 'syncing');
         return;
@@ -1134,7 +1145,7 @@
         setStatus('Готово: ' + sym, 'ok');
         return;
       }
-      if (state.syncInFlight) {
+      if (state.syncInFlight || state.refreshInFlight) {
         state.pendingSync = { sym: sym, dirHint: dirHint, force: Boolean(force) };
         setStatus('⏳ В очереди: ' + sym + '...', 'syncing');
         return;
@@ -1266,30 +1277,58 @@
 
     function refreshAllData() {
       const btn = document.getElementById('btnReload');
-      if (btn && btn.disabled) return;
+      if (state.refreshInFlight || (btn && btn.disabled)) return;
+      state.refreshInFlight = true;
+      if (state.debounceTimer) {
+        clearTimeout(state.debounceTimer);
+        state.debounceTimer = null;
+      }
       if (btn) {
         btn.disabled = true;
         btn.textContent = '⏳...';
       }
+      const unlock = () => {
+        if (state.refreshTimer) {
+          clearTimeout(state.refreshTimer);
+          state.refreshTimer = null;
+        }
+        state.refreshInFlight = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '🔄 Обновить';
+        }
+      };
+      state.refreshTimer = setTimeout(() => {
+        unlock();
+        setStatus('⚠️ Таймаут ответа от таблицы — попробуй обновить снова', 'syncing');
+      }, 300000);
       setStatus('⏳ Обновляю все пары + 4H...', 'syncing');
       google.script.run
         .withSuccessHandler((data) => {
-          if (btn) {
-            btn.disabled = false;
-            btn.textContent = '🔄 Обновить';
-          }
+          unlock();
           applyData(data);
           if (data && data.scanSummary) {
             const s = data.scanSummary;
-            setStatus('✅ Обновлено ' + s.liveCount + ' пар за ' + s.sec + 'с (L:' + s.longCount + ' · S:' + s.shortCount + ')', 'ok');
+            const lc = (s.liveCount !== undefined && s.liveCount !== null) ? s.liveCount : '—';
+            const sec = (s.sec !== undefined && s.sec !== null) ? s.sec : '—';
+            const lg = (s.longCount !== undefined && s.longCount !== null) ? s.longCount : '—';
+            const sh = (s.shortCount !== undefined && s.shortCount !== null) ? s.shortCount : '—';
+            setStatus('✅ Обновлено ' + lc + ' пар за ' + sec + 'с (L:' + lg + ' · S:' + sh + ')', 'ok');
+          }
+          if (state.pendingSync && !state.syncInFlight) {
+            const next = state.pendingSync;
+            state.pendingSync = null;
+            syncToSheet(next.force, next.sym, next.dirHint);
           }
         })
         .withFailureHandler((err) => {
-          if (btn) {
-            btn.disabled = false;
-            btn.textContent = '🔄 Обновить';
-          }
+          unlock();
           setStatus('Ошибка обновления: ' + (err && err.message ? err.message : err), '');
+          if (state.pendingSync && !state.syncInFlight) {
+            const next = state.pendingSync;
+            state.pendingSync = null;
+            syncToSheet(next.force, next.sym, next.dirHint);
+          }
         })
         .refreshAllFromSidebarV195();
     }

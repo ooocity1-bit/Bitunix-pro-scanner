@@ -20,9 +20,12 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Mandatory Pre-Deploy Gate (Syntax + 42 Unit Tests)
+      - name: Mandatory Pre-Deploy Gate (Syntax + Sidebar JS + Permissions + 67 Unit Tests)
         run: |
           node --check "apps_script/Код.js"
+          node -e "const fs=require('fs'),vm=require('vm');const h=fs.readFileSync('apps_script/Sidebar.html','utf8');const m=h.match(/<script>([\s\S]*?)<\/script>/);if(!m)throw new Error('Missing <script> in Sidebar.html');new vm.Script(m[1],{filename:'Sidebar.html'});console.log('Sidebar.html JS syntax OK');"
+          test -x deploy_live_v1831.command
+          ! grep -qE '^\s*schedule:' .github/workflows/scan.yml
           node tests/test_luxalgo_v19.js
 
       - name: Deploy apps_script to Google Apps Script via clasp
@@ -42,4 +45,7 @@ jobs:
           fi
           cd apps_script
           clasp push --force
-          rm -f "$HOME/.clasprc.json" .clasp.json
+
+      - name: Cleanup clasp credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json" apps_script/.clasp.json

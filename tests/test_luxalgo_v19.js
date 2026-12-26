@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 62;
+const TOTAL = 67;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -1730,6 +1730,282 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(rOut.sweep.side, 'SSL', 'S3B-07: на outside-bar свече должен победить более глубокий прокол SSL (-5.0 vs +0.25): ' + JSON.stringify(rOut.sweep));
 
   pass('S3B-03+S3B-05+S3B-07: 1D sweep 4H/close invalidation, 00:00–04:00 UTC 1h/15m magnet filter & outside-bar tie-break verified');
+}
+
+// ---------- TEST 63 (S1-07, S1-08, S1-09): isApiSupported===false -> TradFi, дедупликация /tickers, normalizeSymV19_('PERP') === 'PERPUSDT' ----------
+{
+  // S1-07 + S1-08: mock trading_pairs (>=100 OPEN) + /tickers с дубликатом BTCUSDT и пробелами
+  const pairsData = [];
+  const tickersData = [];
+  for (let i = 0; i < 100; i++) {
+    const sym = (i === 0) ? 'BTCUSDT' : (i === 1 ? 'PEPUSDT' : 'COIN' + i + 'USDT');
+    pairsData.push({
+      symbol: (i === 0) ? ' BTCUSDT ' : sym,
+      symbolStatus: 'OPEN',
+      isApiSupported: (i === 1) ? false : true
+    });
+    tickersData.push({
+      symbol: (i === 0) ? ' BTCUSDT ' : sym,
+      lastPrice: (i === 0) ? '90000' : (i === 1 ? '150' : '10'),
+      open: (i === 0) ? '89000' : '10',
+      high: (i === 0) ? '91000' : '11',
+      low: (i === 0) ? '88000' : '9',
+      quoteVol: '1000000'
+    });
+  }
+  // Добавляем дубликат BTCUSDT в /tickers (сначала невалидная запись не должна блокировать валидную, а второй валидный дубль должен отсеиваться)
+  tickersData.push({ symbol: 'BTCUSDT', lastPrice: '90500', open: '89000', quoteVol: '9999999' });
+  tickersData.unshift({ symbol: 'BTCUSDT', lastPrice: '0', open: '89000', quoteVol: '123' });
+
+  const cacheStore63 = {};
+  const bxCtx = vm.createContext({
+    console,
+    Logger: { log: () => {} },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => (Object.prototype.hasOwnProperty.call(cacheStore63, k) ? cacheStore63[k] : null),
+        getAll: (keys) => {
+          const out = {};
+          keys.forEach(k => { if (Object.prototype.hasOwnProperty.call(cacheStore63, k)) out[k] = cacheStore63[k]; });
+          return out;
+        },
+        putAll: (map) => { Object.assign(cacheStore63, map); },
+        removeAll: (keys) => { keys.forEach(k => delete cacheStore63[k]); }
+      })
+    },
+    UrlFetchApp: {
+      fetchAll: () => [
+        { getResponseCode: () => 200, getContentText: () => JSON.stringify({ code: 0, data: pairsData }) },
+        { getResponseCode: () => 200, getContentText: () => JSON.stringify({ code: 0, data: tickersData }) }
+      ]
+    }
+  });
+  vm.runInContext(code, bxCtx);
+  const bxRes = bxCtx.fetchBitunixTickersV19_();
+  assert.strictEqual(bxRes.tickers.length, 100, 'S1-08: дубликаты в /tickers должны быть отсеяны (ожидалось 100 уникальных): ' + bxRes.tickers.length);
+  const btcRows = bxRes.tickers.filter(x => x.sym === 'BTCUSDT');
+  assert.strictEqual(btcRows.length, 1, 'S1-08: BTCUSDT должен встречаться ровно 1 раз');
+  assert.strictEqual(btcRows[0].last, 90000, 'S1-08: битая запись с lastPrice=0 не должна блокировать валидную запись 90000');
+  const pepRow = bxRes.tickers.find(x => x.sym === 'PEPUSDT');
+  assert(pepRow && pepRow.mkt === 'TradFi', 'S1-07: контракт с isApiSupported===false обязан помечаться как TradFi: ' + JSON.stringify(pepRow));
+  assert.strictEqual(bxCtx.isTradfiV19_('PEPUSDT', bxRes.tradfiApiSet), true, 'S1-07: tradfiApiSet обязан распознавать PEPUSDT');
+
+  // S1-09: normalizeSymV19_ не ломает PERP и SUPERP, но корректно срезает USDTPERP и BTCPERP при наличии BTCUSDT в openSet
+  assert.strictEqual(ctx.normalizeSymV19_('PERP'), 'PERPUSDT', 'S1-09: PERP должен нормализоваться в PERPUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('SUPERP'), 'SUPERPUSDT', 'S1-09: SUPERP не должен превращаться в SUUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('SUPERP', { SUPERPUSDT: true }), 'SUPERPUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('BTCUSDTPERP'), 'BTCUSDT');
+  assert.strictEqual(ctx.normalizeSymV19_('BTCPERP', { BTCUSDT: true }), 'BTCUSDT');
+
+  pass('S1-07+S1-08+S1-09: isApiSupported===false -> TradFi, /tickers dedup & trim, PERP/SUPERP normalization verified');
+}
+
+// ---------- TEST 64 (S1-05, S2-08, S5-09): utcChecked: 1 для новых листингов дня, Math.round(minEff * 1000), UTF-8 контроль SIDEBAR_PIPE_V19 ----------
+{
+  // 1) S1-05: новый листинг текущего UTC-дня возвращает bars[0].o
+  const DAY_MS = 86400000;
+  const nowMs = Date.UTC(2026, 11, 26, 12, 0, 0);
+  const today00 = Math.floor(nowMs / DAY_MS) * DAY_MS;
+  const newListBars = [
+    { ts: today00 + 4 * 3600000, o: 1.25, h: 1.40, l: 1.20, c: 1.35 },
+    { ts: today00 + 8 * 3600000, o: 1.35, h: 1.50, l: 1.30, c: 1.42 }
+  ];
+  assert.strictEqual(ctx.extractUtcDayRefFromBarsV19_(newListBars, nowMs), 1.25, 'S1-05: новый листинг дня обязан брать bars[0].o');
+
+  const scanBody = code.slice(code.indexOf('function run4hPoiScanV19_'), code.indexOf('function buildPoiEmailPayloadV19_'));
+  assert(scanBody.includes('utcChecked: 1') && scanBody.includes('cSt.utcChecked === 1'), 'S1-05: run4hPoiScanV19_ обязан ставить и проверять utcChecked: 1');
+  assert(scanBody.indexOf('let utcRefUpdated = false;') < scanBody.indexOf('scanList.forEach('), 'S2-08: utcRefUpdated обязан объявляться ДО scanList.forEach (защита от TDZ)');
+  assert(scanBody.includes('delete utcRefMap[k]') && scanBody.includes('delete d1BiasMap[k]'), 'S2-08: делистинги обязаны чиститься в utcRefMap и d1BiasMap');
+  assert(scanBody.includes('if (st.reason) slim.reason = st.reason;') && scanBody.includes('if (st.chain) slim.chain = st.chain;'), 'S2-08: усечённый кэш должен сохранять reason и chain');
+
+  // 2) S2-08 (+S4-12): Math.round(minEff * 1000) в ключах кэша
+  assert(scanBody.includes('Math.round(cfg.minEff * 1000)'), 'S2-08: ключ STR4H_V198U_ обязан использовать Math.round(cfg.minEff * 1000)');
+  const k354 = ctx.buildManualMtfCacheKeyV19_('ETHUSDT', nowMs, { swingLen: 5, minEff: 0.354, poiFibMin: 50, poiFibMax: 88 });
+  const k355 = ctx.buildManualMtfCacheKeyV19_('ETHUSDT', nowMs, { swingLen: 5, minEff: 0.355, poiFibMin: 50, poiFibMax: 88 });
+  assert.notStrictEqual(k354, k355, 'S2-08/S4-12: minEff 0.354 и 0.355 обязаны давать разные ключи кэша: ' + k354 + ' vs ' + k355);
+
+  // 3) S5-09: UTF-8 байтовый лимит для SIDEBAR_PIPE_V19 (многобайтовые символы кириллицы/эмодзи)
+  let savedPipeRaw = '';
+  const pipeCtx = vm.createContext({
+    console,
+    Logger: { log: () => {} },
+    CacheService: { getScriptCache: () => ({ get: () => null, getAll: () => ({}), putAll: () => {} }) },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        setProperty: (k, v) => { if (k === 'SIDEBAR_PIPE_V19') savedPipeRaw = String(v); }
+      })
+    }
+  });
+  vm.runInContext(code, pipeCtx);
+  const wpLong = Array.from({ length: 80 }, (_, i) => ({
+    sym: 'SYM' + i + 'USDT', dir: 'LONG', price: 10 + i, retrace: 40,
+    inv: '⚠️ уровень инвалидации кириллицей ' + 'Ж'.repeat(35),
+    eff: 0.4 + (i % 10) * 0.01
+  }));
+  const wbLong = Array.from({ length: 80 }, (_, i) => ({
+    sym: 'BOS' + i + 'USDT', dir: 'SHORT', price: 20 + i, retrace: null,
+    inv: '🔴 пробой ' + 'Я'.repeat(35),
+    eff: 0.5 + (i % 10) * 0.01
+  }));
+  pipeCtx.saveSidebarPipelineV19_(wpLong, wbLong);
+  const byteLen = Buffer.byteLength(savedPipeRaw, 'utf8');
+  assert(savedPipeRaw.length > 0 && byteLen <= 8000, 'S5-09: SIDEBAR_PIPE_V19 обязан укладываться в <= 8000 байт UTF-8, получено ' + byteLen + ' байт');
+  const packedSorted = pipeCtx.packSidebarPipelineV19_(
+    [{ sym: 'LOWUSDT', dir: 'LONG', price: 1, eff: 0.35 }, { sym: 'HIGHUSDT', dir: 'LONG', price: 2, eff: 0.62 }],
+    []
+  );
+  assert.strictEqual(packedSorted.wp[0].s, 'HIGHUSDT', 'S5-09: packSidebarPipelineV19_ должен сортировать по eff перед slice(0, 80)');
+
+  pass('S1-05+S2-08+S5-09: utcChecked: 1, minEff*1000 cache keys, delisting cleanup & UTF-8 SIDEBAR_PIPE_V19 verified');
+}
+
+// ---------- TEST 65 (S1-11, S1-13): клэмп ttlSec [1,21600], контроль длины чанков, readSettingsV19_ на ' ', fmtVolV19_(Infinity) ----------
+{
+  // 1) S1-11: клэмп ttlSec и контроль целостности chunks.length:raw.length
+  const cStore = {};
+  const ttls = [];
+  const cacheCtx = vm.createContext({
+    console,
+    Logger: { log: () => {} },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => (Object.prototype.hasOwnProperty.call(cStore, k) ? cStore[k] : null),
+        getAll: (keys) => {
+          const out = {};
+          keys.forEach(k => { if (Object.prototype.hasOwnProperty.call(cStore, k)) out[k] = cStore[k]; });
+          return out;
+        },
+        putAll: (map, ttl) => { ttls.push(ttl); Object.assign(cStore, map); },
+        removeAll: (keys) => { keys.forEach(k => delete cStore[k]); }
+      })
+    }
+  });
+  vm.runInContext(code, cacheCtx);
+
+  cacheCtx.cachePutChunkedV19_('BIG_', { s: 'x'.repeat(100) }, 999999);
+  cacheCtx.cachePutChunkedV19_('NEG_', { a: 1 }, -5);
+  cacheCtx.cachePutChunkedV19_('FLT_', { a: 2 }, 123.9);
+  assert.strictEqual(ttls[0], 21600, 'S1-11: ttlSec > 21600 должен клэмпиться в 21600');
+  assert.strictEqual(ttls[1], 1, 'S1-11: ttlSec < 1 должен клэмпиться в 1');
+  assert.strictEqual(ttls[2], 123, 'S1-11: дробный ttlSec должен приводиться к целому');
+  assert(String(cStore['BIG_N']).includes(':'), 'S1-11: мета-ключ обязан хранить формат chunks.length:raw.length: ' + cStore['BIG_N']);
+  const gotBig = cacheCtx.cacheGetChunkedV19_('BIG_');
+  assert(gotBig && gotBig.s === 'x'.repeat(100), 'S1-11: корректные чанки должны восстанавливаться');
+  // Порча длины чанка должна возвращать null
+  cStore['BIG_N'] = '1:5';
+  assert.strictEqual(cacheCtx.cacheGetChunkedV19_('BIG_'), null, 'S1-11: несовпадение длины чанков должно возвращать null');
+  // Удаление устаревших хвостов при уменьшении числа чанков
+  cacheCtx.cachePutChunkedV19_('SHR_', { s: 'a'.repeat(35000) }, 300);
+  assert(cStore['SHR_1'] !== undefined);
+  cacheCtx.cachePutChunkedV19_('SHR_', { s: 'tiny' }, 300);
+  assert.strictEqual(cStore['SHR_1'], undefined, 'S1-11: старый хвостовой чанк должен удаляться');
+
+  // 2) S1-13: readSettingsV19_ на пробелах ' ' и fmtVolV19_(Infinity)
+  assert.strictEqual(ctx.fmtVolV19_(Infinity), '—', 'S1-13: fmtVolV19_(Infinity) должен возвращать —');
+  assert.strictEqual(ctx.fmtVolV19_(-Infinity), '—');
+  assert.strictEqual(ctx.fmtVolV19_(NaN), '—');
+
+  const wsSheet = {
+    getRange: (r) => {
+      if (r === 'A1') return { getValue: () => '⚙️ НАСТРОЙКИ (v19.7)' };
+      if (r === 'B4:B12') return { getValues: () => [[' '], ['   '], [' '], [' '], [' '], [' '], [''], ['  '], [' ']] };
+      return { getValue: () => '' };
+    }
+  };
+  const setCtx = vm.createContext({
+    console,
+    CacheService: { getScriptCache: () => ({ get: () => null, put: () => {} }) }
+  });
+  vm.runInContext(code, setCtx);
+  const parsedCfg = setCtx.readSettingsV19_({ getSheetByName: () => wsSheet });
+  assert.strictEqual(parsedCfg.swingLen, 5, 'S1-13: пробельная строка не должна сбивать swingLen на 3');
+  assert.strictEqual(parsedCfg.minEff, 0.35, 'S1-13: пробельная строка не должна сбивать minEff на 0.20');
+  assert.strictEqual(parsedCfg.poiFibMin, 50, 'S1-13: пробельная строка не должна сбивать poiFibMin на 38');
+  assert.strictEqual(parsedCfg.poiFibMax, 88, 'S1-13: пробельная строка не должна сбивать poiFibMax');
+  assert(code.includes('SCANNER v19.7'), 'S1-13: шапка Код.js должна соответствовать версии v19.7');
+
+  pass('S1-11+S1-13: ttlSec clamp [1,21600], chunk length integrity, whitespace readSettings & fmtVolV19_(Infinity) verified');
+}
+
+// ---------- TEST 66 (S4-04, S4-09): пересчёт distPct в cachedSnap и честная подпись (Bitunix, кэш 7 бирж устарел) ----------
+{
+  // 1) S4-04: recomputeMtfForLivePriceV19_ пересчитывает distPct, retracePct и rangePosPct без мутации исходного снимка
+  const snapMtf = {
+    liq1d: { ok: true, nearestBsl: { kind: 'PDH', lvl: 110, distPct: 10 }, nearestSsl: { kind: 'PDL', lvl: 90, distPct: 10 } },
+    liq4h: { ok: true, nearestBsl: { kind: 'Swing H', lvl: 105, distPct: 5 }, nearestSsl: { kind: 'Swing L', lvl: 95, distPct: 5 } },
+    rows: [
+      { tf: '4h', dir: 'LONG', biasDir: 'LONG', isRange: false, strongLvl: 80, weakLvl: 120, retracePct: 50, zone: 'Discount' },
+      { tf: '1d', dir: 'RANGE', biasDir: 'LONG', isRange: true, rangeScore: 4, atr: 2, boxLo: 90, boxHi: 110, rangePosPct: 50, retracePct: 50, zone: 'Середина боковика (EQ)' }
+    ],
+    byTf: {}
+  };
+  snapMtf.byTf['4h'] = snapMtf.rows[0];
+  snapMtf.byTf['1d'] = snapMtf.rows[1];
+
+  const recomputed = ctx.recomputeMtfForLivePriceV19_(snapMtf, 100.8);
+  assert.strictEqual(recomputed.liq1d.nearestBsl.distPct, 9.13, 'S4-04: ожидался пересчёт 1D BSL distPct для 100.8: ' + JSON.stringify(recomputed.liq1d.nearestBsl));
+  assert.strictEqual(recomputed.liq4h.nearestSsl.distPct, 5.75, 'S4-04: ожидался пересчёт 4H SSL distPct для 100.8: ' + JSON.stringify(recomputed.liq4h.nearestSsl));
+  assert.strictEqual(recomputed.rows[0].retracePct, 48, 'S4-04: ожидался пересчёт 4H retracePct=48: ' + recomputed.rows[0].retracePct);
+  assert.strictEqual(recomputed.rows[1].rangePosPct, 54, 'S4-04: ожидался пересчёт 1D rangePosPct=54: ' + recomputed.rows[1].rangePosPct);
+  assert.strictEqual(recomputed.byTf['4h'].retracePct, 48, 'S4-04: byTf должен ссылаться на обновлённую строку');
+  // Исходный снимок не мутирован
+  assert.strictEqual(snapMtf.liq1d.nearestBsl.distPct, 10, 'S4-04: исходный cachedSnap.mtf не должен мутироваться');
+
+  // Выход за границы коробки 1D снимает RANGE
+  const exitedRange = ctx.recomputeMtfForLivePriceV19_(snapMtf, 115);
+  assert.strictEqual(exitedRange.byTf['1d'].isRange, false, 'S4-04: при выходе цены из коробки isRange должен стать false');
+  assert.strictEqual(exitedRange.byTf['1d'].dir, 'LONG');
+
+  const manualFnBody = code.slice(code.indexOf('function runManualCheckV19_'), code.indexOf('function ensureLiveTabV19_'));
+  assert(manualFnBody.includes('recomputeMtfForLivePriceV19_(cachedSnap.mtf, livePrice)'), 'S4-04: runManualCheckV19_ обязан пересчитывать cachedSnap.mtf');
+
+  // 2) S4-09: честная подпись объёма при пустом кэше 7 бирж
+  const cardNoExt = ctx.buildManualCardDataV19_('BTCUSDT', 'LONG', { price: 90000, chgPct: 1.1, bv24: 120000000 }, {}, cfg, {}, 'BTC', null);
+  assert(cardNoExt.cardRows[1].exp.includes('(Bitunix, кэш 7 бирж устарел)'), 'S4-09: при пустых VOL7/EXT_VOL7 подпись обязана честно указывать устаревший кэш: ' + cardNoExt.cardRows[1].exp);
+
+  const cardWithExt = ctx.buildManualCardDataV19_('BTCUSDT', 'LONG', { price: 90000, chgPct: 1.1, bv24: 120000000, vol7Override: 500000000 }, {}, cfg, {}, 'BTC', null);
+  assert(cardWithExt.cardRows[1].exp.includes('(7 бирж)') && cardWithExt.cardRows[1].exp.includes('$500M'), 'S4-09: при наличии vol7Override подпись должна показывать (7 бирж): ' + cardWithExt.cardRows[1].exp);
+
+  pass('S4-04+S4-09: cachedSnap distPct/retracePct/RANGE recomputation & honest stale-volume label verified');
+}
+
+// ---------- TEST 67 (S6-03): синтаксис JS в Sidebar.html, права +x на deploy_live_v1831.command, отсутствие schedule: в scan.yml ----------
+{
+  const rootDir = path.join(__dirname, '..');
+  // 1) Проверка синтаксиса JS внутри apps_script/Sidebar.html
+  const sbHtml = fs.readFileSync(path.join(rootDir, 'apps_script', 'Sidebar.html'), 'utf8');
+  const scriptBlock = sbHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert(scriptBlock && scriptBlock[1], 'S6-03: не найден тег <script> в apps_script/Sidebar.html');
+  assert.doesNotThrow(() => new vm.Script(scriptBlock[1], { filename: 'Sidebar.html' }), 'S6-03: ошибка синтаксиса JS в apps_script/Sidebar.html');
+
+  // 2) Проверка прав +x на deploy_live_v1831.command и S6-02 / v19.7
+  const deployPath = path.join(rootDir, 'deploy_live_v1831.command');
+  const mode = fs.statSync(deployPath).mode;
+  assert((mode & 0o111) !== 0, 'S6-03: deploy_live_v1831.command обязан иметь права на исполнение (+x)');
+  const deployText = fs.readFileSync(deployPath, 'utf8');
+  assert(deployText.includes('v19.7') && !deployText.includes('v19.5'), 'S6-03: deploy_live_v1831.command должен отображать версию v19.7');
+  assert(deployText.includes('--force-offline'), 'S6-02: deploy_live_v1831.command должен блокировать деплой при сбое git push без --force-offline');
+
+  // 3) Проверка отсутствия schedule: в .github/workflows/scan.yml (R12)
+  const scanYml = fs.readFileSync(path.join(rootDir, '.github', 'workflows', 'scan.yml'), 'utf8');
+  assert(!/^\s*schedule:/m.test(scanYml), 'S6-03/R12: в .github/workflows/scan.yml запрещён schedule:');
+
+  // 4) Проверка CI deploy_gas.yml (Sidebar JS, +x, if: always() cleanup)
+  const deployYml = fs.readFileSync(path.join(rootDir, '.github', 'workflows', 'deploy_gas.yml'), 'utf8');
+  assert(deployYml.includes('Sidebar.html') && deployYml.includes('vm.Script'), 'S6-03: deploy_gas.yml обязан проверять синтаксис Sidebar.html');
+  assert(deployYml.includes('if: always()'), 'S6-03: очистка clasp credentials должна выполняться в if: always()');
+
+  // 5) Сохранность 6 вкладок (R6) и 30-мин триггера (R12)
+  assert.strictEqual(vm.runInContext('KEEP_TABS_V19.length', ctx), 6, 'R6: должно быть строго 6 вкладок');
+  assert(code.includes('everyMinutes(30)'), 'R12: должен сохраняться 30-минутный триггер');
+
+  // 6) S5-14 / S5-13 / S5-11 / S5-08 / S5-15 статические проверки Sidebar.html
+  assert(sbHtml.includes("if (n >= 1e8) return (n / 1e6).toFixed(0) + 'M';"), 'S5-14: fmtVol в Sidebar.html должен совпадать с Код.js для >= $100M');
+  assert(sbHtml.includes('refreshInFlight'), 'S5-08: в Sidebar.html должен быть флаг refreshInFlight');
+  assert(sbHtml.includes('document.activeElement !== searchEl'), 'S5-11: applyData не должен перехватывать фокус из поиска');
+  assert(sbHtml.includes("chgVal > 0 ? 'chg-cell pos' : (chgVal < 0 ? 'chg-cell neg' : 'chg-cell')"), 'S5-13: 0.00% должен быть нейтрального цвета');
+
+  pass('S6-03 (+S6-02/R6/R12/S5 polish): Sidebar JS syntax, +x deploy script, no scan.yml schedule:, CI always() cleanup verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

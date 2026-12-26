@@ -1,5 +1,5 @@
 /**
- * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.5
+ * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.7
  * (ВСЕ ~800+ OPEN ПАР BITUNIX · ЛИСТИНГ/ДЕЛИСТИНГ · КЭШ 4H СВЕЧЕЙ · ВОРОНКА BTC + 4H LONG/SHORT POI · 0 СИГНАЛОВ)
  *
  * Что оставлено в таблице (6 рабочих вкладок, всё лишнее удаляется автоматически):
@@ -82,7 +82,7 @@ function doPost() {
 // ===================== УТИЛИТЫ ФОРМАТИРОВАНИЯ И КЭША =====================
 function fmtVolV19_(v) {
   const n = Number(v);
-  if (!n || isNaN(n) || n <= 0) return '—';
+  if (!isFinite(n) || n <= 0) return '—';
   if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
   if (n >= 1e8) return '$' + (n / 1e6).toFixed(0) + 'M';
   if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
@@ -126,9 +126,10 @@ function stripMultBaseV19_(base) {
   return s;
 }
 
-function isTradfiV19_(sym) {
-  const u = String(sym || '').toUpperCase();
+function isTradfiV19_(sym, tradfiApiSet) {
+  const u = String(sym || '').toUpperCase().trim();
   if (u.indexOf('STOCK') >= 0) return true;
+  if (tradfiApiSet && tradfiApiSet[u]) return true;
   return Boolean(TRADFI_SET_V19[normBaseV19_(u)]);
 }
 
@@ -205,9 +206,14 @@ function normalizeSymV19_(raw, openSet) {
   let s = String(raw || '').trim().toUpperCase();
   if (!s) return '';
   s = s.replace(/^[^:]+:/, '');
-  s = s.replace(/\.P$/i, '').replace(/[-_/](SWAP|PERP)$/i, '').replace(/PERP$/i, '');
+  s = s.replace(/\.P$/i, '').replace(/[-_/](SWAP|PERP)$/i, '');
   s = s.replace(/[^A-Z0-9]/g, '');
   if (!s) return '';
+  if (/(USDT|USDC)PERP$/.test(s)) {
+    s = s.slice(0, -4);
+  } else if (s.length > 4 && s.endsWith('PERP') && openSet && !openSet[s + 'USDT'] && openSet[s.slice(0, -4) + 'USDT']) {
+    s = s.slice(0, -4);
+  }
   if (s.endsWith('USDTM')) s = s.slice(0, -1);
   if (s === 'XBT' || s === 'XBTUSDT') return 'BTCUSDT';
   if (s.endsWith('USDT') || s.endsWith('USDC')) return s;
@@ -224,13 +230,25 @@ function cachePutChunkedV19_(prefix, obj, ttlSec) {
   try {
     const cache = CacheService.getScriptCache();
     const raw = JSON.stringify(obj);
+    const ttl = Math.max(1, Math.min(21600, Math.floor(Number(ttlSec) || 300)));
     const chunkSize = 30000;
     const chunks = [];
     for (let i = 0; i < raw.length; i += chunkSize) chunks.push(raw.slice(i, i + chunkSize));
+    try {
+      const prevMeta = cache.get(prefix + 'N');
+      if (prevMeta) {
+        const prevN = Number(String(prevMeta).split(':')[0] || 0);
+        if (isFinite(prevN) && prevN > chunks.length) {
+          const staleKeys = [];
+          for (let k = chunks.length; k < prevN; k++) staleKeys.push(prefix + k);
+          if (staleKeys.length && typeof cache.removeAll === 'function') cache.removeAll(staleKeys);
+        }
+      }
+    } catch (re) {}
     const map = {};
-    map[prefix + 'N'] = String(chunks.length);
+    map[prefix + 'N'] = chunks.length + ':' + raw.length;
     for (let i = 0; i < chunks.length; i++) map[prefix + i] = chunks[i];
-    cache.putAll(map, ttlSec || 300);
+    cache.putAll(map, ttl);
   } catch (e) {
     try { Logger.log('cachePutChunkedV19_ err (' + prefix + '): ' + e); } catch (le) {}
   }
@@ -239,8 +257,12 @@ function cachePutChunkedV19_(prefix, obj, ttlSec) {
 function cacheGetChunkedV19_(prefix) {
   try {
     const cache = CacheService.getScriptCache();
-    const n = Number(cache.get(prefix + 'N') || 0);
-    if (!n || n <= 0) return null;
+    const meta = cache.get(prefix + 'N');
+    if (!meta) return null;
+    const metaParts = String(meta).split(':');
+    const n = Number(metaParts[0] || 0);
+    const expectedLen = (metaParts.length >= 2 && metaParts[1] !== '') ? Number(metaParts[1]) : null;
+    if (!isFinite(n) || n <= 0) return null;
     const keys = [];
     for (let i = 0; i < n; i++) keys.push(prefix + i);
     const got = cache.getAll(keys);
@@ -249,6 +271,7 @@ function cacheGetChunkedV19_(prefix) {
       if (got[prefix + i] == null) return null;
       raw += got[prefix + i];
     }
+    if (expectedLen !== null && (!isFinite(expectedLen) || raw.length !== expectedLen)) return null;
     return JSON.parse(raw);
   } catch (e) {
     return null;
@@ -378,7 +401,7 @@ function invalidateSettingsCacheV19_() {
 function readSettingsV19_(ss) {
   const sh = ensureSettingsTabV19_(ss, false);
   const v = sh.getRange('B4:B12').getValues().map(r => r[0]);
-  const num = (x, d) => (x !== '' && x !== null && !isNaN(Number(x))) ? Number(x) : d;
+  const num = (x, d) => (x !== null && x !== undefined && String(x).trim() !== '' && isFinite(Number(x))) ? Number(x) : d;
   const yes = x => {
     const s = String(x || '').trim().toUpperCase();
     return s === 'ДА' || s === 'YES' || s === 'TRUE' || s === '1';
@@ -659,6 +682,7 @@ function fetchBitunixTickersV19_() {
   }
 
   let openSet = null;
+  let tradfiApiSet = {};
   let freshOpenSet = false;
   let nonOpenCount = 0;
   if (resps[0] && resps[0].getResponseCode() === 200) {
@@ -666,23 +690,28 @@ function fetchBitunixTickersV19_() {
       const pj = JSON.parse(resps[0].getContentText());
       if ((pj.code === undefined || Number(pj.code) === 0) && Array.isArray(pj.data) && pj.data.length >= 100) {
         openSet = {};
+        tradfiApiSet = {};
         pj.data.forEach(p => {
-          const st = String(p.symbolStatus || p.status || '').toUpperCase();
-          const sym = String(p.symbol || '').toUpperCase();
+          const st = String(p.symbolStatus || p.status || '').toUpperCase().trim();
+          const sym = String(p.symbol || '').toUpperCase().trim();
           if (!isUsdtFuturesSymV19_(sym)) return;
-          if (st === 'OPEN') openSet[sym] = true;
-          else nonOpenCount++;
+          if (st === 'OPEN') {
+            openSet[sym] = true;
+            if (p.isApiSupported === false) tradfiApiSet[sym] = true;
+          } else nonOpenCount++;
         });
         if (Object.keys(openSet).length >= 100) freshOpenSet = true;
-        else openSet = null;
+        else { openSet = null; tradfiApiSet = {}; }
       }
-    } catch (pe) { openSet = null; }
+    } catch (pe) { openSet = null; tradfiApiSet = {}; }
   }
 
   // Строгий fail-closed: никогда не пропускаем /tickers без фильтра OPEN USDT
   if (!openSet) {
     openSet = loadFallbackOpenSetV19_();
     if (!openSet) throw new Error('Bitunix trading_pairs недоступен и нет сохранённого списка OPEN USDT');
+    const cachedTradfi = cacheGetChunkedV19_('BITUNIX_TRADFI_API_V19_');
+    if (cachedTradfi && typeof cachedTradfi === 'object') tradfiApiSet = cachedTradfi;
   }
 
   const j = JSON.parse(resps[1].getContentText());
@@ -690,28 +719,31 @@ function fetchBitunixTickersV19_() {
     throw new Error('Bitunix tickers API error: ' + (j.code != null ? j.code : 'invalid data'));
   }
   const out = [];
+  const seen = {};
   j.data.forEach(t => {
-    const sym = String(t.symbol || '').toUpperCase();
-    if (!isUsdtFuturesSymV19_(sym) || !openSet[sym]) return;
+    const sym = String(t.symbol || '').toUpperCase().trim();
+    if (!isUsdtFuturesSymV19_(sym) || !openSet[sym] || seen[sym]) return;
     const last = firstPosNumV19_(t.lastPrice, t.last, t.markPrice);
     if (!(last > 0)) return;
+    seen[sym] = true;
     const open = Number(t.open || 0);
     const high = Number(t.high || 0);
     const low = Number(t.low || 0);
     const chgPct = open > 0 ? ((last - open) / open) * 100 : 0;
     const qv = Number(t.quoteVol || 0) || (Number(t.baseVol || 0) * last);
-    const mkt = isTradfiV19_(sym) ? 'TradFi' : 'Крипто';
+    const mkt = isTradfiV19_(sym, tradfiApiSet) ? 'TradFi' : 'Крипто';
     out.push({ sym: sym, mkt: mkt, isUsdt: true, last: last, chgPct: chgPct, high: high, low: low, qv: Math.round(qv) });
   });
 
   if (freshOpenSet) {
     cachePutChunkedV19_('BITUNIX_OPEN_USDT_V19_', openSet, 1800);
+    cachePutChunkedV19_('BITUNIX_TRADFI_API_V19_', tradfiApiSet, 1800);
   }
-  return { tickers: out, openSet: openSet, openSyms: Object.keys(openSet), freshOpenSet: freshOpenSet, nonOpenCount: nonOpenCount };
+  return { tickers: out, openSet: openSet, openSyms: Object.keys(openSet), tradfiApiSet: tradfiApiSet, freshOpenSet: freshOpenSet, nonOpenCount: nonOpenCount };
 }
 
 
-// ===================== ЯДРО v19.5: 4H LUXALGO (5 СВИНГОВ) + ANTI-CHOP + POI =====================
+// ===================== ЯДРО v19.7: 4H LUXALGO (5 СВИНГОВ) + ANTI-CHOP + POI =====================
 function parseClosedBarsV19_(jsonText, tfMin) {
   const j = (typeof jsonText === 'string') ? JSON.parse(jsonText) : jsonText;
   const badCode = j && j.code !== undefined && (j.code === null || String(j.code).trim() === '' || Number(j.code) !== 0);
@@ -777,6 +809,10 @@ function extractUtcDayRefFromBarsV19_(bars, nowMs) {
   for (let i = 0; i < bars.length; i++) {
     if (bars[i].ts === today00Utc && bars[i].o > 0) return bars[i].o;
   }
+  // S1-05: новый листинг текущего UTC-дня (первая свеча открылась после 00:00 UTC)
+  if (bars[0].ts > today00Utc && isFinite(bars[0].o) && bars[0].o > 0) {
+    return bars[0].o;
+  }
   return 0;
 }
 
@@ -812,51 +848,8 @@ function extract4hStructureStateV19_(bars, cfg) {
   const atr = calcAtr14V19_(bars);
   if (!(atr > 0)) return { st: 'NO_DATA', reason: 'Нулевой ATR' };
 
-  // 1. Истинные симметричные свинги Pivot High / Pivot Low (size слева И size справа)
-  const rawSwings = [];
-  for (let i = size; i < bars.length - size; i++) {
-    let isPH = true, isPL = true;
-    const hi = bars[i].h, lo = bars[i].l;
-    for (let j = i - size; j <= i + size; j++) {
-      if (j === i) continue;
-      if (j < i) {
-        if (bars[j].h > hi) isPH = false;
-        if (bars[j].l < lo) isPL = false;
-      } else {
-        if (bars[j].h >= hi) isPH = false;
-        if (bars[j].l <= lo) isPL = false;
-      }
-      if (!isPH && !isPL) break;
-    }
-    if (isPH && isPL) {
-      // Outside bar: добавляем оба экстремума в порядке движения свечи (бычья: L -> H, медвежья: H -> L)
-      if (bars[i].c >= bars[i].o) {
-        rawSwings.push({ t: 'L', i: i, p: lo });
-        rawSwings.push({ t: 'H', i: i, p: hi });
-      } else {
-        rawSwings.push({ t: 'H', i: i, p: hi });
-        rawSwings.push({ t: 'L', i: i, p: lo });
-      }
-    } else if (isPH) {
-      rawSwings.push({ t: 'H', i: i, p: hi });
-    } else if (isPL) {
-      rawSwings.push({ t: 'L', i: i, p: lo });
-    }
-  }
-
-  // Строгое чередование H / L (при двух подряд одного типа — берём более сильный экстремум)
-  const swings = [];
-  for (let k = 0; k < rawSwings.length; k++) {
-    const s = rawSwings[k];
-    if (!swings.length) {
-      swings.push(s);
-    } else if (swings[swings.length - 1].t === s.t) {
-      if (s.t === 'H' && s.p > swings[swings.length - 1].p) swings[swings.length - 1] = s;
-      if (s.t === 'L' && s.p < swings[swings.length - 1].p) swings[swings.length - 1] = s;
-    } else {
-      swings.push(s);
-    }
-  }
+  // 1. Истинные симметричные свинги Pivot High / Pivot Low (size слева И size справа, переиспользование findAlternatingPivotsV19_)
+  const swings = findAlternatingPivotsV19_(bars, size);
 
   if (swings.length < 5) {
     return { st: 'NO_STRUCT', reason: 'Найдено меньше 5 подтверждённых 4H свингов (' + swings.length + ')' };
@@ -908,6 +901,9 @@ function extract4hStructureStateV19_(bars, cfg) {
 
   // 2B. Обязательный истинный BOS с закреплением (≥ 2 закрытия 4H подряд + без SFP-свипа на пике)
   const checkBosAcceptance = (fromIdx, toIdx, breakLvl) => {
+    if (fromIdx > toIdx || toIdx < 0 || fromIdx >= bars.length) {
+      return { ok: false, emptyWindow: true, totalCloses: 0, maxConsec: 0, sfpPeak: false, extIdx: -1, extP: (dir === 'LONG') ? -Infinity : Infinity, returnedInside: false };
+    }
     let consec = 0, maxConsec = 0, totalCloses = 0, lastBeyondIdx = -1;
     let extIdx = -1, extP = (dir === 'LONG') ? -Infinity : Infinity;
     for (let m = fromIdx; m <= toIdx; m++) {
@@ -930,7 +926,7 @@ function extract4hStructureStateV19_(bars, cfg) {
       (lastBeyondIdx < extIdx);
     // S2-04: подтверждённое закрепление (maxConsec >= 2) не затирается одиночной тенью на пике
     const sfpPeak = rawSfpPeak && maxConsec < 2;
-    return { ok: maxConsec >= 2 && !sfpPeak, totalCloses: totalCloses, maxConsec: maxConsec, sfpPeak: sfpPeak, extIdx: extIdx, extP: extP, returnedInside: returnedInside };
+    return { ok: maxConsec >= 2 && !sfpPeak, emptyWindow: false, totalCloses: totalCloses, maxConsec: maxConsec, sfpPeak: sfpPeak, extIdx: extIdx, extP: extP, returnedInside: returnedInside };
   };
 
   if (dir === 'LONG') {
@@ -939,9 +935,11 @@ function extract4hStructureStateV19_(bars, cfg) {
       const endM = (hiPos >= 0 && hiPos + 1 < sw.length) ? sw[hiPos + 1].i : (bars.length - 1);
       const bos = checkBosAcceptance(highs[i - 1].i + 1, endM, highs[i - 1].p);
       if (!bos.ok) {
-        const msg = bos.totalCloses === 0
-          ? ('Нет BOS закрытием 4H выше ' + fmtPriceV19_(highs[i - 1].p) + ' (прокол тенью)')
-          : ('Свип ликвидности выше ' + fmtPriceV19_(highs[i - 1].p) + ' без закрепления (SFP)');
+        const msg = bos.emptyWindow
+          ? ('Нет свечей для подтверждения BOS выше ' + fmtPriceV19_(highs[i - 1].p))
+          : (bos.totalCloses === 0
+            ? ('Нет BOS закрытием 4H выше ' + fmtPriceV19_(highs[i - 1].p) + ' (прокол тенью)')
+            : ('Свип ликвидности выше ' + fmtPriceV19_(highs[i - 1].p) + ' без закрепления (SFP)'));
         return { st: 'CHOP', dir: dir, reason: msg, chain: chainStr, eff: 0 };
       }
     }
@@ -951,9 +949,11 @@ function extract4hStructureStateV19_(bars, cfg) {
       const endM = (loPos >= 0 && loPos + 1 < sw.length) ? sw[loPos + 1].i : (bars.length - 1);
       const bos = checkBosAcceptance(lows[i - 1].i + 1, endM, lows[i - 1].p);
       if (!bos.ok) {
-        const msg = bos.totalCloses === 0
-          ? ('Нет BOS закрытием 4H ниже ' + fmtPriceV19_(lows[i - 1].p) + ' (прокол тенью)')
-          : ('Свип ликвидности ниже ' + fmtPriceV19_(lows[i - 1].p) + ' без закрепления (SFP)');
+        const msg = bos.emptyWindow
+          ? ('Нет свечей для подтверждения BOS ниже ' + fmtPriceV19_(lows[i - 1].p))
+          : (bos.totalCloses === 0
+            ? ('Нет BOS закрытием 4H ниже ' + fmtPriceV19_(lows[i - 1].p) + ' (прокол тенью)')
+            : ('Свип ликвидности ниже ' + fmtPriceV19_(lows[i - 1].p) + ' без закрепления (SFP)'));
         return { st: 'CHOP', dir: dir, reason: msg, chain: chainStr, eff: 0 };
       }
     }
@@ -1870,7 +1870,10 @@ function detectRangeRegimeV19_(bars, sw, strictSwings, strictBos, livePrice, atr
   }
   if (noCleanSwings) { rangeScore += 1; reasons.push('свинги без HH/HL (Eff ' + swingEff + ')'); }
   if (er14 <= 0.28 || er20 <= 0.24) { rangeScore += 1; reasons.push('ER=' + Math.min(er14, er20)); }
-  if (chop14 >= 50 || chop20 >= 51 || ov14 >= 0.50) { rangeScore += 1; reasons.push('CHOP=' + Math.max(chop14, chop20)); }
+  if (chop14 >= 50 || chop20 >= 51 || ov14 >= 0.50) {
+    rangeScore += 1;
+    reasons.push((chop14 >= 50 || chop20 >= 51) ? ('CHOP=' + Math.max(chop14, chop20)) : ('OV=' + ov14));
+  }
 
   let boxAge = 0;
   for (let i = n - 1; i >= 0; i--) {
@@ -2064,6 +2067,7 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     boxHi: rng.boxHi || null,
     boxEq: rng.boxEq || null,
     boxAge: rng.boxAge || 0,
+    atr: atr,
     rangePosPct: (rng.rangePosPct != null) ? rng.rangePosPct : null,
     rangeReason: rng.rangeReason || '',
     chop14: rng.chop14,
@@ -2092,7 +2096,7 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     subStatus: subStatus,
     subLastTag: intr.lastTag,
     subLastLvl: intr.lastTagLvl,
-    subRangeStr: (intr.strongLvl && intr.weakLvl) ? (fmtPriceV19_(intr.strongLvl) + ' → ' + fmtPriceV19_(intr.weakLvl)) : '—',
+    subRangeStr: (intr.strongLvl != null && intr.weakLvl != null) ? (fmtPriceV19_(intr.strongLvl) + ' → ' + fmtPriceV19_(intr.weakLvl)) : '—',
     minorDir: minorDir,
     minorEvent: minorEvent,
     inPoi: inPoi,
@@ -2186,9 +2190,12 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     }
   } else if (h4.subDir !== h4.dir && h4.retracePct < 50) {
     h4SubFakeBos = true;
+    h4.roleTone = 'warn';
     h4.role = '✅ Swing синхрон с 1D · ⚠️ Int 4H = коррекция (' + h4.subDir + ')' + qTag(h4);
   } else {
-    h4.role = (h4.inPoi ? '✅ Синхрон с 1D (ЦЕНА В 4H OTE 62–82%)' : ('✅ Синхрон с 1D (' + h4.zone + ' ' + h4.retracePct + '%)')) + qTag(h4);
+    h4.role = (h4.inPoi
+      ? (h4.inOte ? '✅ Синхрон с 1D (ЦЕНА В 4H OTE 62–82%)' : '✅ Синхрон с 1D (ЦЕНА В 4H OB/FVG 45–92%)')
+      : ('✅ Синхрон с 1D (' + h4.zone + ' ' + h4.retracePct + '%)')) + qTag(h4);
   }
 
   // S3A-03: контр-трендовый 4H FAKE BOS не засчитывает h4.inPoi как рабочую HTF POI
@@ -2304,6 +2311,8 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     h4.roleHuman = '⚠️ Откат против дневного тренда (риск ложного пробоя)';
   } else if (d1.dir !== 'NONE' && h4.dir !== d1.dir) {
     h4.roleHuman = '⚠️ 4H идёт против дня (ждём разворот)';
+  } else if (h4SubFakeBos) {
+    h4.roleHuman = '⚠️ 4H совпадает с днём, но внутри идёт коррекция (' + h4.retracePct + '%)';
   } else {
     h4.roleHuman = h4.inPoi ? '✅ 4H совпадает с днём — цена в зоне отката!' : ('✅ 4H совпадает с днём (откат ' + h4.retracePct + '%)');
   }
@@ -2681,9 +2690,9 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     }
 
     if (!pool.forSweepOnly && !broken && !everSwept && !everClosedBeyond) {
-      if (pool.side === 'BSL' && lvl > lp && !(intradayHigh > 0 && intradayHigh > lvl)) {
+      if (pool.side === 'BSL' && lvl > lp && !(intradayHigh > 0 && intradayHigh >= lvl + minPierce)) {
         untouchedBsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lvl - lp) / lp) * 100).toFixed(2)) });
-      } else if (pool.side === 'SSL' && lvl < lp && !(intradayLow > 0 && intradayLow < lvl)) {
+      } else if (pool.side === 'SSL' && lvl < lp && !(intradayLow > 0 && intradayLow <= lvl - minPierce)) {
         untouchedSsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lp - lvl) / lp) * 100).toFixed(2)) });
       }
     }
@@ -2812,11 +2821,13 @@ function formatMtfRowHumanV19_(r, idx) {
   // 3. Где сейчас цена
   let posTxt = '—';
   if (r.isRange && r.boxLo != null && r.boxHi != null) {
-    const posWord = (r.rangePosPct >= 75) ? 'у верха' : (r.rangePosPct <= 25 ? 'у низа' : 'в середине');
-    posTxt = 'Коробка ' + fmtPriceV19_(r.boxLo) + ' – ' + fmtPriceV19_(r.boxHi) + ' · ' + posWord + ' (' + r.rangePosPct + '%)';
+    const rPos = (r.rangePosPct != null && isFinite(Number(r.rangePosPct))) ? Number(r.rangePosPct) : 50;
+    const posWord = (rPos >= 75) ? 'у верха' : (rPos <= 25 ? 'у низа' : 'в середине');
+    posTxt = 'Коробка ' + fmtPriceV19_(r.boxLo) + ' – ' + fmtPriceV19_(r.boxHi) + ' · ' + posWord + ' (' + rPos + '%)';
   } else if (r.strongLvl != null && r.weakLvl != null) {
-    const zWord = (r.retracePct >= 50 && r.retracePct <= 88) ? 'зона отката' : (r.retracePct < 50 ? 'у края импульса' : 'глубокий откат');
-    posTxt = fmtPriceV19_(r.strongLvl) + ' → ' + fmtPriceV19_(r.weakLvl) + ' · откат ' + r.retracePct + '% (' + zWord + ')';
+    const retP = (r.retracePct != null && isFinite(Number(r.retracePct))) ? Number(r.retracePct) : 0;
+    const zWord = (retP >= 50 && retP <= 88) ? 'зона отката' : (retP < 50 ? 'у края импульса' : 'глубокий откат');
+    posTxt = fmtPriceV19_(r.strongLvl) + ' → ' + fmtPriceV19_(r.weakLvl) + ' · откат ' + retP + '% (' + zWord + ')';
   }
 
   // 4. Что случилось (пробой / боковик)
@@ -2831,11 +2842,11 @@ function formatMtfRowHumanV19_(r, idx) {
     weights[3] = 'bold';
   } else if (r.lastEvent && r.lastEvent !== 'NONE') {
     const evWord = (r.lastEvent === 'CHOCH') ? 'Разворот' : 'Пробой';
-    const arrow = (r.biasDir === 'LONG') ? '↑' : '↓';
+    const arrow = (r.biasDir === 'LONG') ? '↑' : (r.biasDir === 'SHORT' ? '↓' : '');
     const lvlStr = r.lastEventLvl ? (' ' + fmtPriceV19_(r.lastEventLvl)) : '';
     const agoStr = (r.barsSinceEvent != null) ? (' (' + r.barsSinceEvent + ' св. назад)') : '';
     const qStr = (r.hasDisp && r.hasFvg) ? ' · сильный импульс' : ((!r.hasDisp && !r.hasFvg) ? ' · слабый пробой' : '');
-    evTxt = evWord + ' ' + arrow + lvlStr + agoStr + qStr;
+    evTxt = evWord + (arrow ? (' ' + arrow) : '') + lvlStr + agoStr + qStr;
   } else if (r.reason) {
     evTxt = r.reason;
   }
@@ -2871,13 +2882,14 @@ function formatMtfRowHumanV19_(r, idx) {
 
   // 7. Что это значит
   const roleTxt = r.roleHuman || r.role || '—';
-  if (roleTxt.indexOf('⚠️') >= 0) {
+  const roleTone = r.roleTone || '';
+  if (roleTone === 'warn' || (!roleTone && roleTxt.indexOf('⚠️') >= 0)) {
     bgs[6] = '#FEF3C7'; fcs[6] = '#92400E'; weights[6] = 'bold';
-  } else if (roleTxt.indexOf('📦') >= 0) {
+  } else if (roleTone === 'range' || (!roleTone && roleTxt.indexOf('📦') >= 0)) {
     bgs[6] = '#E0E7FF'; fcs[6] = '#3730A3'; weights[6] = 'bold';
-  } else if (roleTxt.indexOf('✅') >= 0) {
+  } else if (roleTone === 'ok' || (!roleTone && roleTxt.indexOf('✅') >= 0)) {
     bgs[6] = '#DCFCE7'; fcs[6] = '#166534'; weights[6] = 'bold';
-  } else if (roleTxt.indexOf('⏸') >= 0) {
+  } else if (roleTone === 'muted' || (!roleTone && roleTxt.indexOf('⏸') >= 0)) {
     bgs[6] = '#F1F5F9'; fcs[6] = '#64748B';
   }
 
@@ -2894,7 +2906,7 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   let sh = ss.getSheetByName(TAB_BTC_V19);
   if (!sh) sh = ss.insertSheet(TAB_BTC_V19, 0);
   const NCOLS = 7;
-  safeClearSheetV19_(sh, 16, NCOLS);
+  safeClearSheetV19_(sh, 15, NCOLS);
 
   const price = btcItem ? btcItem.price : 0;
   const chg24 = btcItem ? btcItem.chgPct : 0;
@@ -2979,21 +2991,25 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
     .setFontWeights(mtfFormatted.map(x => x.weights));
   sh.getRange(tfStartRow, 1, 5, 2).setHorizontalAlignment('center');
 
-  // Блок сверки 4H
+  // Блок сверки 4H (пакетное оформление вместо 11 одиночных RPC — S4-11)
   const luxHdrRow = tfStartRow + 5;
   sh.getRange(luxHdrRow, 1, 1, NCOLS).merge().setBackground('#334155').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(9.5);
-  sh.getRange(luxHdrRow + 1, 1).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 1, 3).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 1, 5).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 1, 6).setBackground('#FEF3C7').setFontColor('#92400E').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 2, 1).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 2, 3).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 2, 5).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 3, 1).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 3, 2).setBackground(l1d.valBg).setFontColor(l1d.valFc).setFontWeight('bold');
-  sh.getRange(luxHdrRow + 3, 3).setBackground('#F8FAFC').setFontWeight('bold');
-  sh.getRange(luxHdrRow + 3, 4).setBackground(l4h.valBg).setFontColor(l4h.valFc).setFontWeight('bold');
-  sh.getRange(luxHdrRow + 3, 5).setBackground('#F8FAFC').setFontWeight('bold');
+  sh.getRange(luxHdrRow + 1, 1, 3, NCOLS)
+    .setBackgrounds([
+      ['#F8FAFC', '#FFFFFF', '#F8FAFC', '#FFFFFF', '#F8FAFC', '#FEF3C7', '#FFFFFF'],
+      ['#F8FAFC', '#FFFFFF', '#F8FAFC', '#FFFFFF', '#F8FAFC', '#FFFFFF', '#FFFFFF'],
+      ['#F8FAFC', l1d.valBg, '#F8FAFC', l4h.valBg, '#F8FAFC', '#FFFFFF', '#FFFFFF']
+    ])
+    .setFontColors([
+      ['#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#92400E', '#0F172A'],
+      ['#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A'],
+      ['#0F172A', l1d.valFc, '#0F172A', l4h.valFc, '#0F172A', '#0F172A', '#0F172A']
+    ])
+    .setFontWeights([
+      ['bold', 'normal', 'bold', 'normal', 'bold', 'bold', 'normal'],
+      ['bold', 'normal', 'bold', 'normal', 'bold', 'normal', 'normal'],
+      ['bold', 'bold', 'bold', 'bold', 'bold', 'normal', 'normal']
+    ]);
 
   const widths = [118, 128, 225, 220, 235, 220, 255];
   for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
@@ -3064,7 +3080,8 @@ function ensurePoiTabV19_(ss, tabName, isLong) {
   return sh;
 }
 
-function renderPoiTabV19_(ss, tabName, isLong, items, metaText) {
+function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
+  const effThresh = (isFinite(Number(minEff)) && Number(minEff) > 0) ? Number(minEff) : 0.35;
   const sh = ensurePoiTabV19_(ss, tabName, isLong);
   if (sh.getFilter()) sh.getFilter().remove();
   sh.getRange('A2').setValue(metaText);
@@ -3115,8 +3132,8 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText) {
     rb[3] = (it.poiCount >= 2) ? (isLong ? '#BBF7D0' : '#FECACA') : (isLong ? '#DCFCE7' : '#FEE2E2');
     rf[3] = isLong ? '#14532D' : '#7F1D1D';
     rb[6] = '#FEF3C7'; rf[6] = '#92400E';
-    rb[7] = (it.eff >= 0.35) ? '#E0F2FE' : '#F1F5F9';
-    rf[7] = (it.eff >= 0.35) ? '#0369A1' : '#334155';
+    rb[7] = (it.eff >= effThresh) ? '#E0F2FE' : '#F1F5F9';
+    rf[7] = (it.eff >= effThresh) ? '#0369A1' : '#334155';
     rf[10] = '#1D4ED8';
     bgs.push(rb);
     fcs.push(rf);
@@ -3179,21 +3196,23 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const nowMs = Date.now();
   const cur4hOpen = Math.floor(nowMs / (240 * 60000)) * (240 * 60000);
   const today00Utc = Math.floor(nowMs / 86400000) * 86400000;
-  const cacheKey = 'STR4H_V198U_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 100) + '_' + cfg.poiFibMin + '_';
+  const cacheKey = 'STR4H_V198U_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 1000) + '_' + cfg.poiFibMin + '_' + cfg.poiFibMax + '_';
   const utcRefKey = 'UTC_DAY_REF_V19_' + today00Utc + '_';
   let cachedStates = (!forceKlines) ? (cacheGetChunkedV19_(cacheKey) || {}) : {};
   let utcRefMap = cacheGetChunkedV19_(utcRefKey) || {};
+  let utcRefUpdated = false;
 
-  // Удаляем делистинговые пары из кэша немедленно
+  // Удаляем делистинговые пары из кэша немедленно (cachedStates + utcRefMap)
   if (bx.openSet) {
     Object.keys(cachedStates).forEach(k => { if (!bx.openSet[k]) delete cachedStates[k]; });
+    Object.keys(utcRefMap).forEach(k => { if (!bx.openSet[k]) { delete utcRefMap[k]; utcRefUpdated = true; } });
   }
 
   const toFetch = [];
   const fromCache = [];
   scanList.forEach(item => {
     const cSt = cachedStates[item.sym];
-    const hasUtc = Boolean(utcRefMap[item.sym] > 0 || (cSt && cSt.utcRef > 0));
+    const hasUtc = Boolean(utcRefMap[item.sym] > 0 || (cSt && (cSt.utcRef > 0 || cSt.utcChecked === 1)));
     if (cSt && hasUtc) {
       fromCache.push(item);
       if (!utcRefMap[item.sym] && cSt.utcRef > 0) {
@@ -3206,10 +3225,9 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   });
 
   let fetchedOk = 0;
-  let utcRefUpdated = false;
   const batchSize = 25;
   for (let i = 0; i < toFetch.length; i += batchSize) {
-    if (Date.now() - t0 > 260000) break;
+    if (Date.now() - t0 > 220000) break;
     const chunk = toFetch.slice(i, i + batchSize);
     const reqs = chunk.map(c => ({
       url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(c.sym) + '&interval=4h&limit=200',
@@ -3233,9 +3251,14 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
         }
         const st = extract4hStructureStateV19_(bars, cfg);
         if (item.sym !== 'BTCUSDT' && st.st !== 'ACTIVE' && st.st !== 'WAIT_BOS') {
-          cachedStates[item.sym] = utcRef > 0 ? { st: st.st, utcRef: utcRef } : { st: st.st };
+          const slim = { st: st.st, utcChecked: 1 };
+          if (st.reason) slim.reason = st.reason;
+          if (st.chain) slim.chain = st.chain;
+          if (utcRef > 0) slim.utcRef = utcRef;
+          cachedStates[item.sym] = slim;
         } else {
           if (utcRef > 0) st.utcRef = utcRef;
+          st.utcChecked = 1;
           cachedStates[item.sym] = st;
         }
         fetchedOk++;
@@ -3304,10 +3327,14 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   // Top-Down фильтр 1D: проверяем дневной тренд ТОЛЬКО для ~15–50 пар с чистой 4H структурой (кэш на весь день UTC)
   const d1BiasKey = 'D1_BIAS_V19_' + today00Utc + '_';
   let d1BiasMap = (!forceKlines) ? (cacheGetChunkedV19_(d1BiasKey) || {}) : {};
+  let d1Delisted = false;
+  if (bx.openSet) {
+    Object.keys(d1BiasMap).forEach(k => { if (!bx.openSet[k]) { delete d1BiasMap[k]; d1Delisted = true; } });
+  }
   const d1ToFetch = rawPassed.filter(x => !d1BiasMap[x.item.sym]);
   let d1Fetched = 0;
   for (let i = 0; i < d1ToFetch.length; i += batchSize) {
-    if (Date.now() - t0 > 280000) break;
+    if (Date.now() - t0 > 240000) break;
     const chunk = d1ToFetch.slice(i, i + batchSize);
     const reqs = chunk.map(x => ({
       url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(x.item.sym) + '&interval=1d&limit=120',
@@ -3328,7 +3355,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     }
     if (i + batchSize < d1ToFetch.length) Utilities.sleep(100);
   }
-  if (d1Fetched > 0) {
+  if (d1Fetched > 0 || d1Delisted) {
     const secLeftDayD1 = Math.max(600, Math.min(21600, Math.ceil((today00Utc + 86400000 - Date.now()) / 1000) + 120));
     cachePutChunkedV19_(d1BiasKey, d1BiasMap, secLeftDayD1);
   }
@@ -3393,8 +3420,8 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     ' | Фильтр 1D: ВКЛ | Lux=' + cfg.swingLen + ', Anti-Chop≥' + cfg.minEff + ', Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%) | ' + nowStr + ' (' + sec + 'с)';
 
   renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec);
-  renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (ждут POI ' + longWaitPoi + ' · ждут BOS ' + longWaitBos + ' · отсеяно против 1D: ' + longCounter1d + ')' + metaCommon);
-  renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (ждут POI ' + shortWaitPoi + ' · ждут BOS ' + shortWaitBos + ' · отсеяно против 1D: ' + shortCounter1d + ')' + metaCommon);
+  renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (ждут POI ' + longWaitPoi + ' · ждут BOS ' + longWaitBos + ' · отсеяно против 1D: ' + longCounter1d + ')' + metaCommon, cfg.minEff);
+  renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (ждут POI ' + shortWaitPoi + ' · ждут BOS ' + shortWaitBos + ' · отсеяно против 1D: ' + shortCounter1d + ')' + metaCommon, cfg.minEff);
 
   if (cfg.emailEnabled) {
     if (longPoi.length || shortPoi.length) {
@@ -3491,7 +3518,9 @@ function notifyListingDelistingEmailV19_(ss, cfg, listInfo, nowStr) {
     if (!recipient || MailApp.getRemainingDailyQuota() <= 0) return;
 
     const props = PropertiesService.getScriptProperties();
-    const sig = 'L:' + (listInfo.listed || []).join(',') + '|D:' + (listInfo.delisted || []).join(',');
+    const rawSig = 'L:' + (listInfo.listed || []).join(',') + '|D:' + (listInfo.delisted || []).join(',');
+    const digestBytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, rawSig);
+    const sig = digestBytes.map(b => ('0' + ((b + 256) % 256).toString(16)).slice(-2)).join('');
     if (props.getProperty('LAST_LIST_EMAIL_SIG_V19') === sig) return;
 
     MailApp.sendEmail({ to: recipient, subject: payload.subject, body: payload.body });
@@ -3518,7 +3547,8 @@ function getOpenSetFastV19_() {
   if (cached && Object.keys(cached).length >= 100) return cached;
   const fallback = loadFallbackOpenSetV19_();
   if (fallback && Object.keys(fallback).length >= 100) {
-    cachePutChunkedV19_('BITUNIX_OPEN_USDT_V19_', fallback, 1800);
+    // S4-05: кэшируем fallback из PropertiesService максимум на 90с (не на 1800с)
+    cachePutChunkedV19_('BITUNIX_OPEN_USDT_V19_', fallback, 90);
     return fallback;
   }
   return getOpenSetFailClosedV19_();
@@ -3550,7 +3580,7 @@ function getCachedVol7FastV19_(sym) {
 function buildManualMtfCacheKeyV19_(sym, nowMs, cfg) {
   const cur15mOpen = Math.floor((nowMs || Date.now()) / 900000) * 900000;
   const sw = (cfg && cfg.swingLen) || 5;
-  const ef = Math.round(((cfg && cfg.minEff) || 0.35) * 100);
+  const ef = Math.round(((cfg && cfg.minEff) || 0.35) * 1000);
   const f1 = (cfg && cfg.poiFibMin) || 50;
   const f2 = (cfg && cfg.poiFibMax) || 88;
   return 'MAN_MTF_V19L_' + String(sym || '').toUpperCase() + '_' + cur15mOpen + '_' + sw + '_' + ef + '_' + f1 + '_' + f2;
@@ -3563,11 +3593,78 @@ function canReuseManualMtfCacheV19_(cached, livePrice) {
   return Math.abs(livePrice - cp) / cp < 0.008;
 }
 
+/**
+ * S4-04: Пересчитывает distPct пулов ликвидности 1D/4H и retracePct/rangePosPct/isRange строк MTF по актуальной livePrice
+ * без мутации исходного cachedSnap.
+ */
+function recomputeMtfForLivePriceV19_(mtf, livePrice) {
+  const lp = Number(livePrice);
+  if (!mtf || typeof mtf !== 'object' || !(isFinite(lp) && lp > 0)) return mtf;
+  const updateLiq = (liq) => {
+    if (!liq || typeof liq !== 'object') return liq;
+    const copy = Object.assign({}, liq);
+    if (liq.nearestBsl && isFinite(Number(liq.nearestBsl.lvl)) && Number(liq.nearestBsl.lvl) > 0) {
+      copy.nearestBsl = Object.assign({}, liq.nearestBsl, {
+        distPct: Number((((Number(liq.nearestBsl.lvl) - lp) / lp) * 100).toFixed(2))
+      });
+    }
+    if (liq.nearestSsl && isFinite(Number(liq.nearestSsl.lvl)) && Number(liq.nearestSsl.lvl) > 0) {
+      copy.nearestSsl = Object.assign({}, liq.nearestSsl, {
+        distPct: Number((((lp - Number(liq.nearestSsl.lvl)) / lp) * 100).toFixed(2))
+      });
+    }
+    return copy;
+  };
+  const updateRow = (r) => {
+    if (!r || typeof r !== 'object') return r;
+    const rc = Object.assign({}, r);
+    const boxLo = (rc.boxLo != null) ? Number(rc.boxLo) : NaN;
+    const boxHi = (rc.boxHi != null) ? Number(rc.boxHi) : NaN;
+    const hasBox = isFinite(boxLo) && isFinite(boxHi) && boxHi > boxLo;
+    if (hasBox) {
+      rc.rangePosPct = Math.round(((lp - boxLo) / (boxHi - boxLo)) * 100);
+      if (rc.rangeScore >= 3 && rc.atr > 0) {
+        const inBox = (lp >= boxLo - 0.3 * rc.atr && lp <= boxHi + 0.3 * rc.atr);
+        if (rc.isRange !== inBox) {
+          rc.isRange = inBox;
+          if (rc.biasDir === 'LONG' || rc.biasDir === 'SHORT') {
+            rc.dir = inBox ? 'RANGE' : rc.biasDir;
+          }
+        }
+      }
+    }
+    if (rc.isRange && hasBox) {
+      rc.retracePct = rc.rangePosPct;
+      rc.zone = (rc.rangePosPct >= 75) ? 'Верх боковика (RH)' : (rc.rangePosPct <= 25 ? 'Низ боковика (RL)' : 'Середина боковика (EQ)');
+    } else if (rc.strongLvl != null && rc.weakLvl != null && (rc.biasDir === 'LONG' || rc.biasDir === 'SHORT')) {
+      const impLow = Math.min(Number(rc.strongLvl), Number(rc.weakLvl));
+      const impHigh = Math.max(Number(rc.strongLvl), Number(rc.weakLvl));
+      const impRange = impHigh - impLow;
+      if (isFinite(impRange) && impRange > 0) {
+        rc.retracePct = Math.round((rc.biasDir === 'LONG') ? (((impHigh - lp) / impRange) * 100) : (((lp - impLow) / impRange) * 100));
+        rc.zone = (rc.biasDir === 'LONG') ? (rc.retracePct >= 50 ? 'Discount' : 'Premium') : (rc.retracePct >= 50 ? 'Premium' : 'Discount');
+      }
+    }
+    return rc;
+  };
+  const out = Object.assign({}, mtf, { priceUsed: lp });
+  out.liq1d = updateLiq(mtf.liq1d);
+  out.liq4h = updateLiq(mtf.liq4h);
+  const newRows = Array.isArray(mtf.rows) ? mtf.rows.map(updateRow) : [];
+  out.rows = newRows;
+  if (mtf.byTf && typeof mtf.byTf === 'object') {
+    const newByTf = Object.assign({}, mtf.byTf);
+    newRows.forEach(r => { if (r && r.tf) newByTf[r.tf] = r; });
+    out.byTf = newByTf;
+  }
+  return out;
+}
+
 function ensureManualTabV19_(ss, forceStyle) {
   let sh = ss.getSheetByName(TAB_MANUAL_V19);
   const isNew = !sh;
   let isNewLayout = false;
-  if (!isNew && sh.getMaxColumns() === MANUAL_COLS_V19 && sh.getMaxRows() === MANUAL_CARD_ROWS_V19) {
+  if (!isNew && sh.getMaxColumns() >= MANUAL_COLS_V19 && sh.getMaxRows() >= MANUAL_CARD_ROWS_V19) {
     const a13 = sh.getRange('A1:A3').getValues();
     isNewLayout =
       String(a13[1][0] || '') === 'Тикер:' &&
@@ -3589,14 +3686,20 @@ function ensureManualTabV19_(ss, forceStyle) {
         } else if (sh.getLastRow() >= 5 && sh.getMaxColumns() >= 2) {
           const nRows = Math.min(30, sh.getLastRow() - 4);
           const rawAB = sh.getRange(5, 1, nRows, 2).getValues();
+          let nonEmptyCount = 0;
           for (let i = 0; i < rawAB.length; i++) {
             const s = String(rawAB[i][0] || '').trim();
             if (s) {
-              savedSym = s;
-              const d = String(rawAB[i][1] || '').trim().toUpperCase();
-              if (d === 'LONG' || d === 'SHORT') savedDir = d;
-              break;
+              nonEmptyCount++;
+              if (!savedSym) {
+                savedSym = s;
+                const d = String(rawAB[i][1] || '').trim().toUpperCase();
+                if (d === 'LONG' || d === 'SHORT') savedDir = d;
+              }
             }
+          }
+          if (nonEmptyCount > 1) {
+            try { Logger.log('ensureManualTabV19_: legacy migration kept 1st symbol (' + savedSym + '), dropped ' + (nonEmptyCount - 1) + ' row(s) from A5:B34'); } catch (le) {}
           }
         }
       } catch (e) {}
@@ -3733,8 +3836,11 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   const livePrice = tickInfo ? Number(tickInfo.price || 0) : 0;
   const chgPct = tickInfo ? Number(tickInfo.chgPct || 0) : 0;
   const bv24 = tickInfo ? Number(tickInfo.bv24 || 0) : 0;
-  const mkt = isTradfiV19_(cleanSym) ? 'TradFi' : 'Крипто';
+  const mkt = isTradfiV19_(cleanSym, tickInfo && tickInfo.tradfiApiSet) ? 'TradFi' : 'Крипто';
   const vol7Override = (tickInfo && Number(tickInfo.vol7Override || 0) > 0) ? Number(tickInfo.vol7Override) : 0;
+  const hasExtVol = (tickInfo && tickInfo.hasExtVol !== undefined)
+    ? Boolean(tickInfo.hasExtVol)
+    : Boolean(vol7Override > 0 || (extMap && Object.keys(extMap).length > 0));
   const extSum = vol7Override > 0 ? 0 : calcExtVolMapV19_(cleanSym, mkt, livePrice, extMap).sum;
   const totalVol24 = vol7Override > 0 ? Math.round(Math.max(bv24, vol7Override)) : Math.round(bv24 + extSum);
 
@@ -3794,7 +3900,9 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   }
 
   const priceLine = fmtPriceV19_(livePrice) + '  (' + (chgPct >= 0 ? '+' : '') + chgPct.toFixed(2) + '%)';
-  const volExp = 'Объём за 24ч (7 бирж): ' + fmtVolV19_(totalVol24) + (bv24 > 0 ? (' (Bitunix: ' + fmtVolV19_(bv24) + ')') : '');
+  const volExp = hasExtVol
+    ? ('Объём за 24ч (7 бирж): ' + fmtVolV19_(totalVol24) + (bv24 > 0 ? (' (Bitunix: ' + fmtVolV19_(bv24) + ')') : ''))
+    : ('Объём за 24ч (Bitunix, кэш 7 бирж устарел): ' + fmtVolV19_(bv24));
   const effStr = (a.eff != null && a.eff > 0) ? a.eff.toFixed(2) : '—';
   const trendVal = a.dir
     ? ((a.dir === 'LONG' ? '🟢 ВВЕРХ (LONG)' : '🔴 ВНИЗ (SHORT)') + (a.eff > 0 ? (' · чистота ' + effStr) : ''))
@@ -3846,9 +3954,11 @@ function renderManualCardV19_(sh, card, nowStr) {
     sh.getRange('G2').setValue('—');
   }
 
-  // Блок 1 (строки 3–12): 8 главных строк (4H + Ликвидность 1D / 4H)
-  sh.getRange('A3').setValue('🔎 ГЛАВНОЕ ПО ИНСТРУМЕНТУ — ' + sym + ' (' + card.dir + ')');
-  sh.getRange('A4').setValue('Что проверяем по ' + sym);
+  // Блок 1 (строки 3–12): 8 главных строк (4H + Ликвидность 1D / 4H) — пакетные RPC (S4-11)
+  sh.getRange('A3:A4').setValues([
+    ['🔎 ГЛАВНОЕ ПО ИНСТРУМЕНТУ — ' + sym + ' (' + card.dir + ')'],
+    ['Что проверяем по ' + sym]
+  ]);
 
   const block1Vals = [];
   const block1Bgs = [];
@@ -3862,12 +3972,24 @@ function renderManualCardV19_(sh, card, nowStr) {
   sh.getRange(5, 1, 8, MANUAL_COLS_V19).setValues(block1Vals).setBackgrounds(block1Bgs).setFontColors(block1Fcs);
 
   // Блок 2 (строки 13–20): понятная 7-колоночная матрица 1W → 15m
-  sh.getRange('A13').setValue('📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ (' + sym + '): ОТ НЕДЕЛИ К 15 МИНУТАМ');
-  sh.getRange('A14').setValue(mtf.masterHuman || mtf.masterBadge || '—').setBackground(mtf.masterBg || '#F1F5F9').setFontColor(mtf.masterFc || '#475569');
   const d14Text = (mtf.ltfHuman || mtf.ltfBadge || '—') + (mtf.freshBosBadge ? (' | ' + mtf.freshBosBadge) : '');
   const d14Bg = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#DCFCE7' : (mtf.ltfStatus === 'RANGE_MODE' ? '#E0E7FF' : (mtf.freshBosBadge ? '#FEF08A' : '#F8FAFC'));
   const d14Fc = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : (mtf.freshBosBadge ? '#854D0E' : '#0F172A'));
-  sh.getRange('D14').setValue(d14Text).setBackground(d14Bg).setFontColor(d14Fc);
+  const mBg = mtf.masterBg || '#F1F5F9';
+  const mFc = mtf.masterFc || '#475569';
+  sh.getRange(13, 1, 2, MANUAL_COLS_V19)
+    .setValues([
+      ['📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ (' + sym + '): ОТ НЕДЕЛИ К 15 МИНУТАМ', '', '', '', '', '', ''],
+      [mtf.masterHuman || mtf.masterBadge || '—', '', '', d14Text, '', '', '']
+    ])
+    .setBackgrounds([
+      ['#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A'],
+      [mBg, mBg, mBg, d14Bg, d14Bg, d14Bg, d14Bg]
+    ])
+    .setFontColors([
+      ['#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF'],
+      [mFc, mFc, mFc, d14Fc, d14Fc, d14Fc, d14Fc]
+    ]);
 
   const mtfRows = (mtf.rows && mtf.rows.length === 5) ? mtf.rows : null;
   const mtfVals = [];
@@ -3935,7 +4057,14 @@ function runManualCheckV19_(ss, sh, silent, override) {
     renderManualCardV19_(sh, card, nowStr);
     return;
   }
-  if (!openSet[sym]) {
+  let effectiveOpenSet = openSet;
+  if (!effectiveOpenSet[sym]) {
+    try {
+      const bxFresh = fetchBitunixTickersV19_();
+      if (bxFresh && bxFresh.openSet) effectiveOpenSet = bxFresh.openSet;
+    } catch (fe) {}
+  }
+  if (!effectiveOpenSet[sym]) {
     const card = buildManualCardDataV19_(sym, rawDir, null, null, cfg, {}, btcCtxText, {
       verdict: '🚫 ДЕЛИСТИНГ / НЕ ТОРГУЕТСЯ', vBg: '#FEE2E2', vFc: '#991B1B',
       reason: 'Пара не в статусе OPEN на Bitunix (делистинг или неверный тикер)'
@@ -3987,7 +4116,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
       utcRefManual = Number(cachedSnap.utcRef || 0);
       precomputed = {
         h4Res: evaluateLivePoiFromStateV19_(cachedSnap.h4State, livePrice, cfg),
-        mtf: cachedSnap.mtf
+        mtf: recomputeMtfForLivePriceV19_(cachedSnap.mtf, livePrice)
       };
     }
   }
@@ -4061,10 +4190,13 @@ function runManualCheckV19_(ss, sh, silent, override) {
   // Объём 7 бирж берём мгновенно из фонового кэша (без синхронного опроса 6 внешних бирж на клик)
   const vol7Cached = getCachedVol7FastV19_(sym);
   const extCached = vol7Cached > 0 ? null : cacheGetChunkedV19_('EXT_VOL7_V195_');
+  const extMapManual = (extCached && extCached.map) ? extCached.map : {};
+  const hasExtVol = Boolean(vol7Cached > 0 || Object.keys(extMapManual).length > 0);
+  const tradfiApiCached = cacheGetChunkedV19_('BITUNIX_TRADFI_API_V19_');
   const card = buildManualCardDataV19_(
     sym, rawDir,
-    { price: livePrice, chgPct: chgPct, bv24: bv24, vol7Override: vol7Cached, precomputed: precomputed },
-    barsByTf || {}, cfg, (extCached && extCached.map) ? extCached.map : {}, btcCtxText || 'BTC LuxAlgo: —', null
+    { price: livePrice, chgPct: chgPct, bv24: bv24, vol7Override: vol7Cached, hasExtVol: hasExtVol, tradfiApiSet: tradfiApiCached, precomputed: precomputed },
+    barsByTf || {}, cfg, extMapManual, btcCtxText || 'BTC LuxAlgo: —', null
   );
   renderManualCardV19_(sh, card, nowStr);
   if (!silent) ss.toast('Карточка ' + sym + ' (' + rawDir + ') обновлена.', '✅ ПРОВЕРКА ВХОДА', 5);
@@ -4201,9 +4333,11 @@ function cleanupAndOrderTabsV19_(ss) {
   if (!ss.getSheetByName(TAB_BTC_V19)) ss.insertSheet(TAB_BTC_V19, 0);
 
   let removed = 0;
-  ss.getSheets().forEach(sh => {
-    if (KEEP_TABS_V19.indexOf(sh.getName()) < 0 && ss.getSheets().length > 1) {
-      try { ss.deleteSheet(sh); removed++; } catch (e) {}
+  const allSheets = ss.getSheets();
+  let remaining = allSheets.length;
+  allSheets.forEach(sh => {
+    if (KEEP_TABS_V19.indexOf(sh.getName()) < 0 && remaining > 1) {
+      try { ss.deleteSheet(sh); removed++; remaining--; } catch (e) {}
     }
   });
 
@@ -4325,9 +4459,13 @@ function refreshLiveMarketMenuV195() {
 function testEmailNotificationMenuV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const cfg = readSettingsV19_(ss);
-  const recipient = cfg.emailTo || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
+  const recipient = String(cfg.emailTo || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail() || '').trim();
   if (!recipient) {
     ss.toast('Не найден email получателя — укажи свой адрес в ⚙️ НАСТРОЙКИ (B11).', '⚠️ Нет email', 7);
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+    ss.toast('Некорректный формат email (' + recipient + ') — проверь ячейку B11 в ⚙️ НАСТРОЙКИ.', '⚠️ Ошибка email', 7);
     return;
   }
   const quota = MailApp.getRemainingDailyQuota();
@@ -4337,12 +4475,17 @@ function testEmailNotificationMenuV195() {
   }
   const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
   const nowStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
-  MailApp.sendEmail({
-    to: recipient,
-    subject: '✅ Тест уведомлений Bitunix LuxAlgo ' + VERSION_V19,
-    body: 'Уведомления работают корректно (' + nowStr + ').\n\nТы будешь получать письма при:\n• появлении новой пары на листах 🟢 4H LONG / 🔴 4H SHORT (Зона POI)\n• листинге или делистинге OPEN *USDT фьючерсов на Bitunix\n\nСтатус B10 (вкл/выкл): ' + (cfg.emailEnabled ? 'ДА' : 'НЕТ') + '\nОстаток дневной квоты MailApp: ' + (quota - 1) + '\nТаблица: ' + ss.getUrl()
-  });
-  ss.toast('Тестовое письмо отправлено на ' + recipient + ' (остаток квоты: ' + (quota - 1) + ').', '✉️ Письмо отправлено', 7);
+  try {
+    MailApp.sendEmail({
+      to: recipient,
+      subject: '✅ Тест уведомлений Bitunix LuxAlgo ' + VERSION_V19,
+      body: 'Уведомления работают корректно (' + nowStr + ').\n\nТы будешь получать письма при:\n• появлении новой пары на листах 🟢 4H LONG / 🔴 4H SHORT (Зона POI)\n• листинге или делистинге OPEN *USDT фьючерсов на Bitunix\n\nСтатус B10 (вкл/выкл): ' + (cfg.emailEnabled ? 'ДА' : 'НЕТ') + '\nОстаток дневной квоты MailApp: ' + (quota - 1) + '\nТаблица: ' + ss.getUrl()
+    });
+    ss.toast('Тестовое письмо отправлено на ' + recipient + ' (остаток квоты: ' + (quota - 1) + ').', '✉️ Письмо отправлено', 7);
+  } catch (e) {
+    Logger.log('testEmailNotificationMenuV195 err: ' + e);
+    ss.toast('Ошибка отправки письма: ' + (e && e.message ? e.message : e), '❌ Ошибка MailApp', 8);
+  }
 }
 
 function resetSettingsMenuV195() {
@@ -4402,8 +4545,14 @@ function clearManualEntriesMenuV195() {
 
 function stopAllTriggersV195() {
   let n = 0;
-  ScriptApp.getProjectTriggers().forEach(t => { ScriptApp.deleteTrigger(t); n++; });
-  SpreadsheetApp.getUi().alert('Все авто-триггеры остановлены (удалено: ' + n + ').');
+  ScriptApp.getProjectTriggers().forEach(t => {
+    const fn = t.getHandlerFunction();
+    if (fn === 'tickScan4hPoi30mV195' || fn === 'onEditV195') {
+      ScriptApp.deleteTrigger(t);
+      n++;
+    }
+  });
+  SpreadsheetApp.getUi().alert('Авто-триггеры сканера остановлены (удалено: ' + n + ').');
 }
 
 function tickScan4hPoi30mV195() {
@@ -4461,6 +4610,7 @@ function onEditV195(e) {
 
 
 // ===================== БОКОВАЯ ПАНЕЛЬ В СТИЛЕ TRADINGVIEW (ЛОНГ / ШОРТ / ПОСМОТРЕТЬ / ВСЕ) =====================
+/** @legacy Оставлено для обратной совместимости с тестом 34 (мультикорзины — setSidebarBucketMapV19_). */
 function toggleWatchlistListV19_(list, sym) {
   const s = String(sym || '').toUpperCase().trim();
   const clean = [];
@@ -4549,6 +4699,7 @@ function saveSidebarBucketsV19_(bucketsMap) {
   }
 }
 
+/** @legacy Оставлено для обратной совместимости (используйте readSidebarBucketsV19_). */
 function readWatchlistV19_() {
   const b = readSidebarBucketsV19_();
   return Object.keys(b).filter(k => b[k] === 'watch').slice(0, 200);
@@ -4580,11 +4731,31 @@ function openWatchlistSidebarV195() {
   SpreadsheetApp.getUi().showSidebar(html);
 }
 
+function utf8ByteLenV19_(str) {
+  const s = String(str || '');
+  if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.newBlob === 'function') {
+    try { return Utilities.newBlob(s).getBytes().length; } catch (e) {}
+  }
+  let bytes = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xD800 && c <= 0xDBFF) { bytes += 4; i++; }
+    else bytes += 3;
+  }
+  return bytes;
+}
+
 function packSidebarPipelineV19_(waitPoiList, waitBosList) {
   const pack = (arr) => {
+    const sorted = (arr || []).slice().sort((a, b) =>
+      ((Number(b && b.eff) || 0) - (Number(a && a.eff) || 0)) ||
+      ((Number(b && b.totalVol24) || 0) - (Number(a && a.totalVol24) || 0))
+    );
     const out = [];
     const seen = {};
-    (arr || []).forEach(x => {
+    sorted.forEach(x => {
       const s = String(x && x.sym || '').toUpperCase().trim();
       const d = (x && x.dir === 'SHORT') ? 'S' : (x && x.dir === 'LONG' ? 'L' : '');
       if (!isUsdtFuturesSymV19_(s) || !d || seen[s]) return;
@@ -4630,15 +4801,19 @@ function saveSidebarPipelineV19_(waitPoiList, waitBosList) {
   try {
     const packed = packSidebarPipelineV19_(waitPoiList, waitBosList);
     cachePutChunkedV19_('SIDEBAR_PIPE_V19_', packed, 14400);
-    // Компактная резервная копия в PropertiesService (строго < 8 КБ)
+    // Компактная резервная копия в PropertiesService (строго <= 8000 байт UTF-8)
     let propObj = { wp: packed.wp.slice(), wb: packed.wb.slice() };
     let raw = JSON.stringify(propObj);
-    while (raw.length > 8000 && (propObj.wp.length > 0 || propObj.wb.length > 0)) {
+    while (utf8ByteLenV19_(raw) > 8000 && (propObj.wp.length > 0 || propObj.wb.length > 0)) {
       if (propObj.wp.length >= propObj.wb.length) propObj.wp.pop();
       else propObj.wb.pop();
       raw = JSON.stringify(propObj);
     }
-    PropertiesService.getScriptProperties().setProperty('SIDEBAR_PIPE_V19', raw);
+    if (utf8ByteLenV19_(raw) <= 8000) {
+      PropertiesService.getScriptProperties().setProperty('SIDEBAR_PIPE_V19', raw);
+    } else {
+      PropertiesService.getScriptProperties().setProperty('SIDEBAR_PIPE_V19', '{"wp":[],"wb":[]}');
+    }
   } catch (e) {
     Logger.log('saveSidebarPipelineV19_ err: ' + e);
   }
@@ -4741,6 +4916,16 @@ function getSidebarDataV195() {
     return out;
   };
 
+  let scanMeta = '';
+  try {
+    const lSh = ss.getSheetByName(TAB_LONG_POI_V19) || ss.getSheetByName(TAB_SHORT_POI_V19);
+    if (lSh) {
+      const a2 = String(lSh.getRange('A2').getValue() || '');
+      const mTs = a2.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})/);
+      if (mTs) scanMeta = mTs[1];
+    }
+  } catch (me) {}
+
   const buckets = readSidebarBucketsV19_();
   const pipe = readSidebarPipelineV19_();
   return {
@@ -4752,7 +4937,8 @@ function getSidebarDataV195() {
     buckets: buckets,
     watchlist: Object.keys(buckets).filter(k => buckets[k] === 'watch'),
     livePricesOk: Boolean(livePriceMap),
-    utcSyncedCount: utcSyncedCount
+    utcSyncedCount: utcSyncedCount,
+    scanMeta: scanMeta
   };
 }
 

@@ -5,13 +5,24 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT_DIR"
 
-echo "=== Деплой Bitunix 4H LuxAlgo Structure + POI + BTC v19.5 (GitHub + Google Таблица) ==="
+FORCE_OFFLINE=0
+if [ "${1:-}" = "--force-offline" ]; then
+  FORCE_OFFLINE=1
+fi
 
-echo "☁️ 1/2 Отправляю актуальный код v19.5 на GitHub (origin/main)..."
+echo "=== Деплой Bitunix 4H LuxAlgo Structure + POI + BTC v19.7 (GitHub + Google Таблица) ==="
+
+echo "☁️ 1/2 Отправляю актуальный код v19.7 на GitHub (origin/main)..."
 if git push origin main; then
   echo "✅ GitHub (main) обновлён!"
 else
-  echo "⚠️ Не удалось автоматически запушить на GitHub (проверь вход в git/GitHub), продолжаю заливку в Google Таблицу..."
+  if [ "$FORCE_OFFLINE" -eq 1 ]; then
+    echo "⚠️ Не удалось запушить на GitHub, но задан флаг --force-offline — продолжаю заливку в Google Таблицу..."
+  else
+    echo "❌ Ошибка git push origin main! Деплой остановлен для защиты синхронизации GitHub ↔ Google Таблица (R13)."
+    echo "   Если нужно принудительно залить локальный код без GitHub: ./deploy_live_v1831.command --force-offline"
+    exit 1
+  fi
 fi
 
 cd "$ROOT_DIR/apps_script"
@@ -26,15 +37,15 @@ if [ ! -f "$HOME/.clasprc.json" ]; then
   clasp login
 fi
 
-echo "🚀 2/2 Отправляю apps_script/Код.js (v19.5) в Google Таблицу..."
+echo "🚀 2/2 Отправляю apps_script/Код.js (v19.7) в Google Таблицу..."
 clasp push --force
 
-echo "✅ Код v19.5 залит в Google Таблицу!"
+echo "✅ Код v19.7 залит в Google Таблицу!"
 echo "📊 Открываю таблицу в браузере..."
 open "https://docs.google.com/spreadsheets/d/1MOknFXkhJVONit5Kkla5cshJq7qo6HwpMmzNGCqr5sw/edit"
 
 echo ""
 echo "👉 В открывшейся таблице (подожди 3 сек, пока появится меню):"
-echo "   Нажми: 🧭 Структура 4H LuxAlgo v19.5 → 🚀 Запустить v19.5 (очистить лишнее + BTC + скан 4H POI + авто 30 мин)"
+echo "   Нажми: 🧭 Структура 4H LuxAlgo v19.7 → 🚀 Запустить v19.7 (все ~800+ пар + листинг/делистинг + BTC + авто 30 мин)"
 echo ""
 read -p "Нажмите Enter, чтобы закрыть окно..."

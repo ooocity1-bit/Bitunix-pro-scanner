@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 70;
+const TOTAL = 71;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2058,6 +2058,39 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(!manifest.oauthScopes.includes('https://www.googleapis.com/auth/spreadsheets'), 'S6-01: широкий скоуп spreadsheets не должен использоваться');
   assert(!manifest.oauthScopes.some(s => s.includes('/drive')), 'S6-01: скоуп drive не должен использоваться');
   pass('S6-01: appsscript.json minimal oauthScopes (6 scopes, currentonly) & webapp.access=MYSELF verified');
+}
+
+// Тест 71: Снятие искусственных лимитов сайдбара (waitPoi/waitBos > 80, корзины > 300 с чанкингом PropertiesService)
+{
+  const manyPipe = [];
+  for (let i = 0; i < 120; i++) {
+    manyPipe.push({ sym: 'P' + i + 'USDT', dir: i % 2 === 0 ? 'LONG' : 'SHORT', price: 10 + i, retrace: 55, inv: '9.5', eff: 0.4 + (i % 10) * 0.01, totalVol24: 1e6 + i });
+  }
+  const packedMany = ctx.packSidebarPipelineV19_(manyPipe, manyPipe);
+  assert.strictEqual(packedMany.wp.length, 120, 'packSidebarPipelineV19_ не должен резать waitPoi на 80 элементах');
+  assert.strictEqual(packedMany.wb.length, 120, 'packSidebarPipelineV19_ не должен резать waitBos на 80 элементах');
+
+  const bigBuckets = {};
+  for (let i = 0; i < 450; i++) bigBuckets['COIN' + i + 'USDT'] = (i % 3 === 0 ? 'long' : (i % 3 === 1 ? 'short' : 'watch'));
+  const store71 = {};
+  const chunkCtx = vm.createContext({
+    console, Math, Date, JSON, Number, String, Boolean, Array, Object, RegExp, Error, isFinite, isNaN, parseFloat, parseInt,
+    Logger: { log: () => {} },
+    Utilities: { newBlob: (s) => ({ getBytes: () => Buffer.from(String(s), 'utf8') }) },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: (k) => (Object.prototype.hasOwnProperty.call(store71, k) ? store71[k] : null),
+        setProperty: (k, v) => { assert(Buffer.byteLength(String(v), 'utf8') <= 9000, 'Ключ PropertiesService ' + k + ' превысил 9 КБ'); store71[k] = String(v); },
+        deleteProperty: (k) => { delete store71[k]; }
+      })
+    }
+  });
+  vm.runInContext(code, chunkCtx);
+  chunkCtx.saveSidebarBucketsV19_(bigBuckets);
+  assert(Number(store71.SIDEBAR_BUCKETS_V19_N) >= 2, 'Большая карта корзин (450 пар) должна сохраняться чанками');
+  const restored = chunkCtx.readSidebarBucketsV19_();
+  assert.strictEqual(Object.keys(restored).length, 450, 'Чанкованное чтение корзин должно восстановить все 450 пар без потерь');
+  pass('Unlimited sidebar pipeline (>80) & chunked PropertiesService buckets (450 pairs) verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

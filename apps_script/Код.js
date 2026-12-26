@@ -326,7 +326,7 @@ function ensureSettingsTabV19_(ss, forceReset) {
       ['3. Мин. чистота структуры (Anti-Chop)', 0.35, 'Направленность 5 свингов (0.20–0.65). Стандарт 0.35 жёстко отсеивает запилы, клинья и боковики.'],
       ['4. Зона POI Fib — мин. откат (%)', 50, 'Начало зоны интереса Premium/Discount (от 38% до 70%). Стандарт: 50% (равновесие) или 62% (OTE).'],
       ['5. Зона POI Fib — макс. откат (%)', 88, 'Граница зоны интереса перед инвалидацией HL/LH (от 60% до 95%). Стандарт: 88% (Fib 0.886).'],
-      ['6. Кол-во пар для авто-скана (0 = ВСЕ OPEN)', 0, '0 = проверять ВСЕ OPEN USDT-фьючерсы Bitunix (~769 пар, включая новые листинги) с кэшем 4H свечей. Можно задать лимит 50–2000.'],
+      ['6. Кол-во пар для авто-скана (0 = ВСЕ OPEN)', 0, '0 = проверять ВСЕ OPEN USDT-фьючерсы Bitunix (без лимита, включая новые листинги) с кэшем 4H свечей. Можно задать ручной лимит 50–10000.'],
       ['7. Уведомления на почту (POI + Листинг/Делистинг)', 'ДА', 'ДА = слать письмо при появлении новой пары на листах 4H LONG/SHORT POI, а также при листинге или делистинге на Bitunix.'],
       ['8. Email для уведомлений (пусто = твоя почта)', '', 'Оставь пустым для отправки на твой Gmail или укажи другой адрес.'],
       ['9. Мин. объём 24ч на самом Bitunix ($)', 0, '0 = отключено (сканировать ВСЕ OPEN *USDT пары Bitunix). При желании укажи порог, например 1000000 ($1M).']
@@ -372,7 +372,7 @@ function ensureSettingsTabV19_(ss, forceReset) {
     sh.getRange('B6').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(0.20, 0.65).setAllowInvalid(false).build());
     sh.getRange('B7').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(38, 70).setAllowInvalid(false).build());
     sh.getRange('B8').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(60, 95).setAllowInvalid(false).build());
-    sh.getRange('B9').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(0, 2000).setAllowInvalid(false).build());
+    sh.getRange('B9').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberBetween(0, 10000).setAllowInvalid(false).build());
     sh.getRange('B10').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['ДА', 'НЕТ'], true).setAllowInvalid(false).build());
     sh.getRange('B12').setDataValidation(SpreadsheetApp.newDataValidation().requireNumberGreaterThanOrEqualTo(0).setAllowInvalid(false).build());
 
@@ -414,7 +414,7 @@ function readSettingsV19_(ss) {
     minEff: Math.max(0.20, Math.min(0.65, num(v[2], 0.35))),
     poiFibMin: fibMin,
     poiFibMax: fibMax,
-    maxScanPairs: Math.max(0, Math.min(2000, Math.round(num(v[5], 0)))),
+    maxScanPairs: Math.max(0, Math.min(10000, Math.round(num(v[5], 0)))),
     emailEnabled: (v[6] === '' || v[6] === null || v[6] === undefined) ? true : yes(v[6]),
     emailTo: String(v[7] || '').trim(),
     minBitunixVol24: Math.max(0, num(v[8], 0))
@@ -4647,11 +4647,11 @@ function toggleWatchlistListV19_(list, sym) {
       clean.push(u);
     }
   });
-  if (!isUsdtFuturesSymV19_(s)) return clean.slice(0, 200);
+  if (!isUsdtFuturesSymV19_(s)) return clean;
   const idx = clean.indexOf(s);
   if (idx >= 0) clean.splice(idx, 1);
   else clean.unshift(s);
-  return clean.slice(0, 200);
+  return clean;
 }
 
 function setSidebarBucketMapV19_(rawMap, sym, bucket, explicit) {
@@ -4680,18 +4680,24 @@ function setSidebarBucketMapV19_(rawMap, sym, bucket, explicit) {
     }
   }
 
-  const keys = Object.keys(out);
-  if (keys.length > 300) {
-    const trimmed = {};
-    keys.slice(-300).forEach(k => { trimmed[k] = out[k]; });
-    return trimmed;
-  }
   return out;
 }
 
 function readSidebarBucketsV19_() {
   try {
     const props = PropertiesService.getScriptProperties();
+    const chunkCnt = Number(props.getProperty('SIDEBAR_BUCKETS_V19_N') || 0);
+    if (isFinite(chunkCnt) && chunkCnt > 0) {
+      let joined = '';
+      for (let i = 0; i < chunkCnt; i++) {
+        const part = props.getProperty('SIDEBAR_BUCKETS_V19_' + i);
+        if (part == null) { joined = ''; break; }
+        joined += part;
+      }
+      if (joined) {
+        return setSidebarBucketMapV19_(JSON.parse(joined), '', '');
+      }
+    }
     const raw = props.getProperty('SIDEBAR_BUCKETS_V19') || '';
     if (raw) {
       const parsed = JSON.parse(raw);
@@ -4714,9 +4720,27 @@ function saveSidebarBucketsV19_(bucketsMap) {
   try {
     const clean = setSidebarBucketMapV19_(bucketsMap, '', '');
     const props = PropertiesService.getScriptProperties();
-    props.setProperty('SIDEBAR_BUCKETS_V19', JSON.stringify(clean));
+    const raw = JSON.stringify(clean);
+    const prevChunks = Number(props.getProperty('SIDEBAR_BUCKETS_V19_N') || 0);
+    if (utf8ByteLenV19_(raw) <= 8000) {
+      props.setProperty('SIDEBAR_BUCKETS_V19', raw);
+      if (prevChunks > 0) {
+        try { props.deleteProperty('SIDEBAR_BUCKETS_V19_N'); } catch (de) {}
+        for (let i = 0; i < prevChunks; i++) { try { props.deleteProperty('SIDEBAR_BUCKETS_V19_' + i); } catch (de) {} }
+      }
+    } else {
+      const chunkSize = 7500;
+      const chunks = [];
+      for (let i = 0; i < raw.length; i += chunkSize) chunks.push(raw.slice(i, i + chunkSize));
+      for (let i = 0; i < chunks.length; i++) props.setProperty('SIDEBAR_BUCKETS_V19_' + i, chunks[i]);
+      props.setProperty('SIDEBAR_BUCKETS_V19_N', String(chunks.length));
+      try { props.deleteProperty('SIDEBAR_BUCKETS_V19'); } catch (de) {}
+      for (let i = chunks.length; i < prevChunks; i++) { try { props.deleteProperty('SIDEBAR_BUCKETS_V19_' + i); } catch (de) {} }
+    }
     const watchOnly = Object.keys(clean).filter(k => clean[k] === 'watch');
-    props.setProperty('WATCHLIST_V19', watchOnly.join(','));
+    let wStr = watchOnly.join(',');
+    if (utf8ByteLenV19_(wStr) > 8000) wStr = wStr.slice(0, 7900).replace(/,[^,]*$/, '');
+    props.setProperty('WATCHLIST_V19', wStr);
     return clean;
   } catch (e) {
     Logger.log('saveSidebarBucketsV19_ err: ' + e);
@@ -4727,7 +4751,7 @@ function saveSidebarBucketsV19_(bucketsMap) {
 /** @legacy Оставлено для обратной совместимости (используйте readSidebarBucketsV19_). */
 function readWatchlistV19_() {
   const b = readSidebarBucketsV19_();
-  return Object.keys(b).filter(k => b[k] === 'watch').slice(0, 200);
+  return Object.keys(b).filter(k => b[k] === 'watch');
 }
 
 function setSidebarBucketV195(sym, bucket, explicit) {
@@ -4746,7 +4770,7 @@ function setSidebarBucketV195(sym, bucket, explicit) {
 
 function toggleWatchlistSymV195(sym) {
   const next = setSidebarBucketV195(sym, 'watch');
-  return Object.keys(next).filter(k => next[k] === 'watch').slice(0, 200);
+  return Object.keys(next).filter(k => next[k] === 'watch');
 }
 
 function openWatchlistSidebarV195() {
@@ -4794,7 +4818,7 @@ function packSidebarPipelineV19_(waitPoiList, waitBosList) {
         e: Number(x.eff || 0)
       });
     });
-    return out.slice(0, 80);
+    return out;
   };
   return { wp: pack(waitPoiList), wb: pack(waitBosList) };
 }

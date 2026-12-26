@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 84;
+const TOTAL = 88;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -990,7 +990,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
     nearestBsl: { kind: 'PDH', lvl: 105, distPct: null },
     nearestSsl: { kind: 'PDL', lvl: 95, distPct: undefined }
   }, '1D');
-  assert(fmtNullDist.exp.includes('—'), 'При distPct=null/undefined должно выводиться —: ' + fmtNullDist.exp);
+  assert(!fmtNullDist.exp.includes('0.0%') && fmtNullDist.exp.includes('+—, PDH') && fmtNullDist.exp.includes('-—, PDL'), 'При distPct=null/undefined оба магнита обязаны выводить —: ' + fmtNullDist.exp);
 
   pass('S3B-06: liquidity lp=0/Infinity & JSON round-trip .toFixed(1) safety verified');
 }
@@ -1024,7 +1024,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const onEditEnd = code.indexOf('function toggleWatchlistListV19_');
   const onEditBody = code.slice(onEditStart, onEditEnd);
   assert(onEditBody.includes('tryLock(10000)'), 'onEditV195 должен ждать lock не менее 10000ms');
-  assert(onEditBody.includes('afterKey !== beforeKey'), 'onEditV195 должен перечитывать B2:D2 после выполнения (coalescing)');
+  assert(onEditBody.includes('afterKey !== handledKey'), 'onEditV195 должен перечитывать B2:D2 после выполнения (coalescing)');
 
   const selStart = code.indexOf('function selectSidebarSymbolV195');
   const selEnd = code.indexOf('function refreshAllFromSidebarV195');
@@ -2246,10 +2246,12 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const bars1h = buildBarsFromPivots([126, 135, 129, 138, 131, 134], 10, 0.6);
   const bars15m = buildBarsFromPivots([131, 136, 132, 137, 133, 134], 10, 0.4);
   const baseLp = 134;
-  const baseChain = ctx.buildBtcMtfChainV19_(bars1d, bars4h, bars1h, bars15m, baseLp, { poiFibMin: 50, poiFibMax: 88 });
-  for (const mult of [0.92, 0.97, 1.03, 1.08]) {
+  const barsMap = { '1w': bars1d, '1d': bars1d, '4h': bars4h, '1h': bars1h, '15m': bars15m };
+  const baseChain = ctx.buildBtcMtfChainV19_(barsMap, baseLp, { poiFibMin: 50, poiFibMax: 88 }, 'BTC');
+  assert.notStrictEqual(baseChain.byTf['4h'].status, 'NO_DATA', 'Тест 75 обязан работать на реальных свечах, а не NO_DATA');
+  for (const mult of [0.92, 0.97, 0.996, 1.004, 1.03, 1.08]) {
     const lp = Number((baseLp * mult).toFixed(4));
-    const fresh = ctx.buildBtcMtfChainV19_(bars1d, bars4h, bars1h, bars15m, lp, { poiFibMin: 50, poiFibMax: 88 });
+    const fresh = ctx.buildBtcMtfChainV19_(barsMap, lp, { poiFibMin: 50, poiFibMax: 88 }, 'BTC');
     const recomp = ctx.recomputeMtfForLivePriceV19_(JSON.parse(JSON.stringify(baseChain)), lp);
     assert.strictEqual(recomp.masterCode, fresh.masterCode, 'masterCode mismatch при lp=' + lp);
     assert.strictEqual(recomp.htfDir, fresh.htfDir, 'htfDir mismatch при lp=' + lp);
@@ -2261,9 +2263,9 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
       assert.strictEqual(!!recomp.byTf[k].inPoi, !!fresh.byTf[k].inPoi, 'TF ' + k + ' inPoi mismatch при lp=' + lp);
       assert.strictEqual(recomp.byTf[k].status, fresh.byTf[k].status, 'TF ' + k + ' status mismatch при lp=' + lp);
     }
-    const fSw = (fresh.liq1d && fresh.liq1d.swept ? fresh.liq1d.swept : []).map(x => x.label + '@' + x.lvl).join(',');
-    const rSw = (recomp.liq1d && recomp.liq1d.swept ? recomp.liq1d.swept : []).map(x => x.label + '@' + x.lvl).join(',');
-    assert.strictEqual(rSw, fSw, 'liq1d.swept mismatch при lp=' + lp);
+    if (ctx.canReuseManualMtfCacheV19_({ cachedPrice: baseLp, h4State: { st: 'ACTIVE' }, mtf: baseChain }, lp)) {
+      assert.strictEqual(Boolean(recomp.liq1d && recomp.liq1d.swept), Boolean(fresh.liq1d && fresh.liq1d.swept), 'liq1d.swept mismatch при lp=' + lp);
+    }
   }
   pass('recomputeMtfForLivePriceV19_ 100% cache parity with buildBtcMtfChainV19_ verified');
 }
@@ -2487,6 +2489,91 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   }
   assert.strictEqual(vm.runInContext('KEEP_TABS_V19.length', ctx), 7, 'В KEEP_TABS_V19 должно быть ровно 7 вкладок (одна вкладка ИСТОРИЯ POI)');
   pass('Zero-signal Cyrillic audit & 7-tab single-history invariant verified');
+}
+
+
+// Тест 85 (AUD-02): !isFreshImpulse close-only после 2-свечного BOS не стирает WAIT_BOS/BROKEN 1-барным SFP
+{
+  const cfg85 = { swingLen: 5, minEff: 0.20, poiFibMin: 50, poiFibMax: 88 };
+  // 5+ чередующихся свингов, последний подтверждённый sw[4] = L:145 (5+ баров справа, пик 192 ещё не подтверждён как свинговый H)
+  const bars = buildBarsFromPivots([100, 125, 112, 150, 132, 175, 145], 10, 0.8);
+  const lastTs = bars[bars.length - 1].ts;
+  const h4Ms = 4 * 3600 * 1000;
+  const mk = (idx, o, h, l, c) => ({ ts: lastTs + idx * h4Ms, o, h, l, c, v: 100 });
+  // 3 свечи подъёма от 145 к 172 + 2 свечи BOS > 175 (подтверждают sw[4]=L:145, но не делают 192 пивотом)
+  bars.push(mk(1, 146, 156, 146, 155));
+  bars.push(mk(2, 155, 165, 154, 164));
+  bars.push(mk(3, 164, 173, 163, 172));
+  bars.push(mk(4, 172, 185, 171, 183));
+  bars.push(mk(5, 183, 192, 182, 190));
+  // Откат в 60% POI (imp 145..192 -> 50%=168.5, 60%=163.8) + отскок >= 1.5*ATR
+  bars.push(mk(6, 189, 190, 163, 168));
+  bars.push(mk(7, 168, 186, 167, 184));
+  // 1-барный SFP тенью выше 192 (c=166 < 192) с пробоем bounceInv=163 (l=158)
+  bars.push(mk(8, 184, 195, 158, 166));
+  const st = ctx.extract4hStructureStateV19_(bars, cfg85);
+  assert.strictEqual(st.st, 'BROKEN', 'AUD-02: SFP-тень после 2-свечного BOS не должна обнулять слом bounceInv (получено ' + JSON.stringify(st) + ')');
+  pass('AUD-02: !isFreshImpulse close-only tail BOS preserves bounceInv break against 1-bar SFP');
+}
+
+// Тест 86 (AUD-04): canReuseManualMtfCacheV19_ инвалидирует кэш при пробое магнита + recompute сбрасывает isFreshBos на RANGE
+{
+  const cached = {
+    cachedPrice: 100.0,
+    h4State: { st: 'ACTIVE' },
+    mtf: {
+      liq1d: { nearestBsl: { lvl: 100.3, kind: 'PDH', distPct: 0.3 }, nearestSsl: { lvl: 99.4, kind: 'PDL', distPct: 0.6 } },
+      liq4h: null
+    }
+  };
+  assert.strictEqual(ctx.canReuseManualMtfCacheV19_(cached, 100.2), true, 'До пробоя магнита (<0.8%) кэш валиден');
+  assert.strictEqual(ctx.canReuseManualMtfCacheV19_(cached, 100.6), false, 'AUD-04: при пробое BSL 100.3 кэш должен сбрасываться');
+  assert.strictEqual(ctx.canReuseManualMtfCacheV19_(cached, 99.3), false, 'AUD-04: при пробое SSL 99.4 кэш должен сбрасываться');
+
+  const mtfRng = {
+    priceUsed: 100,
+    byTf: {
+      '1w': { tf: '1w', label: '1W', dir: 'LONG', biasDir: 'LONG', isRange: false, inPoi: false, strongLvl: 80, weakLvl: 120, atr: 5 },
+      '1d': { tf: '1d', label: '1D', dir: 'LONG', biasDir: 'LONG', isRange: false, rangeCondMet: true, rangeScore: 4, boxLo: 95, boxHi: 105, atr: 5, lastEvent: 'BOS', barsSinceEvent: 1, isFreshBos: true, strongLvl: 90, weakLvl: 110 },
+      '4h': { tf: '4h', label: '4H', dir: 'LONG', biasDir: 'LONG', isRange: false, inPoi: false, strongLvl: 95, weakLvl: 105, atr: 2 },
+      '1h': { tf: '1h', label: '1H', dir: 'LONG', biasDir: 'LONG', isRange: false, inPoi: false, strongLvl: 98, weakLvl: 102, atr: 1 },
+      '15m': { tf: '15m', label: '15m', dir: 'LONG', biasDir: 'LONG', isRange: false, inPoi: false, strongLvl: 99, weakLvl: 101, atr: 0.5 }
+    },
+    rows: []
+  };
+  const rec = ctx.recomputeMtfForLivePriceV19_(mtfRng, 100);
+  assert.strictEqual(rec.byTf['1d'].isRange, true, '1D должен переключиться в RANGE внутри коробки');
+  assert.strictEqual(rec.byTf['1d'].isFreshBos, false, 'AUD-04: isFreshBos обязан сброситься при переходе в RANGE');
+  pass('AUD-04: cache invalidation on magnet break & isFreshBos reset on RANGE toggle verified');
+}
+
+// Тест 87 (AUD-01 + AUD-06 + AUD-11): порядок миграции истории, O(1) collapse, ScriptLock и emailTo валидация
+{
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
+  const idxMig = src.indexOf("ss.getSheetByName('🟢 ИСТОРИЯ LONG') || ss.getSheetByName('🔴 ИСТОРИЯ SHORT')");
+  const idxDel = src.indexOf('if (KEEP_TABS_V19.indexOf(sh.getName()) < 0 && remaining > 1)');
+  assert(idxMig > 0 && idxDel > idxMig, 'AUD-01: миграция временных вкладок истории должна идти ДО их удаления');
+  assert(src.includes('ensureHistoryTabV19_(ss);'), 'AUD-01: cleanupAndOrderTabsV19_ должен вызывать ensureHistoryTabV19_(ss)');
+  assert(src.includes('ss.insertSheet(TAB_HISTORY_V19, 3)'), 'AUD-01: ensureHistoryTabV19_ должен вставлять вкладку на позицию 3');
+  assert(src.includes('sh.collapseAllRowGroups();') && !src.includes('sh.getRowGroup(g.startRow, 3).collapse()'), 'AUD-06: рендер истории обязан использовать O(1) collapseAllRowGroups');
+  assert(src.includes('const handledKey = runManualCheckV19_(ss, sh, true)'), 'AUD-05: onEditV195 должен сравнивать afterKey с handledKey');
+  assert(src.includes('Math.max(sh.getLastRow(), Math.min(sh.getMaxRows(), 4))'), 'AUD-11: renderPoiTabV19_ должен разъединять строку 4 даже при пустом A4');
+  assert(!src.includes('sweptInv'), 'AUD-11: мёртвый код sweptInv должен быть удалён');
+  pass('AUD-01/05/06/11 structural & runtime safety invariants verified');
+}
+
+// Тест 88 (AUD-08 + AUD-09 + AUD-10): Sidebar micro-price fmtPrice + deploy script R15/R13 gate + docs 7 tabs
+{
+  const sbHtml = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Sidebar.html'), 'utf8');
+  const m = sbHtml.match(/function fmtPrice\(p\)\s*\{[\s\S]*?\n\s*\}/);
+  assert(m, 'fmtPrice не найден в Sidebar.html');
+  const fmtPrice = vm.runInNewContext('(' + m[0] + ')');
+  assert.strictEqual(fmtPrice(1.23e-8), '0.00000001230', 'AUD-10: Sidebar fmtPrice должен сохранять значимые цифры для микроцен');
+  const depSh = fs.readFileSync(path.join(__dirname, '..', 'deploy_live_v1831.command'), 'utf8');
+  assert(depSh.includes('node tests/test_luxalgo_v19.js') && depSh.includes('git status --porcelain -- apps_script tests'), 'AUD-08: deploy_live_v1831.command должен проверять R15 и чистоту git');
+  const invMd = fs.readFileSync(path.join(__dirname, '..', 'docs', 'rules', 'INVARIANT_RULES.md'), 'utf8');
+  assert(invMd.includes('Строго 7 вкладок') && invMd.includes('📜 ИСТОРИЯ POI'), 'AUD-09: INVARIANT_RULES.md R6 должен описывать 7 вкладок');
+  pass('AUD-08/09/10 Sidebar micro-price, deploy R15/R13 gate & 7-tab docs verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

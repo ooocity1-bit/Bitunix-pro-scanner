@@ -12,6 +12,15 @@ fi
 
 echo "=== Деплой Bitunix 4H LuxAlgo Structure + POI + BTC v19.7 (GitHub + Google Таблица) ==="
 
+echo "🧪 0/2 Прогоняю обязательный тест-гейт (R15)..."
+node --check "apps_script/Код.js"
+node tests/test_luxalgo_v19.js
+
+if [ "$FORCE_OFFLINE" -eq 0 ] && [ -n "$(git status --porcelain -- apps_script tests)" ]; then
+  echo "❌ Есть незакоммиченные правки в apps_script/ или tests/! Сначала закоммитьте их для соблюдения R13."
+  exit 1
+fi
+
 echo "☁️ 1/2 Отправляю актуальный код v19.7 на GitHub (origin/main)..."
 if git push origin main; then
   echo "✅ GitHub (main) обновлён!"

@@ -9,6 +9,8 @@ on:
     paths:
       - 'apps_script/**'
       - 'tests/test_luxalgo_v19.js'
+      - 'deploy_live_v1831.command'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 jobs:
@@ -23,7 +25,7 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Mandatory Pre-Deploy Gate (Syntax + Sidebar JS + Permissions + 71 Unit Tests)
+      - name: Mandatory Pre-Deploy Gate (Syntax + Sidebar JS + Permissions + All Unit Tests)
         run: |
           node --check "apps_script/Код.js"
           node -e "const fs=require('fs'),vm=require('vm');const h=fs.readFileSync('apps_script/Sidebar.html','utf8');const m=h.match(/<script>([\s\S]*?)<\/script>/);if(!m)throw new Error('Missing <script> in Sidebar.html');new vm.Script(m[1],{filename:'Sidebar.html'});console.log('Sidebar.html JS syntax OK');"

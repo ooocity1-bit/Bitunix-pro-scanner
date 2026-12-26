@@ -2,13 +2,14 @@
  * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.7
  * (ВСЕ ~800+ OPEN ПАР BITUNIX · ЛИСТИНГ/ДЕЛИСТИНГ · КЭШ 4H СВЕЧЕЙ · ВОРОНКА BTC + 4H LONG/SHORT POI · 0 СИГНАЛОВ)
  *
- * Что оставлено в таблице (6 рабочих вкладок, всё лишнее удаляется автоматически):
+ * Что оставлено в таблице (7 рабочих вкладок, всё лишнее удаляется автоматически):
  * 1. ₿ BTC 4H (Структура + POI)  — отдельная воронка по BTCUSDT (5 свингов 4H LuxAlgo, точные цены зон OTE/OB/FVG, инвалидация, Anti-Chop).
  * 2. 🟢 4H LONG (Зона POI)       — чистая 4H структура HH/HL (5 свингов, без запила) + свежий приход в зону POI (50–88% Discount + OB/FVG).
  * 3. 🔴 4H SHORT (Зона POI)      — чистая 4H структура LH/LL (5 свингов, без запила) + свежий приход в зону POI (50–88% Premium + OB/FVG).
- * 4. 🎯 ПРОВЕРКА ВХОДА           — ручная проверка любой пары по тем же правилам 4H LuxAlgo + POI + проверка делистинга + контекст BTC.
- * 5. 📡 РЫНОК LIVE (ВСЕ ПАРЫ)    — ВСЕ ~800+ OPEN-пар Bitunix + трекер листинга/делистинга + реальный объём 24ч по 7 биржам.
- * 6. ⚙️ НАСТРОЙКИ                — 9 проверенных параметров с валидацией (0 = проверять ВСЕ OPEN пары без лимита 250).
+ * 4. 📜 ИСТОРИЯ POI              — единая безлимитная история попаданий в 4H POI с 3-уровневой группировкой (Месяц → Неделя → День).
+ * 5. 🎯 ПРОВЕРКА ВХОДА           — ручная проверка любой пары по тем же правилам 4H LuxAlgo + POI + проверка делистинга + контекст BTC.
+ * 6. 📡 РЫНОК LIVE (ВСЕ ПАРЫ)    — ВСЕ ~800+ OPEN-пар Bitunix + трекер листинга/делистинга + реальный объём 24ч по 7 биржам.
+ * 7. ⚙️ НАСТРОЙКИ                — 9 проверенных параметров с валидацией (0 = проверять ВСЕ OPEN пары без лимита 250).
  *
  * 100% бесплатно и автономно в Google Apps Script (авто-скан каждые 30 мин, кэш закрытых 4H свечей = ~26% квоты для всех ~800+ пар).
  */
@@ -1041,12 +1042,26 @@ function extract4hStructureStateV19_(bars, cfg) {
         impBoundsStr: fmtPriceV19_(sw[2].p) + ' → ' + fmtPriceV19_(sw[3].p)
       };
     }
-    // Свежий подтверждённый BOS (≥ 2 свечи 4H без SFP) в хвосте после HL/LH -> активный импульс
+    // Свежий подтверждённый BOS (≥ 2 свечи 4H без SFP) в хвосте после HL/LH -> активный импульс (close-only после 2-свечного BOS, S2-01/AUD-02)
     impStartIdx = sw[4].i;
-    impEndIdx = tailCheck.extIdx;
     invLvl = freshInv;
-    impLow = (dir === 'LONG') ? freshInv : tailCheck.extP;
-    impHigh = (dir === 'LONG') ? tailCheck.extP : freshInv;
+    impEndIdx = sw[4].i + 1;
+    let runExt = sw[3].p;
+    let consecBos = 0, bosConfirmed = false;
+    for (let k = sw[4].i + 1; k < bars.length; k++) {
+      const beyond = (dir === 'LONG') ? (bars[k].c > sw[3].p) : (bars[k].c < sw[3].p);
+      if (!bosConfirmed) {
+        consecBos = beyond ? (consecBos + 1) : 0;
+        if (dir === 'LONG' && bars[k].h > runExt) { runExt = bars[k].h; impEndIdx = k; }
+        if (dir === 'SHORT' && bars[k].l < runExt) { runExt = bars[k].l; impEndIdx = k; }
+        if (consecBos >= 2) bosConfirmed = true;
+      } else {
+        if (dir === 'LONG' && bars[k].c > runExt) { runExt = Math.max(runExt, bars[k].h); impEndIdx = k; }
+        if (dir === 'SHORT' && bars[k].c < runExt) { runExt = Math.min(runExt, bars[k].l); impEndIdx = k; }
+      }
+    }
+    impLow = (dir === 'LONG') ? freshInv : runExt;
+    impHigh = (dir === 'LONG') ? runExt : freshInv;
   } else {
     impStartIdx = sw[3].i;
     impEndIdx = sw[4].i;
@@ -1143,7 +1158,6 @@ function extract4hStructureStateV19_(bars, cfg) {
     }
     return false;
   };
-  let sweptInv = false;
   for (let k = impEndIdx + 1; k < bars.length; k++) {
     if (dir === 'LONG' && bars[k].l <= invLvl) {
       return { st: 'BROKEN', dir: dir, reason: 'Слом HL (' + fmtPriceV19_(invLvl) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: invLvl };
@@ -1151,7 +1165,6 @@ function extract4hStructureStateV19_(bars, cfg) {
     if (dir === 'SHORT' && bars[k].h >= invLvl) {
       return { st: 'BROKEN', dir: dir, reason: 'Слом LH (' + fmtPriceV19_(invLvl) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: invLvl };
     }
-    if ((dir === 'LONG' && bars[k].l <= invLvl) || (dir === 'SHORT' && bars[k].h >= invLvl)) sweptInv = true;
     if (bounceInv !== null) {
       if (dir === 'LONG' && bars[k].l <= bounceInv) {
         return { st: 'BROKEN', dir: dir, reason: 'Слом свежего HL (' + fmtPriceV19_(bounceInv) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: bounceInv };
@@ -1200,8 +1213,7 @@ function extract4hStructureStateV19_(bars, cfg) {
     obHi: obBar ? obBar.h : null,
     fvgLo: bestFvg ? bestFvg.lo : null,
     fvgHi: bestFvg ? bestFvg.hi : null,
-    fvgs: activeFvgs,
-    sweptInv: sweptInv
+    fvgs: activeFvgs
   };
 }
 
@@ -3160,7 +3172,7 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
     }
   }
 
-  const fmtDist = (x) => (x && isFinite(Number(x.distPct))) ? (Number(x.distPct).toFixed(1) + '%') : '—';
+  const fmtDist = (x) => (x && x.distPct !== null && x.distPct !== undefined && x.distPct !== '' && isFinite(Number(x.distPct))) ? (Number(x.distPct).toFixed(1) + '%') : '—';
   const bslStr = liq.nearestBsl
     ? ('↑ BSL ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (+' + fmtDist(liq.nearestBsl) + ', ' + liq.nearestBsl.kind + ')')
     : '↑ BSL нет';
@@ -3481,7 +3493,7 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
   if (sh.getFilter()) sh.getFilter().remove();
   sh.getRange('A2').setValue(metaText);
 
-  const prevLast = sh.getLastRow();
+  const prevLast = Math.max(sh.getLastRow(), Math.min(sh.getMaxRows(), 4));
   if (prevLast >= 4) {
     sh.getRange(4, 1, prevLast - 3, sh.getMaxColumns()).breakApart().clear();
   }
@@ -3872,7 +3884,8 @@ function buildListingEmailPayloadV19_(listInfo, nowStr, sheetUrl) {
 
 function notifyNewPoiEmailV19_(ss, cfg, longPoi, shortPoi, nowStr, btcCtxText) {
   try {
-    const recipient = cfg.emailTo || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
+    const validCustom = (cfg && cfg.emailTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(cfg.emailTo).trim())) ? String(cfg.emailTo).trim() : '';
+    const recipient = validCustom || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
     if (!recipient || MailApp.getRemainingDailyQuota() <= 0) return;
 
     const props = PropertiesService.getScriptProperties();
@@ -3916,7 +3929,8 @@ function notifyListingDelistingEmailV19_(ss, cfg, listInfo, nowStr) {
   try {
     const payload = buildListingEmailPayloadV19_(listInfo, nowStr, ss.getUrl());
     if (!payload) return;
-    const recipient = cfg.emailTo || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
+    const validCustom = (cfg && cfg.emailTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(cfg.emailTo).trim())) ? String(cfg.emailTo).trim() : '';
+    const recipient = validCustom || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
     if (!recipient || MailApp.getRemainingDailyQuota() <= 0) return;
 
     const props = PropertiesService.getScriptProperties();
@@ -3991,8 +4005,13 @@ function buildManualMtfCacheKeyV19_(sym, nowMs, cfg) {
 function canReuseManualMtfCacheV19_(cached, livePrice) {
   if (!cached || !cached.h4State || !cached.mtf || !(livePrice > 0)) return false;
   const cp = Number(cached.cachedPrice || 0);
-  if (!(cp > 0)) return false;
-  return Math.abs(livePrice - cp) / cp < 0.008;
+  if (!(cp > 0) || Math.abs(livePrice - cp) / cp >= 0.008) return false;
+  const liqCrossed = (lq) => Boolean(lq && (
+    (lq.nearestBsl && Number(lq.nearestBsl.lvl) > 0 && livePrice >= Number(lq.nearestBsl.lvl)) ||
+    (lq.nearestSsl && Number(lq.nearestSsl.lvl) > 0 && livePrice <= Number(lq.nearestSsl.lvl))
+  ));
+  if (liqCrossed(cached.mtf.liq1d) || liqCrossed(cached.mtf.liq4h)) return false;
+  return true;
 }
 
 /**
@@ -4070,6 +4089,12 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
         rc.status = rc.inPoi ? 'IN_POI' : 'OK';
       }
     }
+    const freshMax = (rc.freshBosMaxBars != null) ? Number(rc.freshBosMaxBars) : 2;
+    const freshOk = Boolean(!rc.isRange && rc.lastEvent === 'BOS' && rc.barsSinceEvent != null && rc.barsSinceEvent <= freshMax);
+    rc.isFreshBos = freshOk;
+    rc.freshBosDir = freshOk ? rc.biasDir : null;
+    rc.freshBosLvl = freshOk ? rc.lastEventLvl : null;
+    rc.freshBosAgo = freshOk ? rc.barsSinceEvent : null;
     return rc;
   };
   const out = Object.assign({}, mtf, { priceUsed: lp });
@@ -4413,7 +4438,6 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
 
 function renderManualCardV19_(sh, card, nowStr) {
   const sym = card.sym || 'ИНСТРУМЕНТ';
-  const cfg = card.cfg || { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
   const mtf = card.mtf || { masterBadge: '—', masterHuman: '—', masterBg: '#F1F5F9', masterFc: '#475569', htfDir: 'NONE', ltfBadge: '—', ltfHuman: '—', rows: [] };
 
   const metaStr = 'Обновлено: ' + nowStr + ' | ' + (card.btcCtx || 'BTC: —');
@@ -4507,12 +4531,13 @@ function runManualCheckV19_(ss, sh, silent, override) {
   if (!rawSym) {
     ensureManualTabV19_(ss, true);
     if (!silent) ss.toast('Введи тикер в жёлтую ячейку B2 (например, ETHUSDT).', '🎯 ПРОВЕРКА ВХОДА', 5);
-    return;
+    return '';
   }
 
   const openSet = getOpenSetFastV19_();
   const sym = normalizeSymV19_(rawSym, openSet);
   if (sym && sym !== rawSym) sh.getRange('B2').setValue(sym);
+  const handledKey = (sym || rawSym.toUpperCase()) + '|' + rawDir;
 
   let btcCtxText = getBtcCtxFastV19_();
 
@@ -4522,7 +4547,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
       reason: 'Сканер работает только с фьючерсами к USDT на Bitunix (USDC / Coin-M отключены)'
     });
     renderManualCardV19_(sh, card, nowStr);
-    return;
+    return handledKey;
   }
   if (!openSet) {
     const card = buildManualCardDataV19_(sym, rawDir, null, null, cfg, {}, btcCtxText, {
@@ -4530,7 +4555,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
       reason: 'API Bitunix trading_pairs временно недоступен — повтори через минуту'
     });
     renderManualCardV19_(sh, card, nowStr);
-    return;
+    return handledKey;
   }
   let effectiveOpenSet = openSet;
   if (!effectiveOpenSet[sym]) {
@@ -4545,7 +4570,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
       reason: 'Пара не в статусе OPEN на Bitunix (делистинг или неверный тикер)'
     });
     renderManualCardV19_(sh, card, nowStr);
-    return;
+    return handledKey;
   }
 
   const cacheKey = buildManualMtfCacheKeyV19_(sym, nowMs, cfg);
@@ -4662,7 +4687,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
       reason: 'Проверь тикер (например, ETHUSDT или SOLUSDT)'
     });
     renderManualCardV19_(sh, card, nowStr);
-    return;
+    return handledKey;
   }
 
   if (utcRefManual > 0) chgPct = calcUtcDayChgPctV19_(livePrice, utcRefManual, chgPct);
@@ -4680,6 +4705,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
   );
   renderManualCardV19_(sh, card, nowStr);
   if (!silent) ss.toast('Карточка ' + sym + ' (' + rawDir + ') обновлена.', '✅ ПРОВЕРКА ВХОДА', 5);
+  return handledKey;
 }
 
 
@@ -4812,6 +4838,12 @@ function cleanupAndOrderTabsV19_(ss) {
   // 1. Гарантируем наличие вкладки BTC, затем СРАЗУ удаляем все лишние старые вкладки
   if (!ss.getSheetByName(TAB_BTC_V19)) ss.insertSheet(TAB_BTC_V19, 0);
 
+  // 1a. Безопасная миграция временных вкладок истории до удаления лишних листов (AUD-01)
+  if (ss.getSheetByName('🟢 ИСТОРИЯ LONG') || ss.getSheetByName('🔴 ИСТОРИЯ SHORT')) {
+    const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'UTC';
+    appendAndRenderHistoryV19_(ss, [], Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm'));
+  }
+
   let removed = 0;
   const allSheets = ss.getSheets();
   let remaining = allSheets.length;
@@ -4821,9 +4853,10 @@ function cleanupAndOrderTabsV19_(ss) {
     }
   });
 
-  // 2. Инициализируем ровно 6 нужных вкладок (без конфликта объединённых ячеек)
+  // 2. Инициализируем все 7 рабочих вкладок (без конфликта объединённых ячеек)
   ensurePoiTabV19_(ss, TAB_LONG_POI_V19, true);
   ensurePoiTabV19_(ss, TAB_SHORT_POI_V19, false);
+  ensureHistoryTabV19_(ss);
   ensureManualTabV19_(ss, false);
   ensureLiveTabV19_(ss, false);
   ensureSettingsTabV19_(ss, false);
@@ -5071,13 +5104,11 @@ function onEditV195(e) {
     if (!lock.tryLock(10000)) return;
     try {
       const ss = sh.getParent();
-      const beforeBD = sh.getRange('B2:D2').getValues()[0];
-      const beforeKey = String(beforeBD[0] || '').trim().toUpperCase() + '|' + String(beforeBD[2] || '').trim().toUpperCase();
       ensureManualTabV19_(ss, false);
-      runManualCheckV19_(ss, sh, true);
+      const handledKey = runManualCheckV19_(ss, sh, true) || '';
       const afterBD = sh.getRange('B2:D2').getValues()[0];
       const afterKey = String(afterBD[0] || '').trim().toUpperCase() + '|' + String(afterBD[2] || '').trim().toUpperCase();
-      if (afterKey !== beforeKey) {
+      if (handledKey && afterKey !== handledKey) {
         runManualCheckV19_(ss, sh, true);
       }
     } finally {
@@ -5204,12 +5235,6 @@ function saveSidebarBucketsV19_(bucketsMap) {
   }
 }
 
-/** @legacy Оставлено для обратной совместимости (используйте readSidebarBucketsV19_). */
-function readWatchlistV19_() {
-  const b = readSidebarBucketsV19_();
-  return Object.keys(b).filter(k => b[k] === 'watch');
-}
-
 function setSidebarBucketV195(sym, bucket, explicit) {
   const lock = LockService.getScriptLock();
   const locked = lock.tryLock(5000);
@@ -5222,11 +5247,6 @@ function setSidebarBucketV195(sym, bucket, explicit) {
   } finally {
     try { lock.releaseLock(); } catch (le) {}
   }
-}
-
-function toggleWatchlistSymV195(sym) {
-  const next = setSidebarBucketV195(sym, 'watch');
-  return Object.keys(next).filter(k => next[k] === 'watch');
 }
 
 function openWatchlistSidebarV195() {
@@ -5793,7 +5813,7 @@ function ensureHistoryTabV19_(ss) {
   const needInit = (!sh)
     || (sh.getMaxColumns() < HISTORY_COLS_V19)
     || (String(sh.getRange('A3').getValue() || '').indexOf('Дата и время') < 0);
-  if (!sh) sh = ss.insertSheet(TAB_HISTORY_V19);
+  if (!sh) sh = ss.insertSheet(TAB_HISTORY_V19, 3);
 
   if (needInit) {
     safeClearSheetV19_(sh, 6, HISTORY_COLS_V19);
@@ -6023,26 +6043,11 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
     try { sh.getRange(g.startRow, 1, g.endRow - g.startRow + 1, 1).shiftRowGroupDepth(1); } catch (e) {}
   });
 
-  // По умолчанию держим открытым самый свежий День (внутри свежей Недели и Месяца), а прошлые периоды сворачиваем
-  const newestMonthKey = model.monthGroups.length ? model.monthGroups[0].key : '';
-  const newestWeekKey = model.weekGroups.length ? model.weekGroups[0].key : '';
-  const newestDayKey = model.dayGroups.length ? model.dayGroups[0].key : '';
-
-  model.dayGroups.forEach(g => {
-    if (g.key !== newestDayKey) {
-      try { sh.getRowGroup(g.startRow, 3).collapse(); } catch (e) {}
-    }
-  });
-  model.weekGroups.forEach(g => {
-    if (g.key !== newestWeekKey) {
-      try { sh.getRowGroup(g.startRow, 2).collapse(); } catch (e) {}
-    }
-  });
-  model.monthGroups.forEach(g => {
-    if (g.key !== newestMonthKey) {
-      try { sh.getRowGroup(g.startRow, 1).collapse(); } catch (e) {}
-    }
-  });
+  // По умолчанию держим открытым самый свежий День (внутри свежей Недели и Месяца): O(1) = 4 RPC вместо O(N) (AUD-06)
+  try { sh.collapseAllRowGroups(); } catch (e) {}
+  if (model.monthGroups.length) { try { sh.getRowGroup(model.monthGroups[0].startRow, 1).expand(); } catch (e) {} }
+  if (model.weekGroups.length)  { try { sh.getRowGroup(model.weekGroups[0].startRow, 2).expand(); } catch (e) {} }
+  if (model.dayGroups.length)   { try { sh.getRowGroup(model.dayGroups[0].startRow, 3).expand(); } catch (e) {} }
 
   return model;
 }
@@ -6079,19 +6084,31 @@ function appendAndRenderHistoryV19_(ss, newRecords, nowStr) {
 
 function collapseHistoryMonthsV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ss.getSheetByName(TAB_HISTORY_V19);
-  if (!sh) { ss.toast('Вкладка «' + TAB_HISTORY_V19 + '» ещё не создана — сначала запусти скан.', 'ℹ️ История', 5); return; }
-  ss.setActiveSheet(sh);
-  try { sh.collapseAllRowGroups(); } catch (e) {}
-  ss.toast('История свёрнута по месяцам. Нажми [+] слева, чтобы раскрыть нужный месяц, неделю или день.', '📜 История POI', 5);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) { ss.toast('Таблица занята обновлением — повтори через пару секунд.', '⏳ История', 4); return; }
+  try {
+    const sh = ss.getSheetByName(TAB_HISTORY_V19);
+    if (!sh) { ss.toast('Вкладка «' + TAB_HISTORY_V19 + '» ещё не создана — сначала запусти скан.', 'ℹ️ История', 5); return; }
+    ss.setActiveSheet(sh);
+    try { sh.collapseAllRowGroups(); } catch (e) {}
+    ss.toast('История свёрнута по месяцам. Нажми [+] слева, чтобы раскрыть нужный месяц, неделю или день.', '📜 История POI', 5);
+  } finally {
+    try { lock.releaseLock(); } catch (le) {}
+  }
 }
 
 function expandHistoryAllV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ss.getSheetByName(TAB_HISTORY_V19);
-  if (!sh) { ss.toast('Вкладка «' + TAB_HISTORY_V19 + '» ещё не создана — сначала запусти скан.', 'ℹ️ История', 5); return; }
-  ss.setActiveSheet(sh);
-  try { sh.expandAllRowGroups(); } catch (e) {}
-  ss.toast('Все месяцы, недели и дни в истории развёрнуты.', '📜 История POI', 5);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) { ss.toast('Таблица занята обновлением — повтори через пару секунд.', '⏳ История', 4); return; }
+  try {
+    const sh = ss.getSheetByName(TAB_HISTORY_V19);
+    if (!sh) { ss.toast('Вкладка «' + TAB_HISTORY_V19 + '» ещё не создана — сначала запусти скан.', 'ℹ️ История', 5); return; }
+    ss.setActiveSheet(sh);
+    try { sh.expandAllRowGroups(); } catch (e) {}
+    ss.toast('Все месяцы, недели и дни в истории развёрнуты.', '📜 История POI', 5);
+  } finally {
+    try { lock.releaseLock(); } catch (le) {}
+  }
 }
 

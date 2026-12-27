@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 101;
+const TOTAL = 102;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2922,6 +2922,32 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const smcSrc = vm.runInContext('analyzeSmcTfV19_.toString()', ctx);
   assert(smcSrc.includes('isMtfObBroken') && smcSrc.includes('curHi = Math.min(bars[k].l, lp)'), 'MTF-Audit: analyzeSmcTfV19_ обязан проверять OB с cIdx+1/lp и сужать FVG');
   pass('Antigravity MTF/Range/Room Audit: trendVeto, rangePosPct clamp, null->0 guard, BEFORE_POI sign & MTF OB/FVG verified');
+}
+
+// Тест 102 (Antigravity run4hPoiScanV19_ Audit): empty /tickers fail-closed, nowMs epoch in parse4hClosedBarsV19_, stateDelisted, partialH4/partialD1 & 290s render guard
+{
+  // 1) parse4hClosedBarsV19_ фиксирует эпоху по переданному nowMs (не смешивает две 4H свечи при переходе границы UTC)
+  const fixedNow = Date.UTC(2026, 11, 27, 4, 0, 15); // 04:00:15 UTC -> curOpen = 04:00 UTC
+  const bar00 = Date.UTC(2026, 11, 27, 0, 0, 0);
+  const bar04 = Date.UTC(2026, 11, 27, 4, 0, 0);
+  const klineJson = JSON.stringify({ code: 0, data: [
+    { time: bar00, open: 100, high: 105, low: 99, close: 103, baseVol: 10 },
+    { time: bar04, open: 103, high: 106, low: 102, close: 104, baseVol: 5 }
+  ] });
+  const bAt04 = ctx.parse4hClosedBarsV19_(klineJson, fixedNow);
+  assert.strictEqual(bAt04.length, 1, 'Scan-Audit: при nowMs=04:00:15 UTC свеча 04:00 обязана отбрасываться');
+  const bAt0359 = ctx.parse4hClosedBarsV19_(klineJson, fixedNow - 45000); // 03:59:30 UTC -> curOpen = 00:00 UTC
+  assert.strictEqual(bAt0359.length, 0, 'Scan-Audit: при nowMs=03:59:30 UTC обе свечи >= 00:00 обязаны отбрасываться');
+
+  // 2) Проверка всех fail-closed и safety-инвариантов в run4hPoiScanV19_
+  const scanSrc = vm.runInContext('run4hPoiScanV19_.toString()', ctx);
+  assert(scanSrc.includes('if (!tickers.length)'), 'Scan-Audit: обязан быть fail-closed при пустом /tickers');
+  assert(scanSrc.includes('seenSyms[t.sym]') && scanSrc.includes('bx.openSet && !bx.openSet[t.sym]'), 'Scan-Audit: обязан быть дедуп и фильтр openSet в tickers.forEach');
+  assert(scanSrc.includes('let stateDelisted = false') && scanSrc.includes('if (fetchedOk > 0 || stateDelisted)'), 'Scan-Audit: сохранение кэша обязано опираться на stateDelisted');
+  assert(scanSrc.includes('partialH4') && scanSrc.includes('partialD1'), 'Scan-Audit: обязан быть fail-closed при частичном 4H/1D скане');
+  assert(scanSrc.includes('Date.now() - t0 > 290000'), 'Scan-Audit: обязан быть timeout guard 290s перед записью листов');
+  assert(scanSrc.includes('flushListingEmailOnce') && !scanSrc.includes('if (longPoi.length || shortPoi.length)'), 'Scan-Audit: flushListingEmailOnce и безусловный вызов notifyNewPoiEmailV19_ обязательны');
+  pass('Antigravity run4hPoiScanV19_ Audit: empty /tickers, nowMs epoch, stateDelisted, partial fail-closed & 290s guard verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

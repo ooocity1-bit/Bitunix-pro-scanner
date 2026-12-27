@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 94;
+const TOTAL = 95;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2664,7 +2664,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(pop.htfDir, 'NONE', 'При 1D=NONE и 1W=RANGE htfDir обязан быть NONE, а не ' + pop.htfDir);
   // -0.0% в ликвидности SSL
   const liqRow = ctx.formatLiquidityCardRowV19_({ ok: true, tf: '1d', swept: false, nearestBsl: { lvl: 105, distPct: 4.0, kind: 'EQH' }, nearestSsl: { lvl: 100.98, distPct: 0.02, kind: 'EQL' } }, '1D');
-  assert(!liqRow.exp.includes('-0.0%') && !liqRow.shortTargets.includes('-0.0%') && liqRow.exp.includes('(0.0%, EQL)'), 'Ликвидность не должна выводить -0.0%: ' + liqRow.exp);
+  assert(!liqRow.exp.includes('-0.0%') && !liqRow.shortTargets.includes('-0.0%') && liqRow.exp.includes('(0.0%, EQL'), 'Ликвидность не должна выводить -0.0%: ' + liqRow.exp);
   // Микро-цена 0.00000604 -> 4 значащие цифры и fmtZoneWithDistV19_ при alreadyInside=false
   assert(ctx.fmtPriceV19_(0.00000604).includes('604'), 'fmtPriceV19_(0.00000604) обязан сохранять 4 значащие цифры: ' + ctx.fmtPriceV19_(0.00000604));
   assert.strictEqual(ctx.fmtZoneWithDistV19_('0.00000590 – 0.00000600', 0.00000598, false), 'на границе (0.0%)', 'При alreadyInside=false не должно возвращаться цена внутри');
@@ -2686,6 +2686,40 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(sb.includes('if (reqSeq !== state.refreshReqSeq || state.refreshInFlight) return;'), 'loadData обязан проверяться по refreshReqSeq');
   assert(sb.includes('if (s.aborted)'), 'refreshAllData обязан показывать предупреждение при aborted-скане');
   pass('UI-contract audit (Sidebar.html): dblclick dedup, race guards, fmtChg, $— & empty #dLink verified');
+}
+
+// Тест 95: Подсветка достигнутой ближайшей цели (магнита) в Ликвидность 1D / 4H (bslHit, sslHit, sweptTag + expBg/expSpans)
+{
+  const hitSsl = ctx.formatLiquidityCardRowV19_({
+    ok: true, tf: '4h', lookbackBars: 10, swept: false, sweep: null,
+    nearestBsl: { lvl: 0.04534, distPct: 23.7, kind: 'Swing H' },
+    nearestSsl: { lvl: 0.03650, distPct: 0.3, kind: 'Swing L' }
+  }, '4H');
+  assert.strictEqual(hitSsl.sslHit, true, 'При distPct=0.3% sslHit обязан быть true');
+  assert.strictEqual(hitSsl.bslHit, false, 'При distPct=23.7% bslHit обязан быть false');
+  assert.strictEqual(hitSsl.expBg, '#DCFCE7', 'Достигнутая SSL цель обязана подсвечиваться зелёным #DCFCE7');
+  assert(hitSsl.exp.includes('🎯 ↓ SSL') && hitSsl.exp.includes('ДОСТИГНУТА'), 'Текст SSL должен помечаться ДОСТИГНУТА: ' + hitSsl.exp);
+  assert.strictEqual(hitSsl.expSpans.length, 1, 'Должен быть 1 RichText-спан на достигнутую SSL цель');
+  assert(hitSsl.exp.slice(hitSsl.expSpans[0].start, hitSsl.expSpans[0].end).includes('↓ SSL'), 'Спан обязан покрывать именно SSL сегмент');
+
+  const sweptBsl = ctx.formatLiquidityCardRowV19_({
+    ok: true, tf: '1d', lookbackBars: 5, swept: true,
+    sweep: { side: 'BSL', kind: 'Swing H', lvl: 0.04350, barsAgo: 0 },
+    nearestBsl: { lvl: 0.04534, distPct: 23.7, kind: 'PDH' },
+    nearestSsl: { lvl: 0.02982, distPct: 18.7, kind: 'Swing L' }
+  }, '1D');
+  assert.strictEqual(sweptBsl.expBg, '#FEE2E2', 'Снятая BSL цель обязана подсвечивать ячейку целей #FEE2E2');
+  assert(sweptBsl.exp.includes('✅ Достигнута: BSL 0.04350'), 'Должна отображаться снятая цель: ' + sweptBsl.exp);
+  assert.strictEqual(sweptBsl.expSpans.length, 1, 'Должен быть RichText-спан на снятую BSL цель');
+
+  const farBoth = ctx.formatLiquidityCardRowV19_({
+    ok: true, tf: '1d', lookbackBars: 5, swept: false, sweep: null,
+    nearestBsl: { lvl: 120, distPct: 20, kind: 'PDH' },
+    nearestSsl: { lvl: 80, distPct: 20, kind: 'PDL' }
+  }, '1D');
+  assert.strictEqual(farBoth.expBg, '#FFFFFF', 'Если цели далеко и снятия нет, фон остаётся белым');
+  assert.strictEqual(farBoth.expSpans.length, 0, 'Если цели далеко и снятия нет, RichText-спанов нет');
+  pass('Liquidity target highlight: reached BSL/SSL (<=0.5%) & swept target expBg/RichText spans verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

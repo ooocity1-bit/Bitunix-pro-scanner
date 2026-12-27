@@ -3175,6 +3175,11 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
       valBg: '#F1F5F9',
       valFc: '#475569',
       exp: 'Недостаточно закрытых свечей ' + tfLabel + ' для расчёта пулов ликвидности',
+      expBg: '#FFFFFF',
+      expFc: '#0F172A',
+      expSpans: [],
+      bslHit: false,
+      sslHit: false,
       shortTargets: '—'
     };
   }
@@ -3197,23 +3202,47 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
     }
   }
 
+  const hasDist = (x) => Boolean(x && x.distPct !== null && x.distPct !== undefined && x.distPct !== '' && isFinite(Number(x.distPct)));
   const fmtSignedDist = (x, sign) => {
-    if (!(x && x.distPct !== null && x.distPct !== undefined && x.distPct !== '' && isFinite(Number(x.distPct)))) return sign + '—';
+    if (!hasDist(x)) return sign + '—';
     const d = Math.abs(Number(x.distPct));
     if (d < 0.05) return '0.0%';
     return sign + d.toFixed(1) + '%';
   };
+  const bslHit = Boolean(hasDist(liq.nearestBsl) && Number(liq.nearestBsl.distPct) <= 0.5);
+  const sslHit = Boolean(hasDist(liq.nearestSsl) && Number(liq.nearestSsl.distPct) <= 0.5);
   const bslStr = liq.nearestBsl
-    ? ('↑ BSL ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (' + fmtSignedDist(liq.nearestBsl, '+') + ', ' + liq.nearestBsl.kind + ')')
+    ? ((bslHit ? '🎯 ' : '') + '↑ BSL ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (' + fmtSignedDist(liq.nearestBsl, '+') + ', ' + liq.nearestBsl.kind + (bslHit ? ' · ДОСТИГНУТА' : '') + ')')
     : '↑ BSL нет';
   const sslStr = liq.nearestSsl
-    ? ('↓ SSL ' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (' + fmtSignedDist(liq.nearestSsl, '-') + ', ' + liq.nearestSsl.kind + ')')
+    ? ((sslHit ? '🎯 ' : '') + '↓ SSL ' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (' + fmtSignedDist(liq.nearestSsl, '-') + ', ' + liq.nearestSsl.kind + (sslHit ? ' · ДОСТИГНУТА' : '') + ')')
     : '↓ SSL нет';
-  const exp = 'Ближ. цели (магниты): ' + bslStr + ' · ' + sslStr;
-  const shortTargets = (liq.nearestBsl ? ('↑' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (' + fmtSignedDist(liq.nearestBsl, '+') + ')') : '↑—') +
-    ' | ' + (liq.nearestSsl ? ('↓' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (' + fmtSignedDist(liq.nearestSsl, '-') + ')') : '↓—');
+  const sweptTag = (liq.swept && liq.sweep) ? ('✅ Достигнута: ' + liq.sweep.side + ' ' + fmtPriceV19_(liq.sweep.lvl)) : '';
+  const expPrefix = 'Ближ. цели (магниты): ';
+  const exp = expPrefix + bslStr + ' · ' + sslStr + (sweptTag ? (' | ' + sweptTag) : '');
+  const expSpans = [];
+  if (bslHit) {
+    const s = expPrefix.length;
+    expSpans.push({ start: s, end: s + bslStr.length, color: '#991B1B', bold: true });
+  }
+  if (sslHit) {
+    const s = expPrefix.length + bslStr.length + 3;
+    expSpans.push({ start: s, end: s + sslStr.length, color: '#166534', bold: true });
+  }
+  if (sweptTag) {
+    const s = exp.length - sweptTag.length;
+    expSpans.push({ start: s, end: exp.length, color: (liq.sweep.side === 'SSL' ? '#166534' : '#991B1B'), bold: true });
+  }
+  let expBg = '#FFFFFF';
+  if (bslHit && sslHit) expBg = '#FEF3C7';
+  else if (bslHit) expBg = '#FEE2E2';
+  else if (sslHit) expBg = '#DCFCE7';
+  else if (sweptTag) expBg = (liq.sweep.side === 'SSL') ? '#DCFCE7' : '#FEE2E2';
 
-  return { param: param, val: val, valBg: valBg, valFc: valFc, exp: exp, shortTargets: shortTargets };
+  const shortTargets = (liq.nearestBsl ? ((bslHit ? '🎯' : '') + '↑' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (' + fmtSignedDist(liq.nearestBsl, '+') + ')') : '↑—') +
+    ' | ' + (liq.nearestSsl ? ((sslHit ? '🎯' : '') + '↓' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (' + fmtSignedDist(liq.nearestSsl, '-') + ')') : '↓—');
+
+  return { param: param, val: val, valBg: valBg, valFc: valFc, exp: exp, expBg: expBg, expFc: '#0F172A', expSpans: expSpans, bslHit: bslHit, sslHit: sslHit, shortTargets: shortTargets };
 }
 
 /**
@@ -3431,7 +3460,7 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
     .setBackgrounds([
       ['#F8FAFC', '#FFFFFF', '#F8FAFC', '#FFFFFF', '#F8FAFC', '#FEF3C7', '#FFFFFF'],
       ['#F8FAFC', '#FFFFFF', '#F8FAFC', '#FFFFFF', '#F8FAFC', '#FFFFFF', '#FFFFFF'],
-      ['#F8FAFC', l1d.valBg, '#F8FAFC', l4h.valBg, '#F8FAFC', '#FFFFFF', '#FFFFFF']
+      ['#F8FAFC', l1d.valBg, '#F8FAFC', l4h.valBg, '#F8FAFC', l1d.expBg || '#FFFFFF', l4h.expBg || '#FFFFFF']
     ])
     .setFontColors([
       ['#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#92400E', '#0F172A'],
@@ -4531,11 +4560,28 @@ function renderManualCardV19_(sh, card, nowStr) {
   const block1Fcs = [];
   for (let i = 0; i < 8; i++) {
     const cr = card.cardRows[i];
+    const eBg = cr.expBg || '#FFFFFF';
+    const eFc = cr.expFc || '#0F172A';
     block1Vals.push([cr.param, '', cr.val, '', cr.exp, '', '']);
-    block1Bgs.push(['#F8FAFC', '#F8FAFC', cr.valBg || '#FFFFFF', cr.valBg || '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']);
-    block1Fcs.push(['#0F172A', '#0F172A', cr.valFc || '#0F172A', cr.valFc || '#0F172A', '#0F172A', '#0F172A', '#0F172A']);
+    block1Bgs.push(['#F8FAFC', '#F8FAFC', cr.valBg || '#FFFFFF', cr.valBg || '#FFFFFF', eBg, eBg, eBg]);
+    block1Fcs.push(['#0F172A', '#0F172A', cr.valFc || '#0F172A', cr.valFc || '#0F172A', eFc, eFc, eFc]);
   }
   sh.getRange(5, 1, 8, MANUAL_COLS_V19).setValues(block1Vals).setBackgrounds(block1Bgs).setFontColors(block1Fcs);
+  for (let i = 0; i < 8; i++) {
+    const cr = card.cardRows[i];
+    if (cr && Array.isArray(cr.expSpans) && cr.expSpans.length && cr.exp) {
+      try {
+        const b = SpreadsheetApp.newRichTextValue().setText(cr.exp);
+        cr.expSpans.forEach(sp => {
+          if (sp && sp.end > sp.start && sp.end <= cr.exp.length) {
+            const st = SpreadsheetApp.newTextStyle().setBold(Boolean(sp.bold)).setForegroundColor(sp.color || '#0F172A').build();
+            b.setTextStyle(sp.start, sp.end, st);
+          }
+        });
+        sh.getRange(5 + i, 5).setRichTextValue(b.build());
+      } catch (rte) {}
+    }
+  }
 
   // Блок 2 (строки 13–20): понятная 7-колоночная матрица 1W → 15m
   const d14Text = (mtf.ltfHuman || mtf.ltfBadge || '—') + (mtf.freshBosBadge ? (' | ' + mtf.freshBosBadge) : '');

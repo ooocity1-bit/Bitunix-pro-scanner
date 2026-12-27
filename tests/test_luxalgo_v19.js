@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 102;
+const TOTAL = 103;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2920,7 +2920,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const rngSrc = vm.runInContext('detectRangeRegimeV19_.toString()', ctx);
   assert(rngSrc.includes('trendVeto') && rngSrc.includes('weakInBoxWin'), 'MTF-Audit: detectRangeRegimeV19_ обязан содержать trendVeto и weakInBoxWin');
   const smcSrc = vm.runInContext('analyzeSmcTfV19_.toString()', ctx);
-  assert(smcSrc.includes('isMtfObBroken') && smcSrc.includes('curHi = Math.min(bars[k].l, lp)'), 'MTF-Audit: analyzeSmcTfV19_ обязан проверять OB с cIdx+1/lp и сужать FVG');
+  assert(smcSrc.includes('isMtfObBroken') && smcSrc.includes('const liveFvgs = activeFvgs.filter'), 'MTF-Audit: analyzeSmcTfV19_ обязан проверять OB с cIdx+1/lp и фильтровать liveFvgs без усечения границ по lp');
   pass('Antigravity MTF/Range/Room Audit: trendVeto, rangePosPct clamp, null->0 guard, BEFORE_POI sign & MTF OB/FVG verified');
 }
 
@@ -2948,6 +2948,55 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(scanSrc.includes('Date.now() - t0 > 290000'), 'Scan-Audit: обязан быть timeout guard 290s перед записью листов');
   assert(scanSrc.includes('flushListingEmailOnce') && !scanSrc.includes('if (longPoi.length || shortPoi.length)'), 'Scan-Audit: flushListingEmailOnce и безусловный вызов notifyNewPoiEmailV19_ обязательны');
   pass('Antigravity run4hPoiScanV19_ Audit: empty /tickers, nowMs epoch, stateDelisted, partial fail-closed & 290s guard verified');
+}
+
+// Тест 103 (Deep 10-Track Audit): MTF FVG без усечения по lp + 100% cache parity updateRow по notInvalidated / OB / FVG
+{
+  const bars = [];
+  for (let i = 0; i < 60; i++) {
+    const base = 100 + Math.sin(i / 4) * 2;
+    bars.push({ ts: 1700000000000 + i * 14400000, o: base, h: base + 1, l: base - 1, c: base, v: 1000 });
+  }
+  for (let i = 35; i <= 40; i++) {
+    const p = 100 - (i - 35) * 2;
+    bars[i] = { ts: 1700000000000 + i * 14400000, o: p + 1, h: p + 2, l: p, c: p, v: 1000 };
+  }
+  const seq = [
+    [90, 93, 89.5, 92], [92, 95, 91, 94], [94, 97, 93, 96], [96, 99, 95, 98],
+    [98, 101, 97, 100], [100, 102, 99, 101], [101, 102, 100, 101.5], [101.5, 110, 101.5, 109],
+    [109, 113, 108, 112], [112, 116, 111, 115], [115, 119, 114, 118], [118, 121, 117, 120],
+    [120, 122, 119, 121], [121, 122, 118, 119], [119, 120, 116, 117], [117, 118, 114, 115],
+    [115, 116, 112, 113], [113, 114, 110, 111], [111, 112, 109, 110], [110, 111, 108.5, 109]
+  ];
+  for (let j = 0; j < seq.length; j++) {
+    const idx = 40 + j;
+    bars[idx] = { ts: 1700000000000 + idx * 14400000, o: seq[j][0], h: seq[j][1], l: seq[j][2], c: seq[j][3], v: 1000 };
+  }
+  const opts = { tf: '4h', swingLen: 5, internalLen: 3, fibMin: 50, fibMax: 88, enableRangeDetect: false };
+  const m105 = ctx.analyzeSmcTfV19_(bars, 105.0, opts);
+  const m109 = ctx.analyzeSmcTfV19_(bars, 109.0, opts);
+  assert.strictEqual(m105.fvgs[0].lo, 102, 'MTF FVG lo не должен искажаться');
+  assert.strictEqual(m105.fvgs[0].hi, 108, 'MTF FVG hi не должен усекаться по livePrice=105');
+  const cached105 = { priceUsed: 105.0, rows: [m105], byTf: { '4h': m105 } };
+  const f1075 = ctx.analyzeSmcTfV19_(bars, 107.5, opts);
+  const r1075 = ctx.recomputeMtfForLivePriceV19_(cached105, 107.5).byTf['4h'];
+  assert.strictEqual(r1075.hitFvg, f1075.hitFvg, 'Cache parity hitFvg @107.5 (cached@105)');
+  assert.strictEqual(r1075.fvgStr, f1075.fvgStr, 'Cache parity fvgStr @107.5 (cached@105)');
+
+  const cached109 = { priceUsed: 109.0, rows: [m109], byTf: { '4h': m109 } };
+  const breakLp = m109.strongLvl - 0.05 * m109.atr;
+  const fBrk = ctx.analyzeSmcTfV19_(bars, breakLp, opts);
+  const rBrk = ctx.recomputeMtfForLivePriceV19_(cached109, breakLp).byTf['4h'];
+  assert.strictEqual(rBrk.hitOb, fBrk.hitOb, 'Cache parity hitOb при пробое strongLvl');
+  assert.strictEqual(rBrk.inPoi, fBrk.inPoi, 'Cache parity inPoi при пробое strongLvl');
+  assert.strictEqual(rBrk.obStr, fBrk.obStr, 'Cache parity obStr при пробое strongLvl');
+
+  const fvgBreakLp = 102 - 0.05 * m109.atr;
+  const fFvg = ctx.analyzeSmcTfV19_(bars, fvgBreakLp, opts);
+  const rFvg = ctx.recomputeMtfForLivePriceV19_(cached109, fvgBreakLp).byTf['4h'];
+  assert.strictEqual(rFvg.hitFvg, fFvg.hitFvg, 'Cache parity hitFvg при пробое дна FVG');
+  assert.strictEqual(rFvg.fvgStr, fFvg.fvgStr, 'Cache parity fvgStr при пробое дна FVG');
+  pass('Deep 10-Track Audit: MTF FVG non-truncation & 100% updateRow cache parity (strongLvl/OB/FVG) verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

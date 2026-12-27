@@ -2178,7 +2178,7 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
   for (let k = fvgFrom; k <= fvgTo; k++) {
     if (biasDir === 'LONG' && bars[k].l > bars[k - 2].h) {
       const fLo = bars[k - 2].h;
-      let curHi = Math.min(bars[k].l, lp);
+      let curHi = bars[k].l;
       if (fLo > mid || !(curHi > fLo)) continue;
       for (let m = k + 1; m < bars.length; m++) {
         if (bars[m].l <= fLo) { curHi = fLo; break; }
@@ -2187,7 +2187,7 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
       if (curHi > fLo) activeFvgs.push({ lo: fLo, hi: curHi });
     } else if (biasDir === 'SHORT' && bars[k].h < bars[k - 2].l) {
       const fHi = bars[k - 2].l;
-      let curLo = Math.max(bars[k].h, lp);
+      let curLo = bars[k].h;
       if (fHi < mid || !(fHi > curLo)) continue;
       for (let m = k + 1; m < bars.length; m++) {
         if (bars[m].h >= fHi) { curLo = fHi; break; }
@@ -2196,12 +2196,13 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
       if (fHi > curLo) activeFvgs.push({ lo: curLo, hi: fHi });
     }
   }
+  const liveFvgs = activeFvgs.filter(f => (biasDir === 'LONG' ? lp > f.lo : lp < f.hi));
   const targetRet = (fibMin + fibMax) / 2;
   let bestFvg = null;
   let bestFvgScore = Infinity;
   if (impRange > 0) {
-    for (let fi = 0; fi < activeFvgs.length; fi++) {
-      const f = activeFvgs[fi];
+    for (let fi = 0; fi < liveFvgs.length; fi++) {
+      const f = liveFvgs[fi];
       const fMid = (f.lo + f.hi) / 2;
       const fRet = (biasDir === 'LONG') ? (((impHigh - fMid) / impRange) * 100) : (((fMid - impLow) / impRange) * 100);
       const inZone = (fRet >= 45 && fRet <= 92);
@@ -2211,8 +2212,8 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
         bestFvg = f;
       }
     }
-  } else if (activeFvgs.length) {
-    bestFvg = activeFvgs[activeFvgs.length - 1];
+  } else if (liveFvgs.length) {
+    bestFvg = liveFvgs[liveFvgs.length - 1];
   }
 
   const subDir = (intr.dir !== 'NONE') ? intr.dir : biasDir;
@@ -2238,8 +2239,8 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
   if (!rng.isRange) {
     const fvgTol = 0.10 * atr;
     if (notInvalidated) {
-      for (let fi = 0; fi < activeFvgs.length; fi++) {
-        const f = activeFvgs[fi];
+      for (let fi = 0; fi < liveFvgs.length; fi++) {
+        const f = liveFvgs[fi];
         if (lp >= f.lo - fvgTol && lp <= f.hi + fvgTol) {
           hitFvg = true;
           matchedFvg = f;
@@ -4365,9 +4366,10 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
       rc.inOte = false; rc.hitOb = false; rc.hitFvg = false; rc.inPoi = false;
       rc.status = 'RANGE';
       if (Array.isArray(rc.fvgs)) {
+        const liveFvgsRng = rc.fvgs.filter(f => f && (rc.biasDir === 'LONG' ? lp > f.lo : lp < f.hi));
         const impLow = (rc.strongLvl != null && rc.weakLvl != null) ? Math.min(Number(rc.strongLvl), Number(rc.weakLvl)) : 0;
         const impHigh = (rc.strongLvl != null && rc.weakLvl != null) ? Math.max(Number(rc.strongLvl), Number(rc.weakLvl)) : 0;
-        const bestFvg = pickBestFvg(rc.fvgs, impLow, impHigh, impHigh - impLow, rc.fibMin || 50, rc.fibMax || 88, rc.biasDir);
+        const bestFvg = pickBestFvg(liveFvgsRng, impLow, impHigh, impHigh - impLow, rc.fibMin || 50, rc.fibMax || 88, rc.biasDir);
         rc.fvgStr = bestFvg ? (fmtPriceV19_(bestFvg.lo) + ' – ' + fmtPriceV19_(bestFvg.hi)) : 'Нет';
       }
     } else if (rc.strongLvl != null && rc.weakLvl != null && (rc.biasDir === 'LONG' || rc.biasDir === 'SHORT')) {
@@ -4379,20 +4381,25 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
         rc.zone = (rc.biasDir === 'LONG') ? (rc.retracePct >= 50 ? 'Discount' : 'Premium') : (rc.retracePct >= 50 ? 'Premium' : 'Discount');
         const fibMin = rc.fibMin || 50;
         const fibMax = rc.fibMax || 88;
-        rc.inOte = (lp > impLow && lp < impHigh && rc.retracePct >= fibMin && rc.retracePct <= fibMax);
-        rc.hitOb = (rc.obLo != null && rc.obHi != null) ? (lp >= rc.obLo - 0.15 * atr && lp <= rc.obHi + 0.15 * atr) : false;
+        const notInvalidated = (rc.biasDir === 'LONG' ? lp > Number(rc.strongLvl) : lp < Number(rc.strongLvl));
+        const obBrokenLive = (rc.obLo != null && rc.obHi != null) && (rc.biasDir === 'LONG' ? lp < Number(rc.obLo) : lp > Number(rc.obHi));
+        if (obBrokenLive) { rc.obLo = null; rc.obHi = null; rc.obStr = 'Нет'; }
+        rc.inOte = Boolean(notInvalidated && lp > impLow && lp < impHigh && rc.retracePct >= fibMin && rc.retracePct <= fibMax);
+        rc.hitOb = (rc.obLo != null && rc.obHi != null) ? Boolean(notInvalidated && lp >= rc.obLo - 0.15 * atr && lp <= rc.obHi + 0.15 * atr) : false;
         let hitFvg = false;
         let matchedFvg = null;
-        const fvgList = Array.isArray(rc.fvgs) ? rc.fvgs : [];
-        for (let fi = 0; fi < fvgList.length; fi++) {
-          if (lp >= fvgList[fi].lo - 0.10 * atr && lp <= fvgList[fi].hi + 0.10 * atr) { hitFvg = true; matchedFvg = fvgList[fi]; break; }
+        const fvgList = Array.isArray(rc.fvgs) ? rc.fvgs.filter(f => f && (rc.biasDir === 'LONG' ? lp > f.lo : lp < f.hi)) : [];
+        if (notInvalidated) {
+          for (let fi = 0; fi < fvgList.length; fi++) {
+            if (lp >= fvgList[fi].lo - 0.10 * atr && lp <= fvgList[fi].hi + 0.10 * atr) { hitFvg = true; matchedFvg = fvgList[fi]; break; }
+          }
         }
         rc.hitFvg = hitFvg;
         if (Array.isArray(rc.fvgs)) {
           const dispFvg = matchedFvg || pickBestFvg(fvgList, impLow, impHigh, impRange, fibMin, fibMax, rc.biasDir);
           rc.fvgStr = dispFvg ? (fmtPriceV19_(dispFvg.lo) + ' – ' + fmtPriceV19_(dispFvg.hi)) : 'Нет';
         }
-        rc.inPoi = Boolean(rc.inOte || (rc.retracePct >= 45 && rc.retracePct <= 92 && (rc.hitOb || rc.hitFvg)));
+        rc.inPoi = Boolean(notInvalidated && (rc.inOte || (rc.retracePct >= 45 && rc.retracePct <= 92 && (rc.hitOb || rc.hitFvg))));
         rc.status = rc.inPoi ? 'IN_POI' : 'OK';
       }
     }

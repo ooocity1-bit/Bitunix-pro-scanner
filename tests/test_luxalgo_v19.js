@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 132;
+const TOTAL = 140;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -3983,6 +3983,134 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(renderSrc.indexOf("setNumberFormat('@')") < renderSrc.indexOf('rng.setValues(values)'), 'OTK-10: текстовый формат @ для колонки A обязан задаваться ДО setValues');
   assert(renderSrc.includes('sh.getRange(4, 1, 1, sh.getMaxColumns()).breakApart().clear()'), 'OTK-10: breakApart() обязан выполняться на полную ширину sh.getMaxColumns()');
   pass('OTK-10: 7-tab contract, 12 cols A:L, pre-write memory build, @ before setValues & safe breakApart verified');
+}
+
+// ---------- TEST 133 (SIG-OTK-01): formatMtfRowHumanV19_ zWord honors r.inPoi & [r.fibMin, r.fibMax] (COWUSDT 55% vs 62%) ----------
+{
+  const rowOut = { tf: '4h', label: '4H', dir: 'LONG', isRange: false, strongLvl: 0.09940, weakLvl: 0.13060, retracePct: 55, fibMin: 62, fibMax: 82, inPoi: false, lastEvent: 'BOS', biasDir: 'LONG' };
+  const fmtOut = ctx.formatMtfRowHumanV19_(rowOut, 2);
+  assert(fmtOut.vals[2].includes('до зоны 62%'), 'SIG-OTK-01: при 55% и fibMin=62 обязано писать (до зоны 62%), получено: ' + fmtOut.vals[2]);
+  assert(!fmtOut.vals[2].includes('зона отката'), 'SIG-OTK-01: запрещено писать (зона отката) при inPoi=false и retP < fibMin');
+  const rowIn = Object.assign({}, rowOut, { retracePct: 68, inPoi: true });
+  const fmtIn = ctx.formatMtfRowHumanV19_(rowIn, 2);
+  assert(fmtIn.vals[2].includes('в зоне POI'), 'SIG-OTK-01: при inPoi=true обязано писать (в зоне POI), получено: ' + fmtIn.vals[2]);
+  pass('SIG-OTK-01: formatMtfRowHumanV19_ zWord honors inPoi & fibMin/fibMax (zero R14 vs R18 contradiction)');
+}
+
+// ---------- TEST 134 (SIG-OTK-02): computeCounterTrendRoomV19_ binds До 4H FVG strictly to displayed fvgLo/fvgHi ----------
+{
+  const h4Cow = {
+    tf: '4h', label: '4H', dir: 'LONG', isRange: false, inPoi: false,
+    strongLvl: 0.09940, weakLvl: 0.13060, fibMin: 62, fibMax: 82, atr: 0.004,
+    fvgLo: 0.10760, fvgHi: 0.10790,
+    fvgs: [{ lo: 0.10760, hi: 0.10790 }, { lo: 0.11180, hi: 0.11240 }]
+  };
+  const roomAtLive = ctx.computeCounterTrendRoomV19_(h4Cow, 0.11350);
+  assert(roomAtLive && roomAtLive.state === 'BEFORE_POI', 'SIG-OTK-02: ожидался BEFORE_POI при lp=0.11350');
+  assert(!roomAtLive.shortText.includes('0.11240'), 'SIG-OTK-02: скрытый FVG 0.11240 НЕ должен попадать в До 4H FVG: ' + roomAtLive.shortText);
+  assert.strictEqual(roomAtLive.nearestLabel, '62%', 'SIG-OTK-02: ближайшим ориентиром при 0.11350 должен быть 62% (0.11126), а не скрытый FVG');
+  // Если отображаемый FVG ближе fibMin (например fibMin=80% = 0.10564, а fvgHi=0.10790)
+  const h4FvgNear = Object.assign({}, h4Cow, { fibMin: 80, fibMax: 88 });
+  const roomNear = ctx.computeCounterTrendRoomV19_(h4FvgNear, 0.11350);
+  assert.strictEqual(roomNear.nearestLabel, 'FVG', 'SIG-OTK-02: когда отображаемый FVG ближе fibMin, выбирается именно он');
+  assert.strictEqual(roomNear.nearestLvl, 0.10790, 'SIG-OTK-02: уровень FVG обязан совпадать с отображаемым fvgHi=0.10790');
+  // Зеркальный SHORT-кейс
+  const h4Short = {
+    tf: '4h', label: '4H', dir: 'SHORT', isRange: false, inPoi: false,
+    strongLvl: 0.13060, weakLvl: 0.09940, fibMin: 80, fibMax: 88, atr: 0.004,
+    fvgLo: 0.12210, fvgHi: 0.12240,
+    fvgs: [{ lo: 0.12210, hi: 0.12240 }, { lo: 0.11760, hi: 0.11820 }]
+  };
+  const roomShort = ctx.computeCounterTrendRoomV19_(h4Short, 0.11650);
+  assert.strictEqual(roomShort.nearestLvl, 0.12210, 'SIG-OTK-02: SHORT обязан брать fvgLo=0.12210 отображаемого FVG, а не скрытый 0.11760');
+  pass('SIG-OTK-02: computeCounterTrendRoomV19_ FVG label strictly matches displayed fvgLo/fvgHi (LONG & SHORT)');
+}
+
+// ---------- TEST 135 (SIG-OTK-03): Live-cache parity for fvgLo/fvgHi in recomputeMtfForLivePriceV19_ ----------
+{
+  const fakeMtf = {
+    symLabel: 'COWUSDT',
+    byTf: {
+      '1w': { tf: '1w', label: '1W', dir: 'SHORT', biasDir: 'SHORT', isRange: false, strongLvl: 0.17680, weakLvl: 0.07480, fibMin: 50, fibMax: 79, atr: 0.01, fvgs: [] },
+      '1d': { tf: '1d', label: '1D', dir: 'LONG', biasDir: 'LONG', isRange: false, strongLvl: 0.07480, weakLvl: 0.13060, fibMin: 50, fibMax: 85, atr: 0.008, fvgs: [] },
+      '4h': {
+        tf: '4h', label: '4H', dir: 'LONG', biasDir: 'LONG', isRange: false, strongLvl: 0.09940, weakLvl: 0.13060, fibMin: 62, fibMax: 82, atr: 0.004,
+        fvgs: [{ lo: 0.10760, hi: 0.10790 }, { lo: 0.11180, hi: 0.11240 }]
+      },
+      '1h': { tf: '1h', label: '1H', dir: 'SHORT', biasDir: 'SHORT', isRange: false, strongLvl: 0.12000, weakLvl: 0.11000, fibMin: 50, fibMax: 65, atr: 0.002, fvgs: [] },
+      '15m': { tf: '15m', label: '15m', dir: 'SHORT', biasDir: 'SHORT', isRange: false, strongLvl: 0.11600, weakLvl: 0.11200, fibMin: 50, fibMax: 65, atr: 0.001, fvgs: [] }
+    }
+  };
+  const rec = ctx.recomputeMtfForLivePriceV19_(fakeMtf, 0.11350);
+  const h4Rec = rec.byTf['4h'];
+  assert.strictEqual(h4Rec.fvgLo, 0.10760, 'SIG-OTK-03: кэш recomputeMtfForLivePriceV19_ обязан синхронизировать fvgLo=0.10760');
+  assert.strictEqual(h4Rec.fvgHi, 0.10790, 'SIG-OTK-03: кэш recomputeMtfForLivePriceV19_ обязан синхронизировать fvgHi=0.10790');
+  assert(!String(rec.masterHuman || '').includes('0.11240'), 'SIG-OTK-03: masterHuman после кэш-пересчёта не должен содержать скрытый 0.11240: ' + rec.masterHuman);
+  pass('SIG-OTK-03: Live-cache parity for fvgLo/fvgHi & masterHuman verified');
+}
+
+// ---------- TEST 136 (SIG-OTK-04): Manual card R05 vs R14 bridge when 4H Funnel IN_POI & MTF outside ----------
+{
+  const cardSrc = code.slice(code.indexOf('function renderManualCardV19_'), code.indexOf('function runManualCheckV19_'));
+  assert(cardSrc.includes('card.funnelInPoi && !mtf.inHtfPoi'), 'SIG-OTK-04: renderManualCardV19_ обязан добавлять пояснение при расхождении R05 IN_POI и MTF вне отката');
+  assert(cardSrc.includes('Воронка 4H (5 свингов) уже в POI'), 'SIG-OTK-04: текст пояснения должен явно указывать на 5 свингов vs MTF-макроволну');
+  pass('SIG-OTK-04: R05 vs R14 funnel-to-MTF bridge banner verified');
+}
+
+// ---------- TEST 137 (SIG-OTK-05): mergeHistoryRecordsV19_ collapses SFPUSDT impulse duplicates keeping earliest ----------
+{
+  const sfpDup = ctx.mergeHistoryRecordsV19_([
+    { tsStr: '2026-12-27 11:30', dir: 'LONG', sym: 'SFPUSDT', price: 0.1576, poiLabel: 'Fib 55% (Discount)', retracePct: 55, impBoundsStr: '0.14560 → 0.17200', invStr: '0.14560 (7.61%)', eff: 0.38, volStr: '$321K' },
+    { tsStr: '2026-12-27 04:06', dir: 'LONG', sym: 'SFPUSDT', price: 0.1594, poiLabel: '4H FVG', retracePct: 48, impBoundsStr: '0.14560 → 0.17200', invStr: '0.14560 (8.66%)', eff: 0.38, volStr: '$317K' }
+  ], []);
+  assert.strictEqual(sfpDup.length, 1, 'SIG-OTK-05: дубликат SFPUSDT на одном импульсе обязан схлопнуться в 1 запись');
+  assert.strictEqual(sfpDup[0].tsStr, '2026-12-27 04:06', 'SIG-OTK-05: обязана сохраниться самая ранняя запись (04:06)');
+  assert.strictEqual(sfpDup[0].price, 0.1594, 'SIG-OTK-05: цена самой ранней записи (0.1594) должна сохраниться');
+  const sfpDistinct = ctx.mergeHistoryRecordsV19_(sfpDup, [
+    { tsStr: '2026-12-28 08:00', dir: 'LONG', sym: 'SFPUSDT', price: 0.1610, poiLabel: 'Fib 52%', retracePct: 52, impBoundsStr: '0.14800 → 0.17500', invStr: '0.14800 (8.07%)', eff: 0.41, volStr: '$450K' }
+  ]);
+  assert.strictEqual(sfpDistinct.length, 2, 'SIG-OTK-05: новый импульс 0.14800 → 0.17500 обязан добавиться отдельной 2-й строкой');
+  pass('SIG-OTK-05: SFPUSDT same-impulse historical dedup (keeps earliest) & distinct-impulse preservation verified');
+}
+
+// ---------- TEST 138 (SIG-OTK-06): Fixed 2-decimal distInvPct formatting (no 4.6% / 12.4% / 10.2% drift) ----------
+{
+  const poiTabSrc = code.slice(code.indexOf('function renderPoiTabV19_'), code.indexOf('function renderPoiTabV19_') + 1600);
+  assert(poiTabSrc.includes('Number(x.distInvPct || 0).toFixed(2)'), 'SIG-OTK-06: renderPoiTabV19_ обязан форматировать distInvPct через .toFixed(2)');
+  const manualSrc = code.slice(code.indexOf('function buildManualCardDataV19_'), code.indexOf('function renderManualCardV19_'));
+  assert(manualSrc.includes('Number(a.distInvPct).toFixed(2)'), 'SIG-OTK-06: buildManualCardDataV19_ обязан форматировать distInvPct через .toFixed(2)');
+  [4.6, 12.4, 10.2, 7.61].forEach(v => {
+    const s = Number(v).toFixed(2) + '%';
+    assert(/^\d+\.\d{2}%$/.test(s), 'SIG-OTK-06: формат должен быть XX.XX%, получено: ' + s);
+  });
+  pass('SIG-OTK-06: Fixed 2-decimal distInvPct formatting across funnel & manual card verified');
+}
+
+// ---------- TEST 139 (SIG-OTK-07): Non-bug guard — FOGOUSDT deep retrace 98.75%/99.75% vs HL 0.0012080 invalidation ----------
+{
+  const fogoState = {
+    st: 'ACTIVE', dir: 'LONG', impLow: 0.0012080, impHigh: 0.0016090, invLvl: 0.0012080,
+    eff: 0.40, chain: 'H→L→H→L:0.0012080→H:0.0016090', atr: 0.00008, ob: null, fvgs: [], structurePath: 'PATH_B'
+  };
+  const at9875 = ctx.evaluateLivePoiFromStateV19_(fogoState, 0.001213, cfg);
+  assert(at9875.status !== 'BROKEN', 'SIG-OTK-07: при 0.001213 (98.75% > HL) структура не должна быть BROKEN, получено: ' + at9875.status);
+  assert(at9875.status !== 'IN_POI', 'SIG-OTK-07: при 98.75% > 92% пара обязана выйти из зоны POI');
+  const at9975 = ctx.evaluateLivePoiFromStateV19_(fogoState, 0.001209, cfg);
+  assert(at9975.status !== 'BROKEN', 'SIG-OTK-07: при 0.001209 (99.75% > HL) структура ещё не сломана');
+  const atBroken = ctx.evaluateLivePoiFromStateV19_(fogoState, 0.0012079, cfg);
+  assert.strictEqual(atBroken.status, 'BROKEN', 'SIG-OTK-07: пробой ниже HL 0.0012080 обязан мгновенно давать BROKEN');
+  pass('SIG-OTK-07: FOGOUSDT 98.75%/99.75% POI exit without false invalidation & instant <HL BROKEN verified');
+}
+
+// ---------- TEST 140 (SIG-OTK-08): Static invariant & live-cache fvgLo/fvgHi parity gate ----------
+{
+  const smcSrc = code.slice(code.indexOf('function analyzeSmcTfV19_'), code.indexOf('function computeCounterTrendRoomV19_'));
+  const recSrc = code.slice(code.indexOf('function recomputeMtfForLivePriceV19_'), code.indexOf('function buildManualCardDataV19_'));
+  assert(smcSrc.includes('fvgLo:') && smcSrc.includes('fvgHi:'), 'SIG-OTK-08: analyzeSmcTfV19_ обязан возвращать fvgLo/fvgHi');
+  assert(recSrc.includes('rc.fvgLo') && recSrc.includes('rc.fvgHi'), 'SIG-OTK-08: recomputeMtfForLivePriceV19_ обязан обновлять rc.fvgLo/rc.fvgHi');
+  assert.strictEqual(vm.runInContext('KEEP_TABS_V19.length', ctx), 7, 'SIG-OTK-08: ровно 7 вкладок KEEP_TABS_V19');
+  assert.strictEqual(vm.runInContext('HISTORY_COLS_V19', ctx), 12, 'SIG-OTK-08: ровно 12 колонок A:L');
+  pass('SIG-OTK-08: Static invariant & analyzeSmcTfV19_ === recomputeMtfForLivePriceV19_ fvgLo/fvgHi parity verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

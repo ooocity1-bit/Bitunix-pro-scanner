@@ -2448,6 +2448,8 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     hitOb: hitOb,
     hitFvg: hitFvg,
     obStr: ob ? (fmtPriceV19_(ob.lo) + ' – ' + fmtPriceV19_(ob.hi)) : 'Нет',
+    fvgLo: fvg ? fvg.lo : null,
+    fvgHi: fvg ? fvg.hi : null,
     fvgStr: fvg ? (fmtPriceV19_(fvg.lo) + ' – ' + fmtPriceV19_(fvg.hi)) : 'Нет',
     fvgs: activeFvgs
   };
@@ -2592,10 +2594,11 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
   }
 
   let fvgEdge = null;
-  if (Array.isArray(htfRow.fvgs) && htfRow.fvgs.length) {
+  const fvgSource = (htfRow.fvgLo != null && htfRow.fvgHi != null) ? [{ lo: htfRow.fvgLo, hi: htfRow.fvgHi }] : htfRow.fvgs;
+  if (Array.isArray(fvgSource) && fvgSource.length) {
     const fvgAhead = [];
-    for (let i = 0; i < htfRow.fvgs.length; i++) {
-      const f = htfRow.fvgs[i];
+    for (let i = 0; i < fvgSource.length; i++) {
+      const f = fvgSource[i];
       if (!f || f.lo == null || f.hi == null) continue;
       const fLo = Number(f.lo), fHi = Number(f.hi);
       if (!(isFinite(fLo) && isFinite(fHi) && fLo > 0 && fHi > fLo)) continue;
@@ -3574,7 +3577,9 @@ function formatMtfRowHumanV19_(r, idx) {
     posTxt = 'Коробка ' + fmtPriceV19_(r.boxLo) + ' – ' + fmtPriceV19_(r.boxHi) + ' · ' + posWord + ' (' + rPos + '%)';
   } else if (r.strongLvl != null && r.weakLvl != null) {
     const retP = (r.retracePct != null && isFinite(Number(r.retracePct))) ? Number(r.retracePct) : 0;
-    const zWord = (retP >= 50 && retP <= 88) ? 'зона отката' : (retP < 50 ? 'у края импульса' : 'глубокий откат');
+    const fMin = (r.fibMin != null && isFinite(Number(r.fibMin))) ? Number(r.fibMin) : 50;
+    const fMax = (r.fibMax != null && isFinite(Number(r.fibMax))) ? Number(r.fibMax) : 88;
+    const zWord = r.inPoi ? 'в зоне POI' : ((retP >= fMin && retP <= fMax) ? 'зона отката' : (retP < fMin ? ('до зоны ' + fMin + '%') : 'глубокий откат'));
     posTxt = fmtPriceV19_(r.strongLvl) + ' → ' + fmtPriceV19_(r.weakLvl) + ' · откат ' + retP + '% (' + zWord + ')';
   }
 
@@ -3698,7 +3703,7 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   rows.push(['🔎 СВЕРКА С 4H ВОРОНКОЙ (5 СВИНГОВ + ЗОНЫ ОТКАТА)', '', '', '', '', '', '']);
   rows.push([
     'Статус 4H', luxBadge, 'Пояснение', btcRes.reason || '—',
-    'Уровень слома 4H', btcRes.invLvl ? (fmtPriceV19_(btcRes.invLvl) + ' (до слома ' + (btcRes.distInvPct || 0) + '%)') : '—',
+    'Уровень слома 4H', btcRes.invLvl ? (fmtPriceV19_(btcRes.invLvl) + ' (до слома ' + Number(btcRes.distInvPct || 0).toFixed(2) + '%)') : '—',
     'Чистота: ' + (btcRes.eff ? btcRes.eff.toFixed(2) : '—') + ' (≥' + cfg.minEff + ')'
   ]);
   const btcOteDist = fmtZoneWithDistV19_(btcRes.oteZoneStr, price, btcRes.hitOte);
@@ -3868,7 +3873,7 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
     x.poiLabel,
     x.retracePct,
     x.impBoundsStr,
-    fmtPriceV19_(x.invLvl) + ' (' + x.distInvPct + '%)',
+    fmtPriceV19_(x.invLvl) + ' (' + Number(x.distInvPct || 0).toFixed(2) + '%)',
     x.eff,
     x.chain,
     fmtVolV19_(x.totalVol24),
@@ -4150,7 +4155,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
       }
       waitPoiItems.push({
         sym: item.sym, dir: res.dir, price: item.price, retrace: res.retracePct,
-        inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + (res.distInvPct || 0) + '%)') : '',
+        inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + Number(res.distInvPct || 0).toFixed(2) + '%)') : '',
         eff: res.eff || 0, totalVol24: item.totalVol24
       });
     } else if (res.status === 'STRUCT_WAIT_BOS') {
@@ -4158,7 +4163,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
       else if (res.dir === 'SHORT') shortWaitBos++;
       waitBosItems.push({
         sym: item.sym, dir: res.dir, price: item.price, retrace: null,
-        inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + (res.distInvPct || 0) + '%)') : '',
+        inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + Number(res.distInvPct || 0).toFixed(2) + '%)') : '',
         eff: res.eff || 0, totalVol24: item.totalVol24
       });
     }
@@ -4642,6 +4647,8 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
         const impLow = (rc.strongLvl != null && rc.weakLvl != null) ? Math.min(Number(rc.strongLvl), Number(rc.weakLvl)) : 0;
         const impHigh = (rc.strongLvl != null && rc.weakLvl != null) ? Math.max(Number(rc.strongLvl), Number(rc.weakLvl)) : 0;
         const bestFvg = pickBestFvg(liveFvgsRng, impLow, impHigh, impHigh - impLow, rc.fibMin || 50, rc.fibMax || 88, rc.biasDir);
+        rc.fvgLo = bestFvg ? bestFvg.lo : null;
+        rc.fvgHi = bestFvg ? bestFvg.hi : null;
         rc.fvgStr = bestFvg ? (fmtPriceV19_(bestFvg.lo) + ' – ' + fmtPriceV19_(bestFvg.hi)) : 'Нет';
       }
     } else if (rc.strongLvl != null && rc.weakLvl != null && (rc.biasDir === 'LONG' || rc.biasDir === 'SHORT')) {
@@ -4668,6 +4675,8 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
         rc.hitFvg = hitFvg;
         if (Array.isArray(rc.fvgs)) {
           const dispFvg = matchedFvg || pickBestFvg(fvgList, impLow, impHigh, impRange, fibMin, fibMax, rc.biasDir);
+          rc.fvgLo = dispFvg ? dispFvg.lo : null;
+          rc.fvgHi = dispFvg ? dispFvg.hi : null;
           rc.fvgStr = dispFvg ? (fmtPriceV19_(dispFvg.lo) + ' – ' + fmtPriceV19_(dispFvg.hi)) : 'Нет';
         }
         rc.inPoi = Boolean(notInvalidated && (rc.inOte || (rc.retracePct >= 45 && rc.retracePct <= 92 && (rc.hitOb || rc.hitFvg))));
@@ -4993,7 +5002,7 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
   if (d1VsW1Card && d1RoomObj && d1RoomObj.shortText) {
     trendExp += ' · 1D против 1W: ' + d1RoomObj.shortText;
   }
-  const invStr = (a.invLvl != null) ? (fmtPriceV19_(a.invLvl) + (a.distInvPct != null ? (' (до слома ' + a.distInvPct + '%)') : '')) : '—';
+  const invStr = (a.invLvl != null) ? (fmtPriceV19_(a.invLvl) + (a.distInvPct != null ? (' (до слома ' + Number(a.distInvPct).toFixed(2) + '%)') : '')) : '—';
 
   const oteDist = fmtZoneWithDistV19_(a.oteZoneStr, livePrice, a.hitOte);
   const oteExp = a.hitOte
@@ -5036,7 +5045,7 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
     formatLiquidityCardRowV19_(mtf ? mtf.liq4h : null, '4H')
   ];
 
-  return { sym: cleanSym, dir: cleanDir, btcCtx: btcCtx, cfg: cfg, hasLink: true, cardRows: cardRows, mtf: mtf };
+  return { sym: cleanSym, dir: cleanDir, btcCtx: btcCtx, cfg: cfg, hasLink: true, cardRows: cardRows, mtf: mtf, funnelInPoi: Boolean(a.status === 'IN_POI'), funnelRetracePct: a.retracePct };
 }
 
 function renderManualCardV19_(sh, card, nowStr) {
@@ -5097,10 +5106,15 @@ function renderManualCardV19_(sh, card, nowStr) {
   const d14Fc = mtf.ltfStatus === 'ACTIVE_CONFIRMED' ? '#166534' : (mtf.ltfStatus === 'RANGE_MODE' ? '#3730A3' : (mtf.freshBosBadge ? '#854D0E' : '#0F172A'));
   const mBg = mtf.masterBg || '#F1F5F9';
   const mFc = mtf.masterFc || '#475569';
+  let mtfBannerTxt = mtf.masterHuman || mtf.masterBadge || '—';
+  if (card.funnelInPoi && !mtf.inHtfPoi && mtfBannerTxt.indexOf('вне зоны отката') >= 0) {
+    const fRetTxt = (card.funnelRetracePct != null) ? (' (' + card.funnelRetracePct + '%)') : '';
+    mtfBannerTxt += ' · ℹ️ Воронка 4H (5 свингов) уже в POI' + fRetTxt + ', MTF 4H смотрит макроволну';
+  }
   sh.getRange(13, 1, 2, MANUAL_COLS_V19)
     .setValues([
       ['📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ (' + sym + '): ОТ НЕДЕЛИ К 15 МИНУТАМ', '', '', '', '', '', ''],
-      [mtf.masterHuman || mtf.masterBadge || '—', '', '', d14Text, '', '', '']
+      [mtfBannerTxt, '', '', d14Text, '', '', '']
     ])
     .setBackgrounds([
       ['#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A'],
@@ -6387,6 +6401,7 @@ function assignFirstSeenAndCollectHistoryV19_(activeMap, longPoi, shortPoi, nowS
 function mergeHistoryRecordsV19_(existingRecords, newRecords, tz) {
   const byKey = Object.create(null);
   const effTz = tz || 'UTC';
+  const normBounds = (s) => String(s || '').replace(/\s+/g, '').replace(/,/g, '.').toLowerCase();
   const add = (r) => {
     if (!r || typeof r !== 'object') return;
     const tsStr = formatHistoryTsV19_(r.tsStr, effTz);
@@ -6395,22 +6410,26 @@ function mergeHistoryRecordsV19_(existingRecords, newRecords, tz) {
     if (!tsStr || !parseHistoryTsV19_(tsStr) || !isUsdtFuturesSymV19_(sym) || !dir) return;
     const invPrefix = r.invPrefix ? String(r.invPrefix).trim() : extractInvPrefixV19_(r.invStr);
     const normInv = normalizeInvPrefixV19_(invPrefix);
-    const key = tsStr + '|' + dir + '|' + sym + '|' + normInv;
-    if (!byKey[key]) {
-      byKey[key] = {
-        tsStr: tsStr,
-        dir: dir,
-        sym: sym,
-        mkt: String(r.mkt || 'Крипто'),
-        price: parseHistoryNumV19_(r.price, false),
-        poiLabel: String(r.poiLabel || ''),
-        retracePct: parseHistoryNumV19_(r.retracePct, true),
-        impBoundsStr: String(r.impBoundsStr || ''),
-        invStr: String(r.invStr || ''),
-        invPrefix: invPrefix,
-        eff: parseHistoryNumV19_(r.eff, false),
-        volStr: String(r.volStr || '')
-      };
+    const impBoundsStr = String(r.impBoundsStr || '').trim();
+    const nb = normBounds(impBoundsStr);
+    // Если заданы границы импульса (HL → HH / LH → LL), дедуплицируем мерцания внутри одной волны (сохраняя самое раннее появление).
+    const key = nb ? (dir + '|' + sym + '|' + normInv + '|' + nb) : (tsStr + '|' + dir + '|' + sym + '|' + normInv);
+    const rec = {
+      tsStr: tsStr,
+      dir: dir,
+      sym: sym,
+      mkt: String(r.mkt || 'Крипто'),
+      price: parseHistoryNumV19_(r.price, false),
+      poiLabel: String(r.poiLabel || ''),
+      retracePct: parseHistoryNumV19_(r.retracePct, true),
+      impBoundsStr: impBoundsStr,
+      invStr: String(r.invStr || ''),
+      invPrefix: invPrefix,
+      eff: parseHistoryNumV19_(r.eff, false),
+      volStr: String(r.volStr || '')
+    };
+    if (!byKey[key] || (nb && rec.tsStr < byKey[key].tsStr)) {
+      byKey[key] = rec;
     }
   };
   (existingRecords || []).forEach(add);

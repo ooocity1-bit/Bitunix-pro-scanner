@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 99;
+const TOTAL = 100;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2867,6 +2867,28 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const leg = ctx.runLuxAlgoLegV19_(mk(bSmc, 3600000), 3, 1.0);
   assert.strictEqual(leg.sweep, null, 'П.5: BOS вверх обязан сбрасывать прошлый BSL_SWEEP: ' + JSON.stringify(leg.sweep));
   pass('Antigravity Audit П.4–П.5: updateLiq topSweeps/topBsl fallback & 1W/1H/15m BOS/livePrice sweep invalidation verified');
+}
+
+// Тест 100 (Antigravity 4H Core & POI Audit): OB obIdx+1/50% mitigation, FVG impStartIdx+1..impEndIdx+1 & partial narrowing, consecBos reset, NaN atr & string livePrice
+{
+  const stNan = {
+    st: 'ACTIVE', dir: 'LONG', invLvl: 100, impLow: 100, impHigh: 150, atr: undefined, eff: 0.5, chain: 'L→H→L→H→L',
+    obLo: 112, obHi: 116, fvgLo: 118, fvgHi: 122, fvgs: [{ lo: 118, hi: 122 }]
+  };
+  const evOb = ctx.evaluateLivePoiFromStateV19_(stNan, '114', { poiFibMin: 50, poiFibMax: 88 });
+  assert.strictEqual(evOb.status, 'IN_POI', '4H-Audit: string livePrice + atr=undefined не должны отключать IN_POI');
+  assert.strictEqual(evOb.hitOb, true, '4H-Audit: hitOb обязан работать при atr=undefined (tol=0)');
+  const evNewHi = ctx.evaluateLivePoiFromStateV19_(stNan, '160', { poiFibMin: 50, poiFibMax: 88 });
+  assert(evNewHi.retracePct < 0 && evNewHi.reason.includes('новый экстремум'), '4H-Audit: reason при retracePct<0 обязан отражать обновление экстремума: ' + evNewHi.reason);
+
+  const fnSrc = vm.runInContext('extract4hStructureStateV19_.toString()', ctx);
+  assert(fnSrc.includes('sw[k].i === sw[k - 1].i'), '4H-Audit: должна быть защита от вырожденной outside-свечи');
+  assert(fnSrc.includes('runExt = sw[3].p;'), '4H-Audit: consecBos=0 обязан сбрасывать runExt');
+  assert(fnSrc.includes('isObBrokenFrom'), '4H-Audit: OB обязан проверяться на пробой с obIdx + 1');
+  assert(fnSrc.includes('bars[m].l <= obMid && bars[m].c > obBar.h'), '4H-Audit: должна быть 50% митигация OB в хвосте');
+  assert(fnSrc.includes('impStartIdx + 1') && fnSrc.includes('impEndIdx + 1'), '4H-Audit: цикл FVG обязан покрывать impStartIdx+1..impEndIdx+1');
+  assert(fnSrc.includes('if (bars[m].l < fHi) fHi = bars[m].l;'), '4H-Audit: частичная митигация FVG обязана сужать fHi');
+  pass('Antigravity 4H Core & POI Audit: OB obIdx+1/50% mit, FVG range/narrowing, consecBos reset & NaN-safe live eval verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

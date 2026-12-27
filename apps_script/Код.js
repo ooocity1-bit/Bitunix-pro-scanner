@@ -988,6 +988,9 @@ function extract4hStructureStateV19_(bars, cfg) {
   // 3. Жёсткий Anti-Chop (по локальному ATR плеча, устойчив к спайкам в хвосте)
   let totalPath = 0;
   for (let k = 1; k < sw.length; k++) {
+    if (sw[k].i === sw[k - 1].i) {
+      return { st: 'CHOP', dir: dir, reason: 'Вырожденный свинг на одной outside-свече', chain: chainStr, eff: 0 };
+    }
     const legSz = Math.abs(sw[k].p - sw[k - 1].p);
     if (legSz < 1.5 * segAtr(sw[k - 1].i, sw[k].i)) {
       return { st: 'CHOP', dir: dir, reason: 'Мелкий свинг < 1.5×ATR (шум/запил)', chain: chainStr, eff: 0 };
@@ -1058,6 +1061,8 @@ function extract4hStructureStateV19_(bars, cfg) {
           if (consecBos >= 2) bosConfirmed = true;
         } else {
           consecBos = 0;
+          runExt = sw[3].p;
+          impEndIdx = sw[4].i + 1;
         }
       } else {
         if (dir === 'LONG' && bars[k].c > runExt) { runExt = Math.max(runExt, bars[k].h); impEndIdx = k; }
@@ -1099,44 +1104,76 @@ function extract4hStructureStateV19_(bars, cfg) {
   }
 
   const impRange = impHigh - impLow;
-  if (impRange < 2.0 * atr) {
+  const impAtr = segAtr(impStartIdx, impEndIdx);
+  if (impRange < 2.0 * impAtr) {
+    if (!isFreshImpulse) {
+      return {
+        st: 'WAIT_BOS',
+        dir: dir,
+        eff: Number(eff.toFixed(2)),
+        chain: chainStr,
+        invLvl: invLvl,
+        sw4t: sw[4].t,
+        impBoundsStr: fmtPriceV19_(sw[2].p) + ' → ' + fmtPriceV19_(sw[3].p)
+      };
+    }
     return { st: 'CHOP', dir: dir, reason: 'Слабый импульс < 2.0×ATR', chain: chainStr, eff: Number(eff.toFixed(2)) };
   }
 
-  // 5B. Истинный немитигированный 4H Order Block у основания импульса
+  // 5B. Истинный немитигированный 4H Order Block у основания импульса (проверка пробоя с obIdx+1, fallback на sweep-свечу и учёт 50% митигации в хвосте)
+  const isObBrokenFrom = (cand, cIdx) => {
+    for (let m = cIdx + 1; m < bars.length; m++) {
+      if (dir === 'LONG' && bars[m].l < cand.l) return true;
+      if (dir === 'SHORT' && bars[m].h > cand.h) return true;
+    }
+    return false;
+  };
   let obBar = null;
+  let obIdx = -1;
   for (let k = impStartIdx; k >= Math.max(0, impStartIdx - 3); k--) {
-    if (dir === 'LONG' && bars[k].c < bars[k].o) { obBar = bars[k]; break; }
-    if (dir === 'SHORT' && bars[k].c > bars[k].o) { obBar = bars[k]; break; }
+    if ((dir === 'LONG' && bars[k].c < bars[k].o) || (dir === 'SHORT' && bars[k].c > bars[k].o)) {
+      if (!isObBrokenFrom(bars[k], k)) { obBar = bars[k]; obIdx = k; break; }
+    }
   }
   if (!obBar && impStartIdx + 1 < bars.length) {
     const b1 = bars[impStartIdx + 1];
-    if ((dir === 'LONG' && b1.c < b1.o) || (dir === 'SHORT' && b1.c > b1.o)) obBar = b1;
+    const nearBase = (dir === 'LONG') ? (b1.l <= impLow + 0.5 * impAtr) : (b1.h >= impHigh - 0.5 * impAtr);
+    if (nearBase && ((dir === 'LONG' && b1.c < b1.o) || (dir === 'SHORT' && b1.c > b1.o)) && !isObBrokenFrom(b1, impStartIdx + 1)) {
+      obBar = b1; obIdx = impStartIdx + 1;
+    }
+  }
+  if (!obBar && impStartIdx >= 0 && impStartIdx < bars.length && !isObBrokenFrom(bars[impStartIdx], impStartIdx)) {
+    obBar = bars[impStartIdx]; obIdx = impStartIdx;
   }
   if (obBar) {
+    const obMid = (obBar.l + obBar.h) * 0.5;
     for (let m = impEndIdx + 1; m < bars.length; m++) {
-      if (dir === 'LONG' && bars[m].l < obBar.l) { obBar = null; break; }
-      if (dir === 'SHORT' && bars[m].h > obBar.h) { obBar = null; break; }
+      if (dir === 'LONG' && (bars[m].l < obBar.l || (bars[m].l <= obMid && bars[m].c > obBar.h))) { obBar = null; break; }
+      if (dir === 'SHORT' && (bars[m].h > obBar.h || (bars[m].h >= obMid && bars[m].c < obBar.l))) { obBar = null; break; }
     }
   }
 
-  // 5C. Немитигированные 4H FVG внутри импульса (S2-06: храним массив, чтобы верхний FVG не затирал глубокий)
+  // 5C. Немитигированные 4H FVG внутри импульса (impStartIdx+1..impEndIdx+1, клиппинг в импульс и сужение остатка при частичной митигации)
   const activeFvgs = [];
-  for (let k = Math.max(2, impStartIdx + 2); k <= Math.min(bars.length - 1, impEndIdx); k++) {
+  for (let k = Math.max(2, impStartIdx + 1); k <= Math.min(bars.length - 1, impEndIdx + 1); k++) {
     if (dir === 'LONG' && bars[k].l > bars[k - 2].h) {
-      const fLo = bars[k - 2].h, fHi = bars[k].l;
+      let fLo = Math.max(bars[k - 2].h, impLow), fHi = Math.min(bars[k].l, impHigh);
+      if (!(fHi > fLo)) continue;
       let mitigated = false;
       for (let m = k + 1; m < bars.length; m++) {
         if (bars[m].l <= fLo) { mitigated = true; break; }
+        if (bars[m].l < fHi) fHi = bars[m].l;
       }
-      if (!mitigated) activeFvgs.push({ lo: fLo, hi: fHi });
+      if (!mitigated && fHi > fLo) activeFvgs.push({ lo: fLo, hi: fHi });
     } else if (dir === 'SHORT' && bars[k].h < bars[k - 2].l) {
-      const fLo = bars[k].h, fHi = bars[k - 2].l;
+      let fLo = Math.max(bars[k].h, impLow), fHi = Math.min(bars[k - 2].l, impHigh);
+      if (!(fHi > fLo)) continue;
       let mitigated = false;
       for (let m = k + 1; m < bars.length; m++) {
         if (bars[m].h >= fHi) { mitigated = true; break; }
+        if (bars[m].h > fLo) fLo = bars[m].h;
       }
-      if (!mitigated) activeFvgs.push({ lo: fLo, hi: fHi });
+      if (!mitigated && fHi > fLo) activeFvgs.push({ lo: fLo, hi: fHi });
     }
   }
   const fibMin = cfg.poiFibMin || 50;
@@ -1239,7 +1276,8 @@ function extract4hStructureStateV19_(bars, cfg) {
 function evaluateLivePoiFromStateV19_(state, livePrice, cfg) {
   cfg = cfg || {};
   if (!state) return { status: 'NO_DATA', reason: 'Мало 4H свечей' };
-  if (!(isFinite(Number(livePrice)) && Number(livePrice) > 0)) {
+  livePrice = Number(livePrice);
+  if (!(isFinite(livePrice) && livePrice > 0)) {
     return { status: 'NO_DATA', reason: 'Невалидная livePrice' };
   }
   if (state.st !== 'ACTIVE' && state.st !== 'WAIT_BOS') {
@@ -1285,7 +1323,8 @@ function evaluateLivePoiFromStateV19_(state, livePrice, cfg) {
     return { status: 'BROKEN', dir: dir, reason: 'Цена пробила инвалидацию ' + fmtPriceV19_(invLvl), chain: state.chain, eff: state.eff, invLvl: invLvl };
   }
 
-  const impLow = state.impLow, impHigh = state.impHigh, impRange = impHigh - impLow, atr = state.atr;
+  const impLow = state.impLow, impHigh = state.impHigh, impRange = impHigh - impLow;
+  const atr = (isFinite(Number(state.atr)) && Number(state.atr) > 0) ? Number(state.atr) : 0;
   if (!(isFinite(impRange) && impRange > 0)) {
     return { status: 'NO_DATA', dir: dir, reason: 'Нулевой диапазон импульса', chain: state.chain, eff: state.eff || 0, invLvl: invLvl };
   }
@@ -1377,7 +1416,7 @@ function evaluateLivePoiFromStateV19_(state, livePrice, cfg) {
     hitOte: hitOte,
     hitOb: hitOb,
     hitFvg: hitFvg,
-    reason: poiTags.length ? ('В зоне POI: ' + poiLabelStr) : ('Чистая 4H структура, ждём откат в POI (' + fibMin + '–' + fibMax + '%)')
+    reason: poiTags.length ? ('В зоне POI: ' + poiLabelStr) : (retracePct < 0 ? ('Чистая 4H структура, ' + poiLabelStr.toLowerCase() + ' — ждём откат в POI (' + fibMin + '–' + fibMax + '%)') : ('Чистая 4H структура, ждём откат в POI (' + fibMin + '–' + fibMax + '%)'))
   };
 }
 

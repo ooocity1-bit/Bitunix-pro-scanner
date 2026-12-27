@@ -2698,9 +2698,9 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(hitSsl.sslHit, true, 'При distPct=0.3% sslHit обязан быть true');
   assert.strictEqual(hitSsl.bslHit, false, 'При distPct=23.7% bslHit обязан быть false');
   assert.strictEqual(hitSsl.expBg, '#FFFFFF', 'Фон всей строки целей обязан оставаться белым #FFFFFF');
-  assert(hitSsl.exp.includes('🎯 ↓ SSL') && hitSsl.exp.includes('ДОСТИГНУТА'), 'Текст SSL должен помечаться ДОСТИГНУТА: ' + hitSsl.exp);
+  assert(hitSsl.exp.includes('🎯 ↓ Цель снизу (SSL)') && hitSsl.exp.includes('ДОСТИГНУТА'), 'Текст SSL должен помечаться ДОСТИГНУТА: ' + hitSsl.exp);
   assert.strictEqual(hitSsl.expSpans.length, 1, 'Должен быть 1 RichText-спан только на достигнутую SSL цель');
-  assert(hitSsl.exp.slice(hitSsl.expSpans[0].start, hitSsl.expSpans[0].end).includes('↓ SSL'), 'Спан обязан покрывать именно SSL сегмент');
+  assert(hitSsl.exp.slice(hitSsl.expSpans[0].start, hitSsl.expSpans[0].end).includes('↓ Цель снизу (SSL)'), 'Спан обязан покрывать именно SSL сегмент');
 
   const sweptBslFresh = ctx.formatLiquidityCardRowV19_({
     ok: true, tf: '1d', lookbackBars: 5, swept: true,

@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 92;
+const TOTAL = 94;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2642,6 +2642,50 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(src.includes('deferRender: (Date.now() - t0) > 260000'), 'run4hPoiScanV19_ должен передавать deferRender при t0 > 260с');
   assert(src.includes("const PENDING_KEY = 'PENDING_HISTORY_RECS_V19'"), 'appendAndRenderHistoryV19_ должен буферизовать отложенные записи');
   pass('Perf-audit: 3300s ext-vol TTL, batched setFontSizes & deferRender history buffer verified');
+}
+
+// Тест 93 (UI-contract audit — Код.js): NONE(undefined%), w1 RANGE -> htfDir, -0.0% SSL, micro-price 4 sig figs, fail-closed /kline
+{
+  const mkRow = (tf, label, extra) => Object.assign({
+    tf, label, dir: 'NONE', biasDir: 'NONE', isRange: false, inPoi: false, inOte: false,
+    hasDisp: false, hasFvg: false, subDir: 'NONE', zone: '—', status: 'NO_DATA'
+  }, extra || {});
+  const byTf = {
+    '1w': mkRow('1w', '1W', { dir: 'RANGE', biasDir: 'LONG', isRange: true, boxLo: 90, boxHi: 110, rangePosPct: 50, rangeScore: 4, boxAge: 5 }),
+    '1d': mkRow('1d', '1D', { dir: 'NONE' }), // retracePct намеренно отсутствует (как при NO_DATA/CHOP)
+    '4h': mkRow('4h', '4H', { dir: 'LONG', biasDir: 'LONG', retracePct: 40, zone: 'Premium', strongLvl: 95, weakLvl: 105, fibMin: 50, fibMax: 85 }),
+    '1h': mkRow('1h', '1H', { dir: 'LONG', biasDir: 'LONG', retracePct: 30 }),
+    '15m': mkRow('15m', '15m', { dir: 'LONG', biasDir: 'LONG', retracePct: 20 })
+  };
+  const pop = ctx.populateMtfRolesAndRoomV19_(byTf, 101, 'TESTUSDT');
+  assert(!pop.shortCtx.includes('undefined'), 'shortCtx не должен содержать undefined: ' + pop.shortCtx);
+  assert(!byTf['4h'].role.includes('Синхрон с 1D'), 'При 1D=NONE не должно быть ложного Синхрон с 1D: ' + byTf['4h'].role);
+  assert(!byTf['4h'].roleHuman.includes('совпадает с днём'), 'При 1D=NONE не должно быть ложного совпадает с днём: ' + byTf['4h'].roleHuman);
+  assert.strictEqual(pop.htfDir, 'NONE', 'При 1D=NONE и 1W=RANGE htfDir обязан быть NONE, а не ' + pop.htfDir);
+  // -0.0% в ликвидности SSL
+  const liqRow = ctx.formatLiquidityCardRowV19_({ ok: true, tf: '1d', swept: false, nearestBsl: { lvl: 105, distPct: 4.0, kind: 'EQH' }, nearestSsl: { lvl: 100.98, distPct: 0.02, kind: 'EQL' } }, '1D');
+  assert(!liqRow.exp.includes('-0.0%') && !liqRow.shortTargets.includes('-0.0%') && liqRow.exp.includes('(0.0%, EQL)'), 'Ликвидность не должна выводить -0.0%: ' + liqRow.exp);
+  // Микро-цена 0.00000604 -> 4 значащие цифры и fmtZoneWithDistV19_ при alreadyInside=false
+  assert(ctx.fmtPriceV19_(0.00000604).includes('604'), 'fmtPriceV19_(0.00000604) обязан сохранять 4 значащие цифры: ' + ctx.fmtPriceV19_(0.00000604));
+  assert.strictEqual(ctx.fmtZoneWithDistV19_('0.00000590 – 0.00000600', 0.00000598, false), 'на границе (0.0%)', 'При alreadyInside=false не должно возвращаться цена внутри');
+  // fail-closed /kline и запрет кэширования пустых 4H баров
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
+  assert(src.includes('if (scannedOk === 0 && liveInfo.count > 0)'), 'run4hPoiScanV19_ обязан завершаться fail-closed при scannedOk===0');
+  assert(src.includes('if (h4Bars.length >= 20)'), 'runManualCheckV19_ не должен кэшировать пустые/битые /kline на 15 мин');
+  pass('UI-contract audit (Код.js): zero undefined/-0.0%, w1 RANGE htfDir, micro-price precision & fail-closed /kline verified');
+}
+
+// Тест 94 (UI-contract audit — Sidebar.html): защита от dblclick, гонок loadData/refresh/bucket, fmtChg, $— и #dLink
+{
+  const sb = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Sidebar.html'), 'utf8');
+  assert(sb.includes('inFlightSyncKey:') && sb.includes('syncKey === state.inFlightSyncKey'), 'Sidebar должен блокировать дубль RPC при dblclick/Enter');
+  assert(sb.includes('inFlightBucket:') && sb.includes('if (state.inFlightBucket)'), 'applyData обязан учитывать inFlightBucket');
+  assert(sb.includes('function fmtChg(v)'), 'Sidebar обязан форматировать % через fmtChg с защитой от -0.00% и NaN');
+  assert(sb.includes("volStr === '—' ? '—' : ('$' + volStr)"), 'Sidebar не должен выводить $— при пустом объёме');
+  assert(sb.includes("dLink.removeAttribute('href')"), 'При пустом списке #dLink обязан отключаться');
+  assert(sb.includes('if (reqSeq !== state.refreshReqSeq || state.refreshInFlight) return;'), 'loadData обязан проверяться по refreshReqSeq');
+  assert(sb.includes('if (s.aborted)'), 'refreshAllData обязан показывать предупреждение при aborted-скане');
+  pass('UI-contract audit (Sidebar.html): dblclick dedup, race guards, fmtChg, $— & empty #dLink verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

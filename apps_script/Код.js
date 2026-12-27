@@ -104,7 +104,7 @@ function fmtPriceV19_(p) {
   if (n >= 100) return n.toFixed(2);
   if (n >= 1) return n.toFixed(3);
   if (n >= 0.01) return n.toFixed(5);
-  if (n >= 1e-6) return n.toFixed(7);
+  if (n >= 1e-4) return n.toFixed(7);
   const dec = Math.min(12, Math.max(8, Math.ceil(-Math.log10(n)) + 3));
   return n.toFixed(dec);
 }
@@ -2268,7 +2268,8 @@ function fmtZoneWithDistV19_(baseStr, livePrice, alreadyInside) {
   if (!(isFinite(lp) && lp > 0)) return '';
   const rng = parseZoneRangeV19_(baseStr);
   if (!rng) return '';
-  if (alreadyInside || (lp >= rng.lo && lp <= rng.hi)) return 'цена внутри';
+  if (alreadyInside) return 'цена внутри';
+  if (lp >= rng.lo && lp <= rng.hi) return (alreadyInside === false) ? 'на границе (0.0%)' : 'цена внутри';
   const distLo = Math.abs(rng.lo - lp);
   const distHi = Math.abs(rng.hi - lp);
   const edge = distLo <= distHi ? rng.lo : rng.hi;
@@ -2432,7 +2433,8 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
   if (!w1 || !d1 || !h4 || !h1 || !m15) return null;
   const sym = labelSym ? String(labelSym).toUpperCase() : 'BTC';
   const d1IsRange = Boolean(d1.isRange);
-  const htfDir = d1IsRange ? 'RANGE' : ((d1.dir !== 'NONE') ? d1.dir : w1.dir);
+  const w1TrendDir = (w1.dir === 'LONG' || w1.dir === 'SHORT') ? w1.dir : 'NONE';
+  const htfDir = d1IsRange ? 'RANGE' : ((d1.dir !== 'NONE') ? d1.dir : w1TrendDir);
   let inHtfPoi = (!d1IsRange) && Boolean(d1.inPoi || h4.inPoi);
   const qTag = (r) => (r.hasDisp && r.hasFvg) ? ' · 🔥 Disp+FVG' : (r.hasDisp ? ' · Disp (без FVG)' : (r.hasFvg ? ' · FVG (без Disp)' : ' · ⚠️ слабый слом'));
 
@@ -2492,6 +2494,8 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
     h4SubFakeBos = true;
     h4.roleTone = 'warn';
     h4.role = '✅ Swing синхрон с 1D · ⚠️ Int 4H = коррекция (' + h4.subDir + ')' + qTag(h4);
+  } else if (d1.dir === 'NONE') {
+    h4.role = (h4.inPoi ? '⚪ 4H в POI (1D без тренда)' : ('⚪ 4H ' + h4.dir + ' (1D без тренда · ' + h4.zone + ' ' + h4.retracePct + '%)')) + qTag(h4);
   } else {
     h4.role = (h4.inPoi
       ? (h4.inOte ? '✅ Синхрон с 1D (ЦЕНА В 4H OTE 62–82%)' : '✅ Синхрон с 1D (ЦЕНА В 4H OB/FVG 45–92%)')
@@ -2575,8 +2579,9 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
     masterBg = '#FEF3C7'; masterFc = '#92400E';
   }
 
-  const d1Short = d1IsRange ? ('БОКОВИК[' + fmtPriceV19_(d1.boxLo) + '–' + fmtPriceV19_(d1.boxHi) + ']') : (d1.dir + '(' + d1.retracePct + '%)');
-  const h4Short = h4.isRange ? 'БОКОВИК' : (h4FakeBos ? 'FAKE BOS' : (h4.dir + '(' + h4.retracePct + '%)'));
+  const fmtShortRet = (r) => (r && r.retracePct != null && isFinite(Number(r.retracePct))) ? (r.dir + '(' + r.retracePct + '%)') : (r ? r.dir : 'NONE');
+  const d1Short = d1IsRange ? ('БОКОВИК[' + fmtPriceV19_(d1.boxLo) + '–' + fmtPriceV19_(d1.boxHi) + ']') : fmtShortRet(d1);
+  const h4Short = h4.isRange ? 'БОКОВИК' : (h4FakeBos ? 'FAKE BOS' : fmtShortRet(h4));
   const shortCtx = sym + ' LuxAlgo: 1D ' + d1Short + ' · 4H ' + h4Short;
   const freshBosTfs = [w1, d1, h4, h1, m15].filter(r => r.isFreshBos);
   const freshBosBadge = freshBosTfs.length
@@ -2639,6 +2644,10 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
   } else if (h4SubFakeBos) {
     h4.ctRoom = roomH4;
     h4.roleHuman = withRoom('⚠️ 4H по дню, но внутри коррекция (' + h4.retracePct + '%)', roomH4);
+  } else if (d1.dir === 'NONE') {
+    h4.ctRoom = (roomH4 && roomH4.state !== 'NONE') ? roomH4 : null;
+    const h4Head = h4.inPoi ? '⚪ 1D без тренда · 4H в зоне отката' : ('⚪ 1D без тренда · 4H ' + dirWordRu(h4.dir) + ' (откат ' + h4.retracePct + '%)');
+    h4.roleHuman = withRoom(h4Head, roomH4);
   } else {
     h4.ctRoom = (roomH4 && roomH4.state !== 'NONE') ? roomH4 : null;
     const h4Head = h4.inPoi ? '✅ 4H совпадает с днём — цена в зоне отката!' : ('✅ 4H совпадает с днём (откат ' + h4.retracePct + '%)');
@@ -3188,16 +3197,21 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
     }
   }
 
-  const fmtDist = (x) => (x && x.distPct !== null && x.distPct !== undefined && x.distPct !== '' && isFinite(Number(x.distPct))) ? (Number(x.distPct).toFixed(1) + '%') : '—';
+  const fmtSignedDist = (x, sign) => {
+    if (!(x && x.distPct !== null && x.distPct !== undefined && x.distPct !== '' && isFinite(Number(x.distPct)))) return sign + '—';
+    const d = Math.abs(Number(x.distPct));
+    if (d < 0.05) return '0.0%';
+    return sign + d.toFixed(1) + '%';
+  };
   const bslStr = liq.nearestBsl
-    ? ('↑ BSL ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (+' + fmtDist(liq.nearestBsl) + ', ' + liq.nearestBsl.kind + ')')
+    ? ('↑ BSL ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (' + fmtSignedDist(liq.nearestBsl, '+') + ', ' + liq.nearestBsl.kind + ')')
     : '↑ BSL нет';
   const sslStr = liq.nearestSsl
-    ? ('↓ SSL ' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (-' + fmtDist(liq.nearestSsl) + ', ' + liq.nearestSsl.kind + ')')
+    ? ('↓ SSL ' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (' + fmtSignedDist(liq.nearestSsl, '-') + ', ' + liq.nearestSsl.kind + ')')
     : '↓ SSL нет';
   const exp = 'Ближ. цели (магниты): ' + bslStr + ' · ' + sslStr;
-  const shortTargets = (liq.nearestBsl ? ('↑' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (+' + fmtDist(liq.nearestBsl) + ')') : '↑—') +
-    ' | ' + (liq.nearestSsl ? ('↓' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (-' + fmtDist(liq.nearestSsl) + ')') : '↓—');
+  const shortTargets = (liq.nearestBsl ? ('↑' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (' + fmtSignedDist(liq.nearestBsl, '+') + ')') : '↑—') +
+    ' | ' + (liq.nearestSsl ? ('↓' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (' + fmtSignedDist(liq.nearestSsl, '-') + ')') : '↓—');
 
   return { param: param, val: val, valBg: valBg, valFc: valFc, exp: exp, shortTargets: shortTargets };
 }
@@ -3334,9 +3348,10 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   const mainVerdict = mtf.masterHuman || mtf.masterBadge || '—';
   const ltfVerdict = (mtf.ltfHuman || mtf.ltfBadge || '—') + (mtf.freshBosBadge ? (' | ' + mtf.freshBosBadge) : '');
 
+  const chg24Clean = Math.abs(Number(chg24 || 0)) < 0.005 ? 0 : Number(chg24 || 0);
   const rows = [
     ['₿ BTCUSDT — ПОНЯТНАЯ КАРТИНА ПО ТАЙМФРЕЙМАМ (1W → 15m) И ЗОНЫ 4H (' + VERSION_V19 + ')', '', '', '', '', '', ''],
-    ['Обновлено: ' + nowStr + ' (' + sec + 'с) | Цена LIVE: ' + fmtPriceV19_(price) + ' (' + (chg24 >= 0 ? '+' : '') + Number(chg24 || 0).toFixed(2) + '%) | Объём 24ч (7 бирж): ' + fmtVolV19_(vol7), '', '', '', '', '', ''],
+    ['Обновлено: ' + nowStr + ' (' + sec + 'с) | Цена LIVE: ' + fmtPriceV19_(price) + ' (' + (chg24Clean >= 0 ? '+' : '') + chg24Clean.toFixed(2) + '%) | Объём 24ч (7 бирж): ' + fmtVolV19_(vol7), '', '', '', '', '', ''],
     ['ГЛАВНЫЙ ИТОГ ПО BTC (СТАРШИЕ ТФ)', '', '', 'ЧТО ДЕЛАЮТ МЛАДШИЕ ТФ (1H / 15m)', '', '', ''],
     [mainVerdict, '', '', ltfVerdict, '', '', ''],
     ['📊 КАРТИНА ПО ВСЕМ ТАЙМФРЕЙМАМ BTCUSDT (ОТ НЕДЕЛИ К 15 МИНУТАМ)', '', '', '', '', '', ''],
@@ -3828,6 +3843,11 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const sorter = (a, b) => (b.poiCount - a.poiCount) || (b.eff - a.eff) || (b.totalVol24 - a.totalVol24);
   longPoi.sort(sorter);
   shortPoi.sort(sorter);
+  if (scannedOk === 0 && liveInfo.count > 0) {
+    const abortSec = ((Date.now() - t0) / 1000).toFixed(1);
+    Logger.log('run4hPoiScanV19_ fail-closed: 0/' + liveInfo.count + ' 4H klines fetched — preserving existing tabs');
+    return { aborted: true, error: 'Bitunix /kline недоступен (0/' + liveInfo.count + ') — прежние списки сохранены', longCount: 0, shortCount: 0, scanned: 0, liveCount: liveInfo.count, listed: listInfo.listed.length, delisted: listInfo.delisted.length, sec: abortSec };
+  }
   const pipeSorter = (a, b) => ((b.eff || 0) - (a.eff || 0)) || ((b.totalVol24 || 0) - (a.totalVol24 || 0));
   waitPoiItems.sort(pipeSorter);
   waitBosItems.sort(pipeSorter);
@@ -3869,7 +3889,7 @@ function buildPoiEmailPayloadV19_(fresh, nowStr, btcCtxText, sheetUrl) {
   if (!fresh || !fresh.length) return null;
   const subj = '🧭 4H POI (' + fresh.length + '): ' + fresh.slice(0, 4).map(x => (x.dir === 'LONG' ? '🟢' : '🔴') + x.sym).join(', ') + (fresh.length > 4 ? ' +' + (fresh.length - 4) : '');
   const lines = fresh.map(x =>
-    (x.dir === 'LONG' ? '🟢 LONG ' : '🔴 SHORT ') + x.sym + ' | Цена: ' + x.price +
+    (x.dir === 'LONG' ? '🟢 LONG ' : '🔴 SHORT ') + x.sym + ' | Цена: ' + fmtPriceV19_(x.price) +
     ' | POI: ' + x.poiLabel + ' | Инвалидация: ' + fmtPriceV19_(x.invLvl) + ' (' + x.distInvPct + '%)' +
     ' | Чистота: ' + x.eff + ' | Объём 24ч: ' + fmtVolV19_(x.totalVol24) +
     ' | https://www.bitunix.com/contract-trade/' + encodeURIComponent(x.sym)
@@ -4423,7 +4443,8 @@ function buildManualCardDataV19_(sym, dir, tickInfo, barsByTf, cfg, extMap, btcC
     if (d1DirectRoom && d1DirectRoom.shortText) statusExp += ' · ' + d1DirectRoom.shortText;
   }
 
-  const priceLine = fmtPriceV19_(livePrice) + '  (' + (chgPct >= 0 ? '+' : '') + chgPct.toFixed(2) + '%)';
+  const chgPctClean = Math.abs(chgPct) < 0.005 ? 0 : chgPct;
+  const priceLine = fmtPriceV19_(livePrice) + '  (' + (chgPctClean >= 0 ? '+' : '') + chgPctClean.toFixed(2) + '%)';
   const volExp = hasExtVol
     ? ('Объём за 24ч (7 бирж): ' + fmtVolV19_(totalVol24) + (bv24 > 0 ? (' (Bitunix: ' + fmtVolV19_(bv24) + ')') : ''))
     : ('Объём за 24ч (Bitunix, кэш 7 бирж устарел): ' + fmtVolV19_(bv24));
@@ -4722,12 +4743,14 @@ function runManualCheckV19_(ss, sh, silent, override) {
       try { PropertiesService.getScriptProperties().setProperty('BTC_MTF_SHORT_CTX_V19', btcCtxText); } catch (pe) {}
     }
 
-    try {
-      const next15m = (Math.floor(nowMs / 900000) + 1) * 900000;
-      const secLeft15m = Math.max(60, Math.min(900, Math.ceil((next15m - Date.now()) / 1000) + 10));
-      const snapStr = JSON.stringify({ h4State: h4State, mtf: mtf, utcRef: utcRefManual, cachedPrice: livePrice });
-      if (snapStr.length < 95000) CacheService.getScriptCache().put(cacheKey, snapStr, secLeft15m);
-    } catch (ce) {}
+    if (h4Bars.length >= 20) {
+      try {
+        const next15m = (Math.floor(nowMs / 900000) + 1) * 900000;
+        const secLeft15m = Math.max(60, Math.min(900, Math.ceil((next15m - Date.now()) / 1000) + 10));
+        const snapStr = JSON.stringify({ h4State: h4State, mtf: mtf, utcRef: utcRefManual, cachedPrice: livePrice });
+        if (snapStr.length < 95000) CacheService.getScriptCache().put(cacheKey, snapStr, secLeft15m);
+      } catch (ce) {}
+    }
   }
 
   if (!(livePrice > 0)) {

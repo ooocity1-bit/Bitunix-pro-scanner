@@ -595,12 +595,14 @@
       autoSync: true,
       debounceTimer: null,
       lastSyncedKey: '',
+      inFlightSyncKey: '',
       syncInFlight: false,
       pendingSync: null,
       syncReqSeq: 0,
       initialized: false,
       bucketReqSeq: 0,
       bucketInFlight: false,
+      inFlightBucket: null,
       pendingBuckets: [],
       bucketConfirmed: {},
       livePricesOk: true,
@@ -618,9 +620,15 @@
       if (n >= 100) return n.toFixed(2);
       if (n >= 1) return n.toFixed(3);
       if (n >= 0.01) return n.toFixed(5);
-      if (n >= 1e-6) return n.toFixed(7);
+      if (n >= 1e-4) return n.toFixed(7);
       const dec = Math.min(12, Math.max(8, Math.ceil(-Math.log10(n)) + 3));
       return n.toFixed(dec);
+    }
+
+    function fmtChg(v) {
+      const raw = Number(v);
+      const n = isFinite(raw) ? (Math.abs(raw) < 0.005 ? 0 : raw) : 0;
+      return { val: n, text: (n > 0 ? '+' : '') + n.toFixed(2) + '%', cls: n > 0 ? 'pos' : (n < 0 ? 'neg' : '') };
     }
 
     function fmtVol(v) {
@@ -753,6 +761,10 @@
         });
       }
       state.bucketConfirmed = Object.assign({}, state.buckets);
+      if (state.inFlightBucket) {
+        if (state.inFlightBucket.target === 'none') delete state.buckets[state.inFlightBucket.sym];
+        else state.buckets[state.inFlightBucket.sym] = state.inFlightBucket.target;
+      }
       state.pendingBuckets.forEach(p => {
         if (p.target === 'none') delete state.buckets[p.sym];
         else state.buckets[p.sym] = p.target;
@@ -965,8 +977,9 @@
           tagHtml += '<span class="mini-tag usr">МОЙ</span>';
         }
 
-        const chgVal = Number(item.chg || 0);
-        const chgStr = (chgVal > 0 ? '+' : '') + chgVal.toFixed(2) + '%';
+        const chgObj = fmtChg(item.chg);
+        const chgVal = chgObj.val;
+        const chgStr = chgObj.text;
         const chgCls = chgVal > 0 ? 'chg-cell pos' : (chgVal < 0 ? 'chg-cell neg' : 'chg-cell');
 
         const safeSym = escHtml(item.sym);
@@ -1029,13 +1042,18 @@
         dVol.textContent = 'Объём: —';
         dPoi.style.display = 'none';
         dCheckBtn.disabled = true;
+        if (dLink.removeAttribute) dLink.removeAttribute('href'); else dLink.href = '';
+        dLink.style.pointerEvents = 'none';
+        dLink.style.opacity = '0.4';
         mLong.classList.remove('on');
         mShort.classList.remove('on');
         mWatch.classList.remove('on');
         return;
       }
 
-      dCheckBtn.disabled = false;
+      dCheckBtn.disabled = state.syncInFlight;
+      dLink.style.pointerEvents = '';
+      dLink.style.opacity = '';
       dSym.textContent = item.sym;
       const meta = state.poiMeta[item.sym];
       const wbInfo = state.waitBosMap[item.sym];
@@ -1070,10 +1088,11 @@
       }
 
       dPrice.textContent = fmtPrice(item.price);
-      const chgVal = Number(item.chg || 0);
-      dChg.textContent = (chgVal > 0 ? '+' : '') + chgVal.toFixed(2) + '%';
-      dChg.className = 'detail-chg' + (chgVal > 0 ? ' pos' : (chgVal < 0 ? ' neg' : ''));
-      dVol.textContent = 'Объём 7б: $' + fmtVol(item.vol);
+      const chgObj = fmtChg(item.chg);
+      dChg.textContent = chgObj.text;
+      dChg.className = 'detail-chg' + (chgObj.cls ? (' ' + chgObj.cls) : '');
+      const volStr = fmtVol(item.vol);
+      dVol.textContent = 'Объём 7б: ' + (volStr === '—' ? '—' : ('$' + volStr));
       dMarket.textContent = '● Bitunix OPEN · ' + (item.mkt || 'Крипто');
       dLink.href = 'https://www.bitunix.com/contract-trade/' + encodeURIComponent(item.sym);
 
@@ -1144,6 +1163,9 @@
       }
       const dirHint = (overrideDir !== undefined) ? overrideDir : getDirHintForSym(sym);
       const syncKey = sym + '|' + dirHint;
+      if (state.syncInFlight && syncKey === state.inFlightSyncKey) {
+        return;
+      }
       if (!force && !state.syncInFlight && syncKey === state.lastSyncedKey) {
         setStatus('Готово: ' + sym, 'ok');
         return;
@@ -1154,11 +1176,16 @@
         return;
       }
       state.syncInFlight = true;
+      state.inFlightSyncKey = syncKey;
+      const checkBtn = document.getElementById('dCheckBtn');
+      if (checkBtn) checkBtn.disabled = true;
       const reqSeq = ++state.syncReqSeq;
       setStatus('⏳ Открываю ' + sym + '...', 'syncing');
       google.script.run
         .withSuccessHandler(() => {
           state.syncInFlight = false;
+          state.inFlightSyncKey = '';
+          if (checkBtn) checkBtn.disabled = !state.filtered.length;
           state.lastSyncedKey = syncKey;
           if (state.pendingSync) {
             const next = state.pendingSync;
@@ -1169,19 +1196,21 @@
               return;
             }
           }
-          if (reqSeq === state.syncReqSeq && (!state.selectedSym || sym === state.selectedSym) && !state.debounceTimer) {
+          if (!state.refreshInFlight && reqSeq === state.syncReqSeq && (!state.selectedSym || sym === state.selectedSym) && !state.debounceTimer) {
             setStatus('✅ Открыт в таблице: ' + sym, 'ok');
           }
         })
         .withFailureHandler((err) => {
           state.syncInFlight = false;
+          state.inFlightSyncKey = '';
+          if (checkBtn) checkBtn.disabled = !state.filtered.length;
           if (state.pendingSync) {
             const next = state.pendingSync;
             state.pendingSync = null;
             syncToSheet(next.force, next.sym, next.dirHint);
             return;
           }
-          if (reqSeq === state.syncReqSeq) {
+          if (!state.refreshInFlight && reqSeq === state.syncReqSeq) {
             setStatus('Ошибка: ' + (err && err.message ? err.message : err), '');
           }
         })
@@ -1192,10 +1221,12 @@
       if (state.bucketInFlight || !state.pendingBuckets.length) return;
       const task = state.pendingBuckets.shift();
       state.bucketInFlight = true;
+      state.inFlightBucket = task;
       ++state.bucketReqSeq;
       google.script.run
         .withSuccessHandler((map) => {
           state.bucketInFlight = false;
+          state.inFlightBucket = null;
           if (map && typeof map === 'object') {
             state.bucketConfirmed = sanitizeBucketsMap(map);
           } else {
@@ -1216,6 +1247,7 @@
         })
         .withFailureHandler((err) => {
           state.bucketInFlight = false;
+          state.inFlightBucket = null;
           const rebuilt = Object.assign({}, state.bucketConfirmed);
           state.pendingBuckets.forEach(p => {
             if (p.target === 'none') delete rebuilt[p.sym];
@@ -1269,10 +1301,15 @@
     }
 
     function loadData() {
+      const reqSeq = ++state.refreshReqSeq;
       setStatus('⏳ Обновление списков...', 'syncing');
       google.script.run
-        .withSuccessHandler(applyData)
+        .withSuccessHandler((data) => {
+          if (reqSeq !== state.refreshReqSeq || state.refreshInFlight) return;
+          applyData(data);
+        })
         .withFailureHandler((err) => {
+          if (reqSeq !== state.refreshReqSeq || state.refreshInFlight) return;
           setStatus('Ошибка загрузки: ' + (err && err.message ? err.message : err), '');
         })
         .getSidebarDataV195();
@@ -1316,11 +1353,15 @@
           applyData(data);
           if (data && data.scanSummary) {
             const s = data.scanSummary;
-            const lc = (s.liveCount !== undefined && s.liveCount !== null) ? s.liveCount : '—';
-            const sec = (s.sec !== undefined && s.sec !== null) ? s.sec : '—';
-            const lg = (s.longCount !== undefined && s.longCount !== null) ? s.longCount : '—';
-            const sh = (s.shortCount !== undefined && s.shortCount !== null) ? s.shortCount : '—';
-            setStatus('✅ Обновлено ' + lc + ' пар за ' + sec + 'с (L:' + lg + ' · S:' + sh + ')', 'ok');
+            if (s.aborted) {
+              setStatus('⚠️ ' + (s.error || 'Скан прерван из-за сбоя Bitunix — прежние списки сохранены'), 'syncing');
+            } else {
+              const lc = (s.liveCount !== undefined && s.liveCount !== null) ? s.liveCount : '—';
+              const sec = (s.sec !== undefined && s.sec !== null) ? s.sec : '—';
+              const lg = (s.longCount !== undefined && s.longCount !== null) ? s.longCount : '—';
+              const sh = (s.shortCount !== undefined && s.shortCount !== null) ? s.shortCount : '—';
+              setStatus('✅ Обновлено ' + lc + ' пар за ' + sec + 'с (L:' + lg + ' · S:' + sh + ')', 'ok');
+            }
           }
           if (state.pendingSync && !state.syncInFlight) {
             const next = state.pendingSync;

@@ -1,5 +1,5 @@
 /**
- * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.7
+ * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.8
  * (ВСЕ ~800+ OPEN ПАР BITUNIX · ЛИСТИНГ/ДЕЛИСТИНГ · КЭШ 4H СВЕЧЕЙ · ВОРОНКА BTC + 4H LONG/SHORT POI · 0 СИГНАЛОВ)
  *
  * Что оставлено в таблице (7 рабочих вкладок, всё лишнее удаляется автоматически):
@@ -14,7 +14,7 @@
  * 100% бесплатно и автономно в Google Apps Script (авто-скан каждые 30 мин, кэш закрытых 4H свечей = ~26% квоты для всех ~800+ пар).
  */
 
-const VERSION_V19 = 'v19.7';
+const VERSION_V19 = 'v19.8';
 
 const TAB_BTC_V19 = '₿ BTC 4H (Структура + POI)';
 const TAB_LONG_POI_V19 = '🟢 4H LONG (Зона POI)';
@@ -3915,49 +3915,10 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     }
   });
 
-  let fetchedOk = 0;
-  let h4TimedOut = false;
-  const batchSize = 25;
-  for (let i = 0; i < toFetch.length; i += batchSize) {
-    if (Date.now() - t0 > 220000) { h4TimedOut = true; break; }
-    const chunk = toFetch.slice(i, i + batchSize);
-    const reqs = chunk.map(c => ({
-      url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(c.sym) + '&interval=4h&limit=200',
-      method: 'get',
-      muteHttpExceptions: true
-    }));
-
-    let resps = [];
-    try { resps = UrlFetchApp.fetchAll(reqs); } catch (e) { Logger.log('4H batch fetchAll err: ' + e); continue; }
-
-    for (let j = 0; j < resps.length; j++) {
-      const r = resps[j];
-      if (!r || r.getResponseCode() !== 200) continue;
-      const item = chunk[j];
-      try {
-        const bars = parse4hClosedBarsV19_(r.getContentText(), nowMs);
-        const utcRef = extractUtcDayRefFromBarsV19_(bars, nowMs);
-        if (utcRef > 0) {
-          utcRefMap[item.sym] = utcRef;
-          utcRefUpdated = true;
-        }
-        const st = extract4hStructureStateV19_(bars, cfg);
-        if (item.sym !== 'BTCUSDT' && st.st !== 'ACTIVE' && st.st !== 'WAIT_BOS') {
-          const slim = { st: st.st, utcChecked: 1 };
-          if (st.reason) slim.reason = st.reason;
-          if (st.chain) slim.chain = st.chain;
-          if (utcRef > 0) slim.utcRef = utcRef;
-          cachedStates[item.sym] = slim;
-        } else {
-          if (utcRef > 0) st.utcRef = utcRef;
-          st.utcChecked = 1;
-          cachedStates[item.sym] = st;
-        }
-        fetchedOk++;
-      } catch (pe) { Logger.log('4H parse err ' + item.sym + ': ' + pe); }
-    }
-    if (i + batchSize < toFetch.length) Utilities.sleep(120);
-  }
+  const fetchRes = fetch4hKlinesWithRetryV19_(toFetch, nowMs, t0, cfg, cachedStates, utcRefMap);
+  const fetchedOk = fetchRes.fetchedOk;
+  const h4TimedOut = fetchRes.h4TimedOut;
+  if (fetchRes.utcRefUpdated) utcRefUpdated = true;
 
   if (fetchedOk > 0 || stateDelisted) {
     const secLeft4h = Math.max(300, Math.min(14400, Math.ceil((cur4hOpen + 240 * 60000 - Date.now()) / 1000) + 60));
@@ -4160,6 +4121,122 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   }
 
   return { longCount: longPoi.length, shortCount: shortPoi.length, scanned: scannedOk, liveCount: liveInfo.count, listed: listInfo.listed.length, delisted: listInfo.delisted.length, sec: sec };
+}
+
+/**
+ * Загружает 4H-свечи батчами с 1-кратным безопасным ретраем транзиентных сбоев
+ * (исключения UrlFetchApp.fetchAll и HTTP != 200). Ошибки парсинга (parse4hClosedBarsV19_)
+ * не ретраятся. Защищено лимитом времени: ретрай запускается только если
+ * !h4TimedOut и (Date.now() - t0 < 180000), с меньшим батчем (10) и паузой 400/300 мс.
+ */
+function fetch4hKlinesWithRetryV19_(toFetch, nowMs, t0, cfg, cachedStates, utcRefMap) {
+  let fetchedOk = 0;
+  let retriedOk = 0;
+  let utcRefUpdated = false;
+  let h4TimedOut = false;
+
+  const processResponse = (item, resp) => {
+    try {
+      const bars = parse4hClosedBarsV19_(resp.getContentText(), nowMs);
+      const utcRef = extractUtcDayRefFromBarsV19_(bars, nowMs);
+      if (utcRef > 0) {
+        utcRefMap[item.sym] = utcRef;
+        utcRefUpdated = true;
+      }
+      const st = extract4hStructureStateV19_(bars, cfg);
+      if (item.sym !== 'BTCUSDT' && st.st !== 'ACTIVE' && st.st !== 'WAIT_BOS') {
+        const slim = { st: st.st, utcChecked: 1 };
+        if (st.reason) slim.reason = st.reason;
+        if (st.chain) slim.chain = st.chain;
+        if (utcRef > 0) slim.utcRef = utcRef;
+        cachedStates[item.sym] = slim;
+      } else {
+        if (utcRef > 0) st.utcRef = utcRef;
+        st.utcChecked = 1;
+        cachedStates[item.sym] = st;
+      }
+      return true;
+    } catch (pe) {
+      Logger.log('4H parse err ' + item.sym + ': ' + pe);
+      return false;
+    }
+  };
+
+  const makeReqs = (chunk) => chunk.map(c => ({
+    url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(c.sym) + '&interval=4h&limit=200',
+    method: 'get',
+    muteHttpExceptions: true
+  }));
+
+  const retryItems = [];
+  const retrySeen = {};
+  const queueRetry = (item) => {
+    if (!item || !item.sym || retrySeen[item.sym]) return;
+    retrySeen[item.sym] = true;
+    retryItems.push(item);
+  };
+
+  const batchSize = 25;
+  for (let i = 0; i < toFetch.length; i += batchSize) {
+    if (Date.now() - t0 > 220000) { h4TimedOut = true; break; }
+    const chunk = toFetch.slice(i, i + batchSize);
+    const reqs = makeReqs(chunk);
+
+    let resps = [];
+    try {
+      resps = UrlFetchApp.fetchAll(reqs);
+    } catch (e) {
+      Logger.log('4H batch fetchAll err: ' + e);
+      for (let k = 0; k < chunk.length; k++) queueRetry(chunk[k]);
+      continue;
+    }
+
+    for (let j = 0; j < chunk.length; j++) {
+      const r = resps && resps[j];
+      if (!r || r.getResponseCode() !== 200) {
+        queueRetry(chunk[j]);
+        continue;
+      }
+      if (processResponse(chunk[j], r)) fetchedOk++;
+    }
+    if (i + batchSize < toFetch.length) Utilities.sleep(120);
+  }
+
+  // 1-кратный ретрай только для транзиентно упавших 4H-запросов при наличии запаса времени (< 180с)
+  if (!h4TimedOut && retryItems.length > 0 && (Date.now() - t0 < 180000)) {
+    Utilities.sleep(400);
+    const retryBatchSize = 10;
+    for (let i = 0; i < retryItems.length; i += retryBatchSize) {
+      if (Date.now() - t0 > 210000) break;
+      const chunk = retryItems.slice(i, i + retryBatchSize);
+      const reqs = makeReqs(chunk);
+      let resps = [];
+      try {
+        resps = UrlFetchApp.fetchAll(reqs);
+      } catch (e) {
+        Logger.log('4H retry fetchAll err: ' + e);
+        continue;
+      }
+      for (let j = 0; j < chunk.length; j++) {
+        const r = resps && resps[j];
+        if (!r || r.getResponseCode() !== 200) continue;
+        if (processResponse(chunk[j], r)) {
+          fetchedOk++;
+          retriedOk++;
+        }
+      }
+      if (i + retryBatchSize < retryItems.length) Utilities.sleep(300);
+    }
+    Logger.log('4H retry: recovered ' + retriedOk + '/' + retryItems.length);
+  }
+
+  return {
+    fetchedOk,
+    retriedOk,
+    retryAttempted: retryItems.length,
+    utcRefUpdated,
+    h4TimedOut
+  };
 }
 
 function buildPoiEmailPayloadV19_(fresh, nowStr, btcCtxText, sheetUrl) {

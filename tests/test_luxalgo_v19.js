@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 110;
+const TOTAL = 111;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -1907,7 +1907,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
 
   const wsSheet = {
     getRange: (r) => {
-      if (r === 'A1') return { getValue: () => '⚙️ НАСТРОЙКИ (v19.7)' };
+      if (r === 'A1') return { getValue: () => '⚙️ НАСТРОЙКИ (v19.8)' };
       if (r === 'B4:B12') return { getValues: () => [[' '], ['   '], [' '], [' '], [' '], [' '], [''], ['  '], [' ']] };
       return { getValue: () => '' };
     }
@@ -1922,7 +1922,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(parsedCfg.minEff, 0.35, 'S1-13: пробельная строка не должна сбивать minEff на 0.20');
   assert.strictEqual(parsedCfg.poiFibMin, 50, 'S1-13: пробельная строка не должна сбивать poiFibMin на 38');
   assert.strictEqual(parsedCfg.poiFibMax, 88, 'S1-13: пробельная строка не должна сбивать poiFibMax');
-  assert(code.includes('SCANNER v19.7'), 'S1-13: шапка Код.js должна соответствовать версии v19.7');
+  assert(code.includes('SCANNER v19.8'), 'S1-13: шапка Код.js должна соответствовать версии v19.8');
 
   pass('S1-11+S1-13: ttlSec clamp [1,21600], chunk length integrity, whitespace readSettings & fmtVolV19_(Infinity) verified');
 }
@@ -1983,7 +1983,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const mode = fs.statSync(deployPath).mode;
   assert((mode & 0o111) !== 0, 'S6-03: deploy_live_v1831.command обязан иметь права на исполнение (+x)');
   const deployText = fs.readFileSync(deployPath, 'utf8');
-  assert(deployText.includes('v19.7') && !deployText.includes('v19.5'), 'S6-03: deploy_live_v1831.command должен отображать версию v19.7');
+  assert(deployText.includes('v19.8') && !deployText.includes('v19.5'), 'S6-03: deploy_live_v1831.command должен отображать версию v19.8');
   assert(deployText.includes('--force-offline'), 'S6-02: deploy_live_v1831.command должен блокировать деплой при сбое git push без --force-offline');
 
   // 3) Проверка отсутствия schedule: в .github/workflows/scan.yml (R12)
@@ -3343,6 +3343,106 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(src.includes('if (res && res.aborted) {'), 'setupAndRunV195 обязан проверять res.aborted перед показом toast');
   assert(src.includes("const normAfterDir = (rawAfterDir === 'LONG' || rawAfterDir === 'SHORT') ? rawAfterDir : 'LONG';"), 'onEditV195 обязан нормализовать afterKey так же, как runManualCheckV19_');
   pass('Wave-2 QA: History >8KB fallback, setupAndRunV195 abort toast & onEditV195 afterKey normalization verified');
+}
+
+// ---------- TEST 111 (v19.8): 1-кратный ретрай упавших 4H-запросов (HTTP != 200, fetchAll throw, без ретрая parse-err, лимит времени) ----------
+{
+  const nowMs = Date.UTC(2026, 11, 27, 12, 5, 0);
+  const makeOkPayload = () => {
+    const rows = [];
+    const start = nowMs - 40 * 4 * 3600 * 1000;
+    for (let i = 0; i < 38; i++) {
+      const t = start + i * 4 * 3600 * 1000;
+      rows.push({ time: t, open: '100', high: '105', low: '95', close: '102', quoteVol: '1000' });
+    }
+    return JSON.stringify({ code: 0, data: rows });
+  };
+  const okBody = makeOkPayload();
+  const mkResp = (status, body) => ({ getResponseCode: () => status, getContentText: () => body });
+  const symFromUrl = (u) => decodeURIComponent((u.match(/symbol=([^&]+)/) || [])[1] || '');
+
+  const origFetch = ctx.UrlFetchApp;
+  const origUtil = ctx.Utilities;
+  const origLog = ctx.Logger;
+  ctx.Utilities = { sleep: () => {} };
+  ctx.Logger = { log: () => {} };
+  try {
+    // 1) HTTP 429 и HTTP 503 восстанавливаются на 1-кратном ретрае
+    let calls1 = 0;
+    ctx.UrlFetchApp = {
+      fetchAll: (reqs) => {
+        calls1++;
+        return reqs.map((req) => {
+          const sym = symFromUrl(req.url);
+          if (calls1 === 1 && sym === 'RETRY429USDT') return mkResp(429, '');
+          if (calls1 === 1 && sym === 'RETRY503USDT') return mkResp(503, '');
+          return mkResp(200, okBody);
+        });
+      }
+    };
+    const cache1 = {};
+    const utc1 = {};
+    const r1 = ctx.fetch4hKlinesWithRetryV19_(
+      [{ sym: 'OKUSDT' }, { sym: 'RETRY429USDT' }, { sym: 'RETRY503USDT' }],
+      nowMs, Date.now(), cfg, cache1, utc1
+    );
+    assert.strictEqual(calls1, 2, 'Ожидалось ровно 2 вызова fetchAll (основной + 1 ретрай)');
+    assert.strictEqual(r1.fetchedOk, 3, 'Все 3 пары должны восстановиться после ретрая');
+    assert.strictEqual(r1.retriedOk, 2, 'Ожидалось retriedOk === 2');
+    assert.strictEqual(r1.retryAttempted, 2, 'Ожидалось retryAttempted === 2');
+    assert(cache1['OKUSDT'] && cache1['RETRY429USDT'] && cache1['RETRY503USDT'], 'Кэш обязан содержать все 3 пары');
+
+    // 2) Исключение UrlFetchApp.fetchAll на всём батче восстанавливается на ретрае
+    let calls2 = 0;
+    ctx.UrlFetchApp = {
+      fetchAll: (reqs) => {
+        calls2++;
+        if (calls2 === 1) throw new Error('Transient network timeout');
+        return reqs.map(() => mkResp(200, okBody));
+      }
+    };
+    const cache2 = {};
+    const utc2 = {};
+    const r2 = ctx.fetch4hKlinesWithRetryV19_(
+      [{ sym: 'BATCH1USDT' }, { sym: 'BATCH2USDT' }],
+      nowMs, Date.now(), cfg, cache2, utc2
+    );
+    assert.strictEqual(calls2, 2, 'Исключение fetchAll обязано запускать 1 ретрай');
+    assert.strictEqual(r2.fetchedOk, 2, 'Обе пары батча должны восстановиться');
+    assert.strictEqual(r2.retriedOk, 2, 'Ожидалось retriedOk === 2 после сбоя батча');
+
+    // 3) Ошибка парсинга (битый JSON) НЕ ретраится
+    let calls3 = 0;
+    ctx.UrlFetchApp = {
+      fetchAll: (reqs) => {
+        calls3++;
+        return reqs.map(() => mkResp(200, '{invalid-json'));
+      }
+    };
+    const cache3 = {};
+    const r3 = ctx.fetch4hKlinesWithRetryV19_([{ sym: 'BADJSONUSDT' }], nowMs, Date.now(), cfg, cache3, {});
+    assert.strictEqual(calls3, 1, 'Ошибка парсинга JSON не должна вызывать ретрай');
+    assert.strictEqual(r3.retryAttempted, 0, 'retryAttempted обязан быть 0 для parse-err');
+    assert.strictEqual(r3.fetchedOk, 0);
+
+    // 4) При исчерпанном бюджете времени (>= 180с) ретрай пропускается без зависания
+    let calls4 = 0;
+    ctx.UrlFetchApp = {
+      fetchAll: (reqs) => {
+        calls4++;
+        return reqs.map(() => mkResp(503, ''));
+      }
+    };
+    const r4 = ctx.fetch4hKlinesWithRetryV19_([{ sym: 'LATEUSDT' }], nowMs, Date.now() - 190000, cfg, {}, {});
+    assert.strictEqual(calls4, 1, 'При t0 >= 180с ретрай обязан пропускаться');
+    assert.strictEqual(r4.retriedOk, 0);
+    assert.strictEqual(r4.retryAttempted, 1);
+  } finally {
+    ctx.UrlFetchApp = origFetch;
+    ctx.Utilities = origUtil;
+    ctx.Logger = origLog;
+  }
+  pass('v19.8: 1-shot 4H retry (HTTP != 200, fetchAll throw, no parse-err retry, 180s time guard) verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

@@ -10,7 +10,7 @@ if [ "${1:-}" = "--force-offline" ]; then
   FORCE_OFFLINE=1
 fi
 
-echo "=== Деплой Bitunix 4H LuxAlgo Structure + POI + BTC v19.8 (GitHub + Google Таблица) ==="
+echo "=== Деплой Bitunix 4H LuxAlgo Structure + POI + BTC v19.9 (GitHub + Google Таблица) ==="
 
 echo "🧪 0/2 Прогоняю обязательный тест-гейт (R15)..."
 node --check "apps_script/Код.js"
@@ -21,7 +21,7 @@ if [ "$FORCE_OFFLINE" -eq 0 ] && [ -n "$(git status --porcelain -- apps_script t
   exit 1
 fi
 
-echo "☁️ 1/2 Отправляю актуальный код v19.8 на GitHub (origin/main)..."
+echo "☁️ 1/2 Отправляю актуальный код v19.9 на GitHub (origin/main)..."
 if git push origin main; then
   echo "✅ GitHub (main) обновлён!"
 else
@@ -46,15 +46,15 @@ if [ ! -f "$HOME/.clasprc.json" ]; then
   clasp login
 fi
 
-echo "🚀 2/2 Отправляю apps_script/Код.js (v19.8) в Google Таблицу..."
+echo "🚀 2/2 Отправляю apps_script/Код.js (v19.9) в Google Таблицу..."
 clasp push --force
 
-echo "✅ Код v19.8 залит в Google Таблицу!"
+echo "✅ Код v19.9 залит в Google Таблицу!"
 echo "📊 Открываю таблицу в браузере..."
 open "https://docs.google.com/spreadsheets/d/1MOknFXkhJVONit5Kkla5cshJq7qo6HwpMmzNGCqr5sw/edit"
 
 echo ""
 echo "👉 В открывшейся таблице (подожди 3 сек, пока появится меню):"
-echo "   Нажми: 🧭 Структура 4H LuxAlgo v19.8 → 🚀 Запустить v19.8 (все ~800+ пар + листинг/делистинг + BTC + авто 30 мин)"
+echo "   Нажми: 🧭 Структура 4H LuxAlgo v19.9 → 🚀 Запустить v19.9 (все ~800+ пар + листинг/делистинг + BTC + авто 30 мин)"
 echo ""
 read -p "Нажмите Enter, чтобы закрыть окно..."

@@ -1,11 +1,11 @@
 /**
- * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.8
- * (ВСЕ ~800+ OPEN ПАР BITUNIX · ЛИСТИНГ/ДЕЛИСТИНГ · КЭШ 4H СВЕЧЕЙ · ВОРОНКА BTC + 4H LONG/SHORT POI · 0 СИГНАЛОВ)
+ * BITUNIX 4H LUXALGO STRUCTURE + POI SCANNER v19.9
+ * (ВСЕ ~800+ OPEN ПАР BITUNIX · ЛИСТИНГ/ДЕЛИСТИНГ · КЭШ 4H СВЕЧЕЙ · UNION C5 + ZL2C · ВОРОНКА BTC + 4H LONG/SHORT POI · 0 СИГНАЛОВ)
  *
  * Что оставлено в таблице (7 рабочих вкладок, всё лишнее удаляется автоматически):
  * 1. ₿ BTC 4H (Структура + POI)  — отдельная воронка по BTCUSDT (5 свингов 4H LuxAlgo, точные цены зон OTE/OB/FVG, инвалидация, Anti-Chop).
- * 2. 🟢 4H LONG (Зона POI)       — чистая 4H структура HH/HL (5 свингов, без запила) + свежий приход в зону POI (50–88% Discount + OB/FVG).
- * 3. 🔴 4H SHORT (Зона POI)      — чистая 4H структура LH/LL (5 свингов, без запила) + свежий приход в зону POI (50–88% Premium + OB/FVG).
+ * 2. 🟢 4H LONG (Зона POI)       — чистая 4H структура HH/HL (5 свингов / BOS→Пик без запила) + свежий приход в зону POI (50–88% Discount + OB/FVG).
+ * 3. 🔴 4H SHORT (Зона POI)      — чистая 4H структура LH/LL (5 свингов / BOS→Пик без запила) + свежий приход в зону POI (50–88% Premium + OB/FVG).
  * 4. 📜 ИСТОРИЯ POI              — единая безлимитная история попаданий в 4H POI с 3-уровневой группировкой (Месяц → Неделя → День).
  * 5. 🎯 ПРОВЕРКА ВХОДА           — ручная проверка любой пары по тем же правилам 4H LuxAlgo + POI + проверка делистинга + контекст BTC.
  * 6. 📡 РЫНОК LIVE (ВСЕ ПАРЫ)    — ВСЕ ~800+ OPEN-пар Bitunix + трекер листинга/делистинга + реальный объём 24ч по 7 биржам.
@@ -14,7 +14,16 @@
  * 100% бесплатно и автономно в Google Apps Script (авто-скан каждые 30 мин, кэш закрытых 4H свечей = ~26% квоты для всех ~800+ пар).
  */
 
-const VERSION_V19 = 'v19.8';
+const VERSION_V19 = 'v19.9';
+
+const ZL_CONFIG_V199 = {
+  enabled: true,
+  bosMode: '2CLOSE',
+  bosConfirmBars: 2,
+  strongAtrMult: 0.35,
+  pivotLeft: 5,
+  pivotRight: 5
+};
 
 const TAB_BTC_V19 = '₿ BTC 4H (Структура + POI)';
 const TAB_LONG_POI_V19 = '🟢 4H LONG (Зона POI)';
@@ -889,16 +898,18 @@ function extract4hStructureStateV19_(bars, cfg) {
 
   // 1. Истинные симметричные свинги Pivot High / Pivot Low (size слева И size справа, переиспользование findAlternatingPivotsV19_)
   const swings = findAlternatingPivotsV19_(bars, size);
+  const zlEnabled = Boolean(ZL_CONFIG_V199 && ZL_CONFIG_V199.enabled);
 
-  if (swings.length < 5) {
+  if (swings.length < 4 || (swings.length === 4 && !zlEnabled)) {
     return { st: 'NO_STRUCT', reason: 'Найдено меньше 5 подтверждённых 4H свингов (' + swings.length + ')' };
   }
 
-  // 2. Последние 5 чередующихся свингов + проверка свежести
-  const sw = swings.slice(-5);
+  // 2. Последние 5 (или 4 для PATH A / ZL2C) чередующихся свингов + проверка свежести
+  const isFourSwingZl = (swings.length === 4);
+  const sw = isFourSwingZl ? swings.slice(-4) : swings.slice(-5);
   const chainStr = sw.map(x => x.t + ':' + fmtPriceV19_(x.p)).join(' → ');
 
-  if ((bars.length - 1 - sw[4].i) > 36) {
+  if ((bars.length - 1 - sw[sw.length - 1].i) > 36) {
     return { st: 'CHOP', reason: 'Устаревшая структура (последний свинг > 6 дней назад)', chain: chainStr, eff: 0 };
   }
 
@@ -937,6 +948,9 @@ function extract4hStructureStateV19_(bars, cfg) {
   }
 
   const dir = isLongStruct ? 'LONG' : 'SHORT';
+  if (isFourSwingZl && ((dir === 'LONG' && sw[3].t !== 'L') || (dir === 'SHORT' && sw[3].t !== 'H'))) {
+    return { st: 'NO_STRUCT', reason: 'Найдено меньше 5 подтверждённых 4H свингов (' + swings.length + ')' };
+  }
 
   // 2B. Обязательный истинный BOS с закреплением (≥ 2 закрытия 4H подряд + без SFP-свипа на пике)
   const checkBosAcceptance = (fromIdx, toIdx, breakLvl) => {
@@ -1010,22 +1024,33 @@ function extract4hStructureStateV19_(bars, cfg) {
     }
     totalPath += legSz;
   }
-  const netMove = Math.abs(sw[4].p - sw[0].p);
-  if (netMove < 3.0 * segAtr(sw[0].i, sw[4].i)) {
-    return { st: 'CHOP', dir: dir, reason: 'Слабое общее смещение < 3.0×ATR (боковик)', chain: chainStr, eff: 0 };
-  }
-  const eff = totalPath > 0 ? (netMove / totalPath) : 0;
   const minEff = cfg.minEff || 0.35;
-  if (eff < minEff) {
-    return { st: 'CHOP', dir: dir, reason: 'Низкая чистота тренда (Eff ' + eff.toFixed(2) + ' < ' + minEff + ')', chain: chainStr, eff: Number(eff.toFixed(2)) };
+  let eff = 0;
+  if (!isFourSwingZl) {
+    const netMove = Math.abs(sw[4].p - sw[0].p);
+    if (netMove < 3.0 * segAtr(sw[0].i, sw[4].i)) {
+      return { st: 'CHOP', dir: dir, reason: 'Слабое общее смещение < 3.0×ATR (боковик)', chain: chainStr, eff: 0 };
+    }
+    eff = totalPath > 0 ? (netMove / totalPath) : 0;
+    if (eff < minEff) {
+      return { st: 'CHOP', dir: dir, reason: 'Низкая чистота тренда (Eff ' + eff.toFixed(2) + ' < ' + minEff + ')', chain: chainStr, eff: Number(eff.toFixed(2)) };
+    }
   }
 
-  // 4. Свежесть подхода к POI + обработка хвоста (последние 1–5 закрытых свечей)
+  // 4. Свежесть подхода к POI + Union PATH B (C5: 5 подтверждённых свингов) и PATH A (ZL2C: 2-барный BOS → Zero-Lag пик)
   let impStartIdx, impEndIdx, invLvl, impLow, impHigh;
-  const isFreshImpulse = (dir === 'LONG') ? (sw[4].t === 'H') : (sw[4].t === 'L');
+  let pathMode = 'PATH_B';
+  let swingSource = 'C5';
+  const isFreshImpulse = !isFourSwingZl && ((dir === 'LONG') ? (sw[4].t === 'H') : (sw[4].t === 'L'));
   if (!isFreshImpulse) {
-    const freshInv = sw[4].p;
-    for (let k = sw[4].i + 1; k < bars.length; k++) {
+    pathMode = 'PATH_A';
+    swingSource = 'ZL2C';
+    const invSw = sw[sw.length - 1];
+    const brkSw = sw[sw.length - 2];
+    const prevBaseSw = sw[sw.length - 3];
+    const freshInv = invSw.p;
+    const breakLvl = brkSw.p;
+    for (let k = invSw.i + 1; k < bars.length; k++) {
       if (dir === 'LONG' && bars[k].l <= freshInv) {
         return { st: 'BROKEN', dir: dir, reason: 'Слом свежего HL (' + fmtPriceV19_(freshInv) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: freshInv };
       }
@@ -1033,69 +1058,94 @@ function extract4hStructureStateV19_(bars, cfg) {
         return { st: 'BROKEN', dir: dir, reason: 'Слом свежего LH (' + fmtPriceV19_(freshInv) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: freshInv };
       }
     }
-    const tailCheck = checkBosAcceptance(sw[4].i + 1, bars.length - 1, sw[3].p);
-    const sweptBeyond = tailCheck.extIdx >= 0 && (dir === 'LONG' ? (tailCheck.extP > sw[3].p) : (tailCheck.extP < sw[3].p));
-    const hasValidTailBos = tailCheck.ok && (dir === 'LONG' ? (tailCheck.extP > sw[3].p + 0.5 * atr) : (tailCheck.extP < sw[3].p - 0.5 * atr));
+    const tailCheck = checkBosAcceptance(invSw.i + 1, bars.length - 1, breakLvl);
+    const sweptBeyond = tailCheck.extIdx >= 0 && (dir === 'LONG' ? (tailCheck.extP > breakLvl) : (tailCheck.extP < breakLvl));
+    const hasValidTailBos = tailCheck.ok && (dir === 'LONG' ? (tailCheck.extP > breakLvl + 0.5 * atr) : (tailCheck.extP < breakLvl - 0.5 * atr));
     if (!hasValidTailBos) {
-      // S2-04: помечаем хвост WAIT_BOS как SFP только если цена реально вернулась внутрь уровня sw[3].p
+      // S2-04: помечаем хвост WAIT_BOS как SFP только если цена реально вернулась внутрь уровня breakLvl
       if (sweptBeyond && tailCheck.returnedInside) {
         return {
           st: 'CHOP',
           dir: dir,
-          reason: 'Свип ликвидности за ' + fmtPriceV19_(sw[3].p) + ' без закрепления (SFP)',
+          reason: 'Свип ликвидности за ' + fmtPriceV19_(breakLvl) + ' без закрепления (SFP)',
           chain: chainStr,
           eff: Number(eff.toFixed(2)),
           invLvl: freshInv
         };
       }
+      if (isFourSwingZl) {
+        return { st: 'NO_STRUCT', reason: 'Найдено меньше 5 подтверждённых 4H свингов (' + swings.length + ')' };
+      }
       return {
         st: 'WAIT_BOS',
         dir: dir,
         eff: Number(eff.toFixed(2)),
         chain: chainStr,
         invLvl: freshInv,
-        sw4t: sw[4].t,
-        impBoundsStr: fmtPriceV19_(sw[2].p) + ' → ' + fmtPriceV19_(sw[3].p)
+        sw4t: invSw.t,
+        impBoundsStr: fmtPriceV19_(prevBaseSw.p) + ' → ' + fmtPriceV19_(breakLvl)
       };
     }
-    // Свежий подтверждённый BOS (≥ 2 свечи 4H без SFP) в хвосте после HL/LH -> активный импульс (close-only после 2-свечного BOS, S2-01/AUD-02)
-    impStartIdx = sw[4].i;
+    // v19.9 PATH A (ZL2C): свежий подтверждённый BOS (≥ 2 закрытых 4H свечей без SFP) в хвосте после HL/LH -> активный импульс
+    impStartIdx = invSw.i;
     invLvl = freshInv;
-    impEndIdx = sw[4].i + 1;
-    let runExt = sw[3].p;
+    impEndIdx = invSw.i + 1;
+    let runExt = breakLvl;
     let consecBos = 0, bosConfirmed = false;
-    for (let k = sw[4].i + 1; k < bars.length; k++) {
-      const beyond = (dir === 'LONG') ? (bars[k].c > sw[3].p) : (bars[k].c < sw[3].p);
+    const bosNeed = (ZL_CONFIG_V199 && ZL_CONFIG_V199.bosConfirmBars) ? ZL_CONFIG_V199.bosConfirmBars : 2;
+    for (let k = invSw.i + 1; k < bars.length; k++) {
+      const beyond = (dir === 'LONG') ? (bars[k].c > breakLvl) : (bars[k].c < breakLvl);
       if (!bosConfirmed) {
         if (beyond) {
           consecBos++;
           if (dir === 'LONG' && bars[k].h > runExt) { runExt = bars[k].h; impEndIdx = k; }
           if (dir === 'SHORT' && bars[k].l < runExt) { runExt = bars[k].l; impEndIdx = k; }
-          if (consecBos >= 2) bosConfirmed = true;
+          if (consecBos >= bosNeed) bosConfirmed = true;
         } else {
           consecBos = 0;
-          runExt = sw[3].p;
-          impEndIdx = sw[4].i + 1;
+          runExt = breakLvl;
+          impEndIdx = invSw.i + 1;
         }
       } else {
-        if (dir === 'LONG' && bars[k].c > runExt) { runExt = Math.max(runExt, bars[k].h); impEndIdx = k; }
-        if (dir === 'SHORT' && bars[k].c < runExt) { runExt = Math.min(runExt, bars[k].l); impEndIdx = k; }
+        // После 2-свечного BOS фиксируем истинный wick-экстремум закрытых свечей, пока закрытие остаётся за breakLvl
+        // (ловит wick-спайки вроде COWUSDT 0.13060, но не сдвигает impEndIdx на SFP-свече, закрывшейся обратно внутри диапазона)
+        if (beyond) {
+          if (dir === 'LONG' && bars[k].h > runExt) { runExt = bars[k].h; impEndIdx = k; }
+          if (dir === 'SHORT' && bars[k].l < runExt) { runExt = bars[k].l; impEndIdx = k; }
+        } else {
+          if (dir === 'LONG' && bars[k].c > runExt) { runExt = Math.max(runExt, bars[k].h); impEndIdx = k; }
+          if (dir === 'SHORT' && bars[k].c < runExt) { runExt = Math.min(runExt, bars[k].l); impEndIdx = k; }
+        }
       }
     }
-    const hasValidCloseExt = bosConfirmed && (dir === 'LONG' ? (runExt > sw[3].p + 0.5 * atr) : (runExt < sw[3].p - 0.5 * atr));
+    const hasValidCloseExt = bosConfirmed && (dir === 'LONG' ? (runExt > breakLvl + 0.5 * atr) : (runExt < breakLvl - 0.5 * atr));
     if (!hasValidCloseExt) {
+      if (isFourSwingZl) {
+        return { st: 'NO_STRUCT', reason: 'Найдено меньше 5 подтверждённых 4H свингов (' + swings.length + ')' };
+      }
       return {
         st: 'WAIT_BOS',
         dir: dir,
         eff: Number(eff.toFixed(2)),
         chain: chainStr,
         invLvl: freshInv,
-        sw4t: sw[4].t,
-        impBoundsStr: fmtPriceV19_(sw[2].p) + ' → ' + fmtPriceV19_(sw[3].p)
+        sw4t: invSw.t,
+        impBoundsStr: fmtPriceV19_(prevBaseSw.p) + ' → ' + fmtPriceV19_(breakLvl)
       };
     }
     impLow = (dir === 'LONG') ? freshInv : runExt;
     impHigh = (dir === 'LONG') ? runExt : freshInv;
+    if (isFourSwingZl) {
+      const netMoveZl = Math.abs(runExt - sw[0].p);
+      if (netMoveZl < 3.0 * segAtr(sw[0].i, impEndIdx)) {
+        return { st: 'CHOP', dir: dir, reason: 'Слабое общее смещение < 3.0×ATR (боковик)', chain: chainStr, eff: 0 };
+      }
+      const totalPathZl = totalPath + Math.abs(runExt - invSw.p);
+      eff = totalPathZl > 0 ? (netMoveZl / totalPathZl) : 0;
+      if (eff < minEff) {
+        return { st: 'CHOP', dir: dir, reason: 'Низкая чистота тренда (Eff ' + eff.toFixed(2) + ' < ' + minEff + ')', chain: chainStr, eff: Number(eff.toFixed(2)) };
+      }
+    }
   } else {
     impStartIdx = sw[3].i;
     impEndIdx = sw[4].i;
@@ -1120,14 +1170,17 @@ function extract4hStructureStateV19_(bars, cfg) {
   const impAtr = segAtr(impStartIdx, impEndIdx);
   if (impRange < 2.0 * impAtr) {
     if (!isFreshImpulse) {
+      if (isFourSwingZl) {
+        return { st: 'CHOP', dir: dir, reason: 'Слабый импульс < 2.0×ATR', chain: chainStr, eff: Number(eff.toFixed(2)) };
+      }
       return {
         st: 'WAIT_BOS',
         dir: dir,
         eff: Number(eff.toFixed(2)),
         chain: chainStr,
         invLvl: invLvl,
-        sw4t: sw[4].t,
-        impBoundsStr: fmtPriceV19_(sw[2].p) + ' → ' + fmtPriceV19_(sw[3].p)
+        sw4t: sw[sw.length - 1].t,
+        impBoundsStr: fmtPriceV19_(sw[sw.length - 3].p) + ' → ' + fmtPriceV19_(sw[sw.length - 2].p)
       };
     }
     return { st: 'CHOP', dir: dir, reason: 'Слабый импульс < 2.0×ATR', chain: chainStr, eff: Number(eff.toFixed(2)) };
@@ -1274,12 +1327,22 @@ function extract4hStructureStateV19_(bars, cfg) {
     };
   }
 
+  const peakVal = (dir === 'LONG') ? impHigh : impLow;
+  const activeChainStr = (pathMode === 'PATH_A')
+    ? ('⚡ [BOS→Пик] ' + chainStr + ' → ' + (dir === 'LONG' ? 'Пик:' : 'Дно:') + fmtPriceV19_(peakVal))
+    : ('✓ [5 свингов] ' + chainStr);
+
   return {
     st: 'ACTIVE',
     dir: dir,
     eff: Number(eff.toFixed(2)),
     atr: atr,
-    chain: chainStr,
+    chain: activeChainStr,
+    pathMode: pathMode,
+    swingSource: swingSource,
+    sw3Ts: (bars[impStartIdx] && bars[impStartIdx].ts) ? bars[impStartIdx].ts : null,
+    peakTs: (bars[impEndIdx] && bars[impEndIdx].ts) ? bars[impEndIdx].ts : null,
+    peakVal: peakVal,
     impLow: impLow,
     impHigh: impHigh,
     invLvl: invLvl,
@@ -1417,6 +1480,8 @@ function evaluateLivePoiFromStateV19_(state, livePrice, cfg) {
     poiLabelStr = 'Вне POI (откат ' + Math.round(retracePct) + '%)';
   }
 
+  const isEarlyApproach38 = Boolean(!poiTags.length && livePrice > impLow && livePrice < impHigh && retracePct >= 38 && retracePct < fibMin);
+
   return {
     status: poiTags.length ? 'IN_POI' : 'STRUCT_WAIT_POI',
     dir: dir,
@@ -1424,6 +1489,12 @@ function evaluateLivePoiFromStateV19_(state, livePrice, cfg) {
     poiLabel: poiLabelStr,
     poiCount: poiTags.length,
     retracePct: Math.round(retracePct),
+    isEarlyApproach38: isEarlyApproach38,
+    pathMode: state.pathMode || 'PATH_B',
+    swingSource: state.swingSource || 'C5',
+    sw3Ts: state.sw3Ts || null,
+    peakTs: state.peakTs || null,
+    peakVal: (state.peakVal != null) ? state.peakVal : null,
     impLow: impLow,
     impHigh: impHigh,
     impBoundsStr: impBoundsStr,
@@ -3802,6 +3873,7 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
     rb[6] = '#FEF3C7'; rf[6] = '#92400E';
     rb[7] = (it.eff >= effThresh) ? '#E0F2FE' : '#F1F5F9';
     rf[7] = (it.eff >= effThresh) ? '#0369A1' : '#334155';
+    if (it.pathMode === 'PATH_A') rb[8] = '#F1F5F9';
     rf[10] = '#1D4ED8';
     rf[11] = '#334155';
     bgs.push(rb);
@@ -3886,7 +3958,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const nowMs = Date.now();
   const cur4hOpen = Math.floor(nowMs / (240 * 60000)) * (240 * 60000);
   const today00Utc = Math.floor(nowMs / 86400000) * 86400000;
-  const cacheKey = 'STR4H_V198U_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 1000) + '_' + cfg.poiFibMin + '_' + cfg.poiFibMax + '_';
+  const cacheKey = 'STR4H_V199U_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 1000) + '_' + cfg.poiFibMin + '_' + cfg.poiFibMax + '_';
   const utcRefKey = 'UTC_DAY_REF_V19_' + today00Utc + '_';
   let cachedStates = (!forceKlines) ? (cacheGetChunkedV19_(cacheKey) || {}) : {};
   let utcRefMap = cacheGetChunkedV19_(utcRefKey) || {};
@@ -4025,8 +4097,8 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const shortPoi = [];
   const waitPoiItems = [];
   const waitBosItems = [];
-  let longWaitPoi = 0, longWaitBos = 0, longCounter1d = 0;
-  let shortWaitPoi = 0, shortWaitBos = 0, shortCounter1d = 0;
+  let longWaitPoi = 0, longWaitBos = 0, longCounter1d = 0, longApproach38 = 0, longZl2c = 0, longC5 = 0;
+  let shortWaitPoi = 0, shortWaitBos = 0, shortCounter1d = 0, shortApproach38 = 0, shortZl2c = 0, shortC5 = 0;
 
   rawPassed.forEach(entry => {
     const item = entry.item;
@@ -4039,11 +4111,21 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     }
     if (res.status === 'IN_POI') {
       const rowObj = Object.assign({}, res, { sym: item.sym, mkt: item.mkt, price: item.price, chgPct: item.chgPct, totalVol24: item.totalVol24 });
-      if (res.dir === 'LONG') longPoi.push(rowObj);
-      else if (res.dir === 'SHORT') shortPoi.push(rowObj);
+      if (res.dir === 'LONG') {
+        longPoi.push(rowObj);
+        if (res.pathMode === 'PATH_A') longZl2c++; else longC5++;
+      } else if (res.dir === 'SHORT') {
+        shortPoi.push(rowObj);
+        if (res.pathMode === 'PATH_A') shortZl2c++; else shortC5++;
+      }
     } else if (res.status === 'STRUCT_WAIT_POI') {
-      if (res.dir === 'LONG') longWaitPoi++;
-      else if (res.dir === 'SHORT') shortWaitPoi++;
+      if (res.dir === 'LONG') {
+        longWaitPoi++;
+        if (res.isEarlyApproach38) longApproach38++;
+      } else if (res.dir === 'SHORT') {
+        shortWaitPoi++;
+        if (res.isEarlyApproach38) shortApproach38++;
+      }
       waitPoiItems.push({
         sym: item.sym, dir: res.dir, price: item.price, retrace: res.retracePct,
         inv: res.invLvl ? (fmtPriceV19_(res.invLvl) + ' (' + (res.distInvPct || 0) + '%)') : '',
@@ -4109,9 +4191,11 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const newHistoryRecs = assignFirstSeenAndCollectHistoryV19_(activePoiMap, longPoi, shortPoi, nowStr);
 
   try {
+    const longPathSuffix = longPoi.length ? (' · BOS→Пик: ' + longZl2c + ' · 5 свингов: ' + longC5) : '';
+    const shortPathSuffix = shortPoi.length ? (' · BOS→Пик: ' + shortZl2c + ' · 5 свингов: ' + shortC5) : '';
     renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec);
-    renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (ждут POI ' + longWaitPoi + ' · ждут BOS ' + longWaitBos + ' · отсеяно против 1D: ' + longCounter1d + ')' + metaCommon, cfg.minEff);
-    renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (ждут POI ' + shortWaitPoi + ' · ждут BOS ' + shortWaitBos + ' · отсеяно против 1D: ' + shortCounter1d + ')' + metaCommon, cfg.minEff);
+    renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (ждут POI ' + longWaitPoi + ' · подход 38–50%: ' + longApproach38 + ' · ждут BOS ' + longWaitBos + ' · отсеяно против 1D: ' + longCounter1d + longPathSuffix + ')' + metaCommon, cfg.minEff);
+    renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (ждут POI ' + shortWaitPoi + ' · подход 38–50%: ' + shortApproach38 + ' · ждут BOS ' + shortWaitBos + ' · отсеяно против 1D: ' + shortCounter1d + shortPathSuffix + ')' + metaCommon, cfg.minEff);
     appendAndRenderHistoryV19_(ss, newHistoryRecs, nowStr, { deferRender: (Date.now() - t0) > 260000 });
 
     if (cfg.emailEnabled) {

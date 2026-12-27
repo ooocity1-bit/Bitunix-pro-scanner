@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 111;
+const TOTAL = 117;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -1907,7 +1907,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
 
   const wsSheet = {
     getRange: (r) => {
-      if (r === 'A1') return { getValue: () => '⚙️ НАСТРОЙКИ (v19.8)' };
+      if (r === 'A1') return { getValue: () => '⚙️ НАСТРОЙКИ (v19.9)' };
       if (r === 'B4:B12') return { getValues: () => [[' '], ['   '], [' '], [' '], [' '], [' '], [''], ['  '], [' ']] };
       return { getValue: () => '' };
     }
@@ -1922,7 +1922,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(parsedCfg.minEff, 0.35, 'S1-13: пробельная строка не должна сбивать minEff на 0.20');
   assert.strictEqual(parsedCfg.poiFibMin, 50, 'S1-13: пробельная строка не должна сбивать poiFibMin на 38');
   assert.strictEqual(parsedCfg.poiFibMax, 88, 'S1-13: пробельная строка не должна сбивать poiFibMax');
-  assert(code.includes('SCANNER v19.8'), 'S1-13: шапка Код.js должна соответствовать версии v19.8');
+  assert(code.includes('SCANNER v19.9'), 'S1-13: шапка Код.js должна соответствовать версии v19.9');
 
   pass('S1-11+S1-13: ttlSec clamp [1,21600], chunk length integrity, whitespace readSettings & fmtVolV19_(Infinity) verified');
 }
@@ -1983,7 +1983,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const mode = fs.statSync(deployPath).mode;
   assert((mode & 0o111) !== 0, 'S6-03: deploy_live_v1831.command обязан иметь права на исполнение (+x)');
   const deployText = fs.readFileSync(deployPath, 'utf8');
-  assert(deployText.includes('v19.8') && !deployText.includes('v19.5'), 'S6-03: deploy_live_v1831.command должен отображать версию v19.8');
+  assert(deployText.includes('v19.9') && !deployText.includes('v19.5'), 'S6-03: deploy_live_v1831.command должен отображать версию v19.9');
   assert(deployText.includes('--force-offline'), 'S6-02: deploy_live_v1831.command должен блокировать деплой при сбое git push без --force-offline');
 
   // 3) Проверка отсутствия schedule: в .github/workflows/scan.yml (R12)
@@ -2883,7 +2883,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
 
   const fnSrc = vm.runInContext('extract4hStructureStateV19_.toString()', ctx);
   assert(fnSrc.includes('sw[k].i === sw[k - 1].i'), '4H-Audit: должна быть защита от вырожденной outside-свечи');
-  assert(fnSrc.includes('runExt = sw[3].p;'), '4H-Audit: consecBos=0 обязан сбрасывать runExt');
+  assert(fnSrc.includes('runExt = breakLvl;') || fnSrc.includes('runExt = sw[3].p;'), '4H-Audit: consecBos=0 обязан сбрасывать runExt');
   assert(fnSrc.includes('isObBrokenFrom'), '4H-Audit: OB обязан проверяться на пробой с obIdx + 1');
   assert(fnSrc.includes('obMidTouched') && fnSrc.includes('bars[m].l <= obMid'), '4H-Audit: должна быть 50% митигация OB в хвосте (1-bar и 2-bar)');
   assert(fnSrc.includes('impStartIdx + 1') && fnSrc.includes('impEndIdx + 1'), '4H-Audit: цикл FVG обязан покрывать impStartIdx+1..impEndIdx+1');
@@ -3446,6 +3446,221 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const scanOnlyBody = code.slice(code.indexOf('function run4hPoiScanV19_'), code.indexOf('function fetch4hKlinesWithRetryV19_'));
   assert(scanOnlyBody.includes('const d1BatchSize = 25;') && !/\bbatchSize\b/.test(scanOnlyBody), 'run4hPoiScanV19_ не должен ссылаться на необъявленный batchSize');
   pass('v19.8: 1-shot 4H retry (HTTP != 200, fetchAll throw, no parse-err retry, 180s time guard & d1BatchSize) verified');
+}
+
+// ---------- TEST 112 (v19.9): ZL2C 2-bar closed BOS triggers PATH_A on 4-swing H0->L1->H2->L3; 1-bar close / wick-only SFP does NOT ----------
+{
+  const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
+  const baseTs = 1700000000000;
+  const stepMs = 4 * 3600 * 1000;
+  const makeLinearBars = (anchors) => {
+    const bars = [];
+    const lastIdx = anchors[anchors.length - 1][0];
+    const map = new Map(anchors);
+    const keys = anchors.map(a => a[0]);
+    for (let i = 0; i <= lastIdx; i++) {
+      let p;
+      if (map.has(i)) p = map.get(i);
+      else {
+        let prevK = keys[0], nextK = keys[keys.length - 1];
+        for (let k = 0; k < keys.length - 1; k++) {
+          if (i > keys[k] && i < keys[k + 1]) { prevK = keys[k]; nextK = keys[k + 1]; break; }
+        }
+        const t = (i - prevK) / (nextK - prevK);
+        p = map.get(prevK) + t * (map.get(nextK) - map.get(prevK));
+      }
+      bars.push({ ts: baseTs + i * stepMs, o: p, h: p + 0.5, l: p - 0.5, c: p, v: 1000 });
+    }
+    return bars;
+  };
+  // 4-swing LONG: H0(12)=110, L1(24)=102, H2(36)=122, L3(48)=114 + 5 bars right of L3 so L3 is confirmed
+  const base4 = makeLinearBars([[0, 104], [12, 110], [24, 102], [36, 122], [48, 114], [53, 121]]);
+  // Case 1: 2 consecutive closed bars above H2 (122.5) with strong trend efficiency (>= 0.35)
+  const bars2Close = base4.concat([
+    { ts: baseTs + 54 * stepMs, o: 122, h: 132, l: 121.5, c: 130, v: 1200 },
+    { ts: baseTs + 55 * stepMs, o: 130, h: 142, l: 129, c: 140, v: 1200 }
+  ]);
+  const st2 = ctx.extract4hStructureStateV19_(bars2Close, cfg);
+  assert.strictEqual(st2.st, 'ACTIVE', 'v19.9 ZL2C: 2 закрытия выше H2 должны активировать PATH_A: ' + JSON.stringify(st2));
+  assert.strictEqual(st2.pathMode, 'PATH_A');
+  assert.strictEqual(st2.swingSource, 'ZL2C');
+  assert(st2.chain.startsWith('⚡ [BOS→Пик] '), 'v19.9 ZL2C: chain должен начинаться с ⚡ [BOS→Пик]');
+
+  // Case 2: only 1 closed bar above H2 -> NOT ACTIVE
+  const bars1Close = base4.concat([
+    { ts: baseTs + 54 * stepMs, o: 122, h: 132, l: 121.5, c: 130, v: 1200 }
+  ]);
+  const st1 = ctx.extract4hStructureStateV19_(bars1Close, cfg);
+  assert.notStrictEqual(st1.st, 'ACTIVE', 'v19.9 ZL2C: одиночное закрытие не должно активировать PATH_A: ' + JSON.stringify(st1));
+
+  // Case 3: wick-only SFP above H2 closing back inside -> CHOP (SFP)
+  const barsSfp = base4.concat([
+    { ts: baseTs + 54 * stepMs, o: 122, h: 132, l: 120, c: 121.0, v: 1200 }
+  ]);
+  const stSfp = ctx.extract4hStructureStateV19_(barsSfp, cfg);
+  assert.strictEqual(stSfp.st, 'CHOP', 'v19.9 ZL2C: прокол тенью (SFP) без закрепления должен давать CHOP: ' + JSON.stringify(stSfp));
+  pass('v19.9: ZL2C 2-bar closed BOS triggers PATH_A on 4-swing H0->L1->H2->L3 (1-close & SFP rejected)');
+}
+
+// ---------- TEST 113 (v19.9): COWUSDT wick-spike regression (0.10830 -> 0.09940 -> 0.11370 -> 0.10790 + wick 0.13060) ----------
+{
+  const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
+  const baseTs = 1700000000000;
+  const stepMs = 4 * 3600 * 1000;
+  const anchors = [[0, 0.1030], [12, 0.10830], [24, 0.09940], [36, 0.11370], [48, 0.10790], [53, 0.11250]];
+  const map = new Map(anchors);
+  const keys = anchors.map(a => a[0]);
+  const bars = [];
+  for (let i = 0; i <= 53; i++) {
+    let p;
+    if (map.has(i)) p = map.get(i);
+    else {
+      let prevK = keys[0], nextK = keys[keys.length - 1];
+      for (let k = 0; k < keys.length - 1; k++) {
+        if (i > keys[k] && i < keys[k + 1]) { prevK = keys[k]; nextK = keys[k + 1]; break; }
+      }
+      p = map.get(prevK) + ((i - prevK) / (nextK - prevK)) * (map.get(nextK) - map.get(prevK));
+    }
+    const spread = 0.0002;
+    const h = (i === 12 || i === 36) ? p : p + spread;
+    const l = (i === 24 || i === 48) ? p : p - spread;
+    bars.push({ ts: baseTs + i * stepMs, o: p, h: h, l: l, c: p, v: 5000 });
+  }
+  // 2 closed BOS bars > 0.11370, then 3rd closed bar spikes wick to 0.13060 and closes at 0.12100 (> 0.11370, < prior high 0.12400)
+  bars.push({ ts: baseTs + 54 * stepMs, o: 0.1130, h: 0.12000, l: 0.1125, c: 0.11850, v: 9000 });
+  bars.push({ ts: baseTs + 55 * stepMs, o: 0.1185, h: 0.12400, l: 0.1180, c: 0.12250, v: 9000 });
+  bars.push({ ts: baseTs + 56 * stepMs, o: 0.1225, h: 0.13060, l: 0.1200, c: 0.12100, v: 15000 });
+
+  const st = ctx.extract4hStructureStateV19_(bars, cfg);
+  assert.strictEqual(st.st, 'ACTIVE', 'COWUSDT: должен быть ACTIVE в PATH_A: ' + JSON.stringify(st));
+  assert.strictEqual(st.pathMode, 'PATH_A');
+  assert.strictEqual(st.swingSource, 'ZL2C');
+  assert(Math.abs(st.impHigh - 0.13060) < 1e-6, 'COWUSDT: impHigh обязан захватить wick-пик 0.13060, получено ' + st.impHigh);
+  assert(Math.abs(st.impLow - 0.10790) < 1e-6, 'COWUSDT: impLow обязан быть 0.10790, получено ' + st.impLow);
+  assert(st.chain.startsWith('⚡ [BOS→Пик] '), 'COWUSDT: chain должен иметь маркер ⚡ [BOS→Пик]');
+
+  // Live price at 0.1136 (~75% retrace of 0.10790 -> 0.13060) enters IN_POI immediately without waiting for R=5
+  const res = ctx.evaluateLivePoiFromStateV19_(st, 0.1136, cfg);
+  assert.strictEqual(res.status, 'IN_POI', 'COWUSDT: цена 0.1136 (~75% Fib) обязана сразу попадать в IN_POI: ' + JSON.stringify(res));
+  assert.strictEqual(res.pathMode, 'PATH_A');
+  assert(res.retracePct >= 74 && res.retracePct <= 76, 'COWUSDT: откат должен быть ~75%, получено ' + res.retracePct);
+  pass('v19.9: COWUSDT wick-spike regression (impHigh=0.13060, immediate IN_POI at 75% Fib without R=5 delay)');
+}
+
+// ---------- TEST 114 (v19.9): Closed-bar HL invalidation aborts ZL2C (BROKEN) & parse4hClosedBarsV19_ drops unclosed bar ----------
+{
+  const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
+  const baseTs = 1700000000000;
+  const stepMs = 4 * 3600 * 1000;
+  const anchors = [[0, 102], [12, 110], [24, 100], [36, 120], [48, 108], [53, 118]];
+  const map = new Map(anchors);
+  const keys = anchors.map(a => a[0]);
+  const bars = [];
+  for (let i = 0; i <= 53; i++) {
+    let p;
+    if (map.has(i)) p = map.get(i);
+    else {
+      let prevK = keys[0], nextK = keys[keys.length - 1];
+      for (let k = 0; k < keys.length - 1; k++) {
+        if (i > keys[k] && i < keys[k + 1]) { prevK = keys[k]; nextK = keys[k + 1]; break; }
+      }
+      p = map.get(prevK) + ((i - prevK) / (nextK - prevK)) * (map.get(nextK) - map.get(prevK));
+    }
+    bars.push({ ts: baseTs + i * stepMs, o: p, h: p + 0.5, l: p - 0.5, c: p, v: 1000 });
+  }
+  bars.push({ ts: baseTs + 54 * stepMs, o: 119, h: 125, l: 118.5, c: 124, v: 1200 });
+  bars.push({ ts: baseTs + 55 * stepMs, o: 124, h: 128, l: 123, c: 127, v: 1200 });
+  // Bar 56 breaks HL (107.5) -> BROKEN
+  bars.push({ ts: baseTs + 56 * stepMs, o: 125, h: 125, l: 106.0, c: 107.0, v: 3000 });
+  const stBroken = ctx.extract4hStructureStateV19_(bars, cfg);
+  assert.strictEqual(stBroken.st, 'BROKEN', 'v19.9: пробой HL на закрытом 4H баре обязан давать BROKEN: ' + JSON.stringify(stBroken));
+
+  // Unclosed current 4H bar dropped by parse4hClosedBarsV19_ (0% repainting)
+  const curOpen = Math.floor(Date.now() / stepMs) * stepMs;
+  const rawJson = JSON.stringify({
+    data: [
+      { time: curOpen - 2 * stepMs, open: 100, high: 105, low: 99, close: 104, baseVol: 10 },
+      { time: curOpen - stepMs, open: 104, high: 108, low: 103, close: 107, baseVol: 10 },
+      { time: curOpen, open: 107, high: 150, low: 107, close: 149, baseVol: 10 }
+    ]
+  });
+  const parsed = ctx.parse4hClosedBarsV19_(rawJson, curOpen + 60000);
+  assert.strictEqual(parsed.length, 2, 'v19.9: незакрытый 4H бар обязан отбрасываться');
+  assert(parsed.every(b => b.ts < curOpen), 'v19.9: в массиве баров не должно быть незакрытых свечей');
+  pass('v19.9: closed-bar HL invalidation aborts ZL2C (BROKEN) & unclosed 4H bar strictly dropped');
+}
+
+// ---------- TEST 115 (v19.9): PATH_B (C5) precedence, 100% live-cache parity (no impHigh mutation), & isEarlyApproach38 ----------
+{
+  const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
+  const baseTs = 1700000000000;
+  const stepMs = 4 * 3600 * 1000;
+  // 5-swing LONG ending on confirmed H5 (H1->L2->H3->L4->H5)
+  const anchors = [[0, 100], [10, 115], [20, 106], [32, 126], [42, 116], [54, 140], [60, 132]];
+  const map = new Map(anchors);
+  const keys = anchors.map(a => a[0]);
+  const bars = [];
+  for (let i = 0; i <= 60; i++) {
+    let p;
+    if (map.has(i)) p = map.get(i);
+    else {
+      let prevK = keys[0], nextK = keys[keys.length - 1];
+      for (let k = 0; k < keys.length - 1; k++) {
+        if (i > keys[k] && i < keys[k + 1]) { prevK = keys[k]; nextK = keys[k + 1]; break; }
+      }
+      p = map.get(prevK) + ((i - prevK) / (nextK - prevK)) * (map.get(nextK) - map.get(prevK));
+    }
+    bars.push({ ts: baseTs + i * stepMs, o: p, h: p + 0.5, l: p - 0.5, c: p, v: 1000 });
+  }
+  const st = ctx.extract4hStructureStateV19_(bars, cfg);
+  assert.strictEqual(st.st, 'ACTIVE', 'PATH_B: подтверждённая 5-свинговая структура должна быть ACTIVE: ' + JSON.stringify(st));
+  assert.strictEqual(st.pathMode, 'PATH_B', 'PATH_B: при подтверждённом 5-м свинге приоритет у PATH_B');
+  assert.strictEqual(st.swingSource, 'C5');
+  assert(st.chain.startsWith('✓ [5 свингов] '), 'PATH_B: chain должен начинаться с ✓ [5 свингов]');
+
+  // 100% live-cache parity: livePrice > impHigh must NEVER mutate state.impHigh
+  const origImpHigh = st.impHigh;
+  const origImpLow = st.impLow;
+  const resAbove = ctx.evaluateLivePoiFromStateV19_(st, origImpHigh + 10, cfg);
+  assert.strictEqual(st.impHigh, origImpHigh, 'live-cache parity: evaluateLivePoiFromStateV19_ не должен мутировать impHigh');
+  assert.strictEqual(st.impLow, origImpLow, 'live-cache parity: evaluateLivePoiFromStateV19_ не должен мутировать impLow');
+  assert.strictEqual(resAbove.status, 'STRUCT_WAIT_POI');
+  assert.strictEqual(resAbove.isEarlyApproach38, false);
+
+  // Early approach 38-50%: ~42% retrace
+  const price42 = origImpHigh - (origImpHigh - origImpLow) * 0.42;
+  const res42 = ctx.evaluateLivePoiFromStateV19_(st, price42, cfg);
+  assert.strictEqual(res42.status, 'STRUCT_WAIT_POI');
+  assert.strictEqual(res42.isEarlyApproach38, true, 'isEarlyApproach38 обязан быть true при откате 42%');
+  pass('v19.9: PATH_B (C5) precedence, 100% live-cache parity (no impHigh mutation), & isEarlyApproach38 verified');
+}
+
+// ---------- TEST 116 (v19.9): History POI path-invariant deduplication (PATH_A -> PATH_B promotion preserves firstSeenStr) ----------
+{
+  const activeMap = { 'LONG|COWUSDT': { firstSeenStr: '2026-04-14 08:30', invPrefix: '0.1079' } };
+  const promotedLong = [{
+    sym: 'COWUSDT', mkt: 'Крипто', price: 0.1136, poiLabel: 'Fib 75% (Discount)',
+    retracePct: 75, impBoundsStr: '0.1079 → 0.1306', invLvl: 0.1079, distInvPct: 5.02,
+    eff: 0.43, totalVol24: 15000000, pathMode: 'PATH_B', swingSource: 'C5'
+  }];
+  const freshRecs = ctx.assignFirstSeenAndCollectHistoryV19_(activeMap, promotedLong, [], '2026-04-14 12:30');
+  assert.strictEqual(promotedLong[0].firstSeenStr, '2026-04-14 08:30', 'Переход PATH_A → PATH_B должен сохранять firstSeenStr');
+  assert.strictEqual(freshRecs.length, 0, 'Переход PATH_A → PATH_B по тому же invLvl не должен создавать дубль в ИСТОРИЯ POI');
+  pass('v19.9: History POI path-invariant deduplication (PATH_A -> PATH_B preserves firstSeenStr, 0 duplicates)');
+}
+
+// ---------- TEST 117 (v19.9): Static invariants (VERSION_V19, ZL_CONFIG_V199, 7 tabs, STR4H_V199U_, approach38 meta, PATH_A tint) ----------
+{
+  const ver = vm.runInContext('VERSION_V19', ctx);
+  const zlCfg = vm.runInContext('ZL_CONFIG_V199', ctx);
+  const keepTabs = vm.runInContext('KEEP_TABS_V19', ctx);
+  assert.strictEqual(ver, 'v19.9', 'VERSION_V19 должна быть v19.9');
+  assert(zlCfg && zlCfg.enabled === true && zlCfg.bosMode === '2CLOSE' && zlCfg.bosConfirmBars === 2, 'ZL_CONFIG_V199 должен задавать 2CLOSE / 2 бара');
+  assert.strictEqual(keepTabs.length, 7, 'KEEP_TABS_V19 обязан содержать ровно 7 вкладок');
+  assert(code.includes('STR4H_V199U_'), 'Кэш-ключ 4H обязан быть обновлён до STR4H_V199U_');
+  assert(code.includes('подход 38–50%: '), 'Мета-строка POI должна показывать счётчик подход 38–50%');
+  assert(code.includes("if (it.pathMode === 'PATH_A') rb[8] = '#F1F5F9';"), 'renderPoiTabV19_ должен мягко подсвечивать колонку I для PATH_A');
+  pass('v19.9: static invariants (VERSION_V19, ZL_CONFIG_V199, 7 tabs, STR4H_V199U_, approach38 meta, PATH_A tint) verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

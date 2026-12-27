@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 103;
+const TOTAL = 106;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2997,6 +2997,140 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(rFvg.hitFvg, fFvg.hitFvg, 'Cache parity hitFvg при пробое дна FVG');
   assert.strictEqual(rFvg.fvgStr, fFvg.fvgStr, 'Cache parity fvgStr при пробое дна FVG');
   pass('Deep 10-Track Audit: MTF FVG non-truncation & 100% updateRow cache parity (strongLvl/OB/FVG) verified');
+}
+
+// Тест 104 (QA-Control — parseClosedBarsV19_ nowMs, NaN ATR guards в LuxAlgo/StrictBos/Liquidity, maxWickIdx==null)
+{
+  const oldTs = 1700000000000;
+  const payload = {
+    code: 0,
+    data: [
+      { time: oldTs, open: 100, high: 105, low: 99, close: 103 },
+      { time: oldTs + 14400000, open: 103, high: 107, low: 102, close: 106 }
+    ]
+  };
+  // Некорректные nowMs (-1, true, ' ') обязаны откатываться на Date.now(), а не выбрасывать все закрытые бары
+  assert.strictEqual(ctx.parseClosedBarsV19_(payload, 240, -1).length, 2, 'nowMs=-1 не должен обнулять бары');
+  assert.strictEqual(ctx.parseClosedBarsV19_(payload, 240, true).length, 2, 'nowMs=true не должен обнулять бары');
+  assert.strictEqual(ctx.parseClosedBarsV19_(payload, 240, '   ').length, 2, 'nowMs="   " не должен обнулять бары');
+
+  // NaN ATR в runLuxAlgoLegV19_ / runStrictBosCheckV19_ не должен ломать детекцию BOS/Sweep
+  const flatBars = [];
+  for (let i = 0; i < 30; i++) {
+    const p = 100 + (i < 10 ? 0 : (i < 15 ? 5 : (i < 20 ? 1 : 8)));
+    flatBars.push({ ts: oldTs + i * 14400000, o: p, h: p + 0.5, l: p - 0.5, c: p });
+  }
+  const legRes = ctx.runLuxAlgoLegV19_(flatBars, 3, NaN);
+  assert(legRes && legRes.dir === 'LONG', 'runLuxAlgoLegV19_ обязан находить BOS при atr=NaN, получено: ' + (legRes && legRes.dir));
+  const strictNan = ctx.runStrictBosCheckV19_(flatBars, [{ i: 5, t: 'L', p: 99.5 }, { i: 12, t: 'H', p: 105.5 }, { i: 17, t: 'L', p: 100.5 }], NaN, { strictR: 2 });
+  assert.strictEqual(strictNan.dir, 'NONE', 'runStrictBosCheckV19_ при atr=NaN безопасно возвращает empty');
+  const strictInf = ctx.runStrictBosCheckV19_(flatBars, [{ i: 5, t: 'L', p: 99.5 }, { i: 12, t: 'H', p: 105.5 }, { i: 17, t: 'L', p: 100.5 }], Infinity, { strictR: 2 });
+  assert.strictEqual(strictInf.dir, 'LONG', 'runStrictBosCheckV19_ обязан находить BOS при atr=Infinity, получено: ' + (strictInf && strictInf.dir));
+
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
+  assert(src.includes('pool.maxWickIdx == null || j <= pool.maxWickIdx'), 'analyzeLiquidityTfV19_ обязан использовать == null для maxWickIdx');
+  assert(src.includes('const safeAtr = (isFinite(atr) && atr > 0) ? atr : 0;'), 'dedupePools обязан защищать atr от NaN');
+  pass('QA-Control (10-Agent Audit): nowMs validation, NaN ATR guards & maxWickIdx==null verified');
+}
+
+// Тест 105 (QA-Control — 100% cache parity для rawObLo/rawObHi recovery и обновления rangeStr при toggle isRange)
+{
+  const bars = [];
+  for (let i = 0; i < 40; i++) {
+    const base = 100 + (i % 2) * 0.5;
+    bars.push({ ts: 1700000000000 + i * 14400000, o: base, h: base + 1, l: base - 1, c: base, v: 1000 });
+  }
+  const seq = [
+    [100, 102, 99, 101], [101, 104, 100, 103], [103, 106, 102, 105], [105, 107, 104, 106],
+    [106, 106.5, 103, 104], [104, 104.5, 101, 102], [102, 102.5, 98.5, 99], [99, 99.5, 97, 98],
+    [98, 101, 97.5, 100], [100, 102, 99.5, 101.5], [101.5, 110, 102, 109], [109, 118, 108, 117],
+    [117, 120, 115, 118], [118, 119, 114, 115],
+    [115, 116, 112, 113], [113, 114, 110, 111], [111, 112, 109, 110], [110, 111, 108.5, 109]
+  ];
+  for (let j = 0; j < seq.length; j++) {
+    const idx = 40 + j;
+    bars[idx] = { ts: 1700000000000 + idx * 14400000, o: seq[j][0], h: seq[j][1], l: seq[j][2], c: seq[j][3], v: 1000 };
+  }
+  const opts = { tf: '4h', swingLen: 5, internalLen: 3, fibMin: 50, fibMax: 88, enableRangeDetect: false };
+  const mFresh = ctx.analyzeSmcTfV19_(bars, 109.0, opts);
+  assert(mFresh.rawObLo != null && mFresh.rawObHi != null, 'analyzeSmcTfV19_ обязан сохранять rawObLo/rawObHi');
+  // Кэшируем в момент временного прокола ниже rawObLo (obLo=null), затем цена возвращается выше rawObLo
+  const dipLp = mFresh.rawObLo - 0.5;
+  const mDip = ctx.analyzeSmcTfV19_(bars, dipLp, opts);
+  assert.strictEqual(mDip.obLo, null, 'При live-проколе ниже OB текущий obLo должен быть null');
+  assert.strictEqual(mDip.rawObLo, mFresh.rawObLo, 'При live-проколе rawObLo обязан сохраняться для кэша');
+  const cachedDip = { priceUsed: dipLp, rows: [mDip], byTf: { '4h': mDip } };
+  const recBack = ctx.recomputeMtfForLivePriceV19_(cachedDip, 109.0).byTf['4h'];
+  assert.strictEqual(recBack.obLo, mFresh.obLo, 'После возврата цены выше OB obLo обязан восстановиться из rawObLo');
+  assert.strictEqual(recBack.obStr, mFresh.obStr, 'После возврата цены выше OB obStr обязан совпасть со свежим расчётом');
+
+  // Toggle isRange true <-> false обязан синхронно обновлять rangeStr
+  const rngRow = {
+    tf: '4h', label: '4H', status: 'RANGE', dir: 'RANGE', biasDir: 'LONG', isRange: true, rangeCondMet: true, rangeScore: 4,
+    boxLo: 100, boxHi: 120, boxEq: 110, strongLvl: 90, weakLvl: 130, atr: 2, fibMin: 50, fibMax: 85,
+    rangeStr: '[100.000 – 120.000] · EQ 110.000', fvgs: []
+  };
+  const mOut = ctx.recomputeMtfForLivePriceV19_({ priceUsed: 110, rows: [rngRow], byTf: { '4h': rngRow } }, 125).byTf['4h'];
+  assert.strictEqual(mOut.isRange, false, 'При выходе за boxHi+0.3*atr isRange должен стать false');
+  assert(mOut.rangeStr.includes('→') && !mOut.rangeStr.includes('EQ'), 'При выходе из RANGE rangeStr обязан переключиться на strong → weak: ' + mOut.rangeStr);
+  const mIn = ctx.recomputeMtfForLivePriceV19_({ priceUsed: 125, rows: [mOut], byTf: { '4h': mOut } }, 110).byTf['4h'];
+  assert.strictEqual(mIn.isRange, true, 'При возврате внутрь коробки isRange должен стать true');
+  assert(mIn.rangeStr.includes('EQ'), 'При возврате в RANGE rangeStr обязан переключиться на [boxLo – boxHi] · EQ: ' + mIn.rangeStr);
+  pass('QA-Control (10-Agent Audit): rawOb recovery parity & rangeStr update on isRange toggle verified');
+}
+
+// Тест 106 (QA-Control — computeCounterTrendRoomV19_ rounding gap/degenerate OB, 1D=NONE roles, lookbackBars, chg24 & finally flush)
+{
+  // 1) rawRetrace = 85.3% (округляется до 85 == fibMax) обязан давать PAST_FIBMAX_BEFORE_STRONG, а не BEFORE_POI
+  const roomGap = ctx.computeCounterTrendRoomV19_({
+    tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false,
+    strongLvl: 100, weakLvl: 200, fibMin: 50, fibMax: 85
+  }, 114.7);
+  assert.strictEqual(roomGap.state, 'PAST_FIBMAX_BEFORE_STRONG', 'rawRetrace=85.3% обязан давать PAST_FIBMAX_BEFORE_STRONG, получено: ' + roomGap.state);
+
+  // 2) Вырожденный OB { obLo: 0, obHi: 140 } не должен попадать в кандидаты BEFORE_POI
+  const roomDegOb = ctx.computeCounterTrendRoomV19_({
+    tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false,
+    strongLvl: 100, weakLvl: 200, fibMin: 50, fibMax: 85, obLo: 0, obHi: 140, fvgs: [{ lo: 0, hi: 145 }]
+  }, 180);
+  assert.strictEqual(roomDegOb.state, 'BEFORE_POI');
+  assert(!roomDegOb.text.includes('OB') && !roomDegOb.text.includes('FVG'), 'Вырожденные OB/FVG с lo=0 не должны попадать в room: ' + roomDegOb.text);
+
+  // 3) 1D = NONE + 1W = LONG + 4H = LONG (subDir=SHORT, retrace=20%): нет ложного "Синхрон с 1D" / "СИНХРОН 1D+4H" / "NONE(0%)"
+  const mkRow = (tf, label, dir, extra) => Object.assign({
+    tf, label, dir, biasDir: dir, isRange: false, inPoi: false, inOte: false,
+    retracePct: 20, zone: 'Premium', subDir: dir, minorDir: dir,
+    strongLvl: 100, weakLvl: 200, fibMin: 50, fibMax: 85, hasDisp: true, hasFvg: true
+  }, extra || {});
+  const byTf = {
+    '1w': mkRow('1w', '1W', 'LONG'),
+    '1d': mkRow('1d', '1D', 'NONE', { retracePct: 0, strongLvl: null, weakLvl: null }),
+    '4h': mkRow('4h', '4H', 'LONG', { subDir: 'SHORT', retracePct: 20 }),
+    '1h': mkRow('1h', '1H', 'LONG'),
+    '15m': mkRow('15m', '15m', 'LONG')
+  };
+  const sum = ctx.populateMtfRolesAndRoomV19_(byTf, 180, 'BTC');
+  assert(!byTf['4h'].role.includes('синхрон с 1D') && !byTf['4h'].role.includes('Синхрон с 1D'), 'При 1D=NONE h4.role не должен писать синхрон с 1D: ' + byTf['4h'].role);
+  assert(!byTf['4h'].roleHuman.includes('4H по дню'), 'При 1D=NONE h4.roleHuman не должен писать 4H по дню: ' + byTf['4h'].roleHuman);
+  assert(!sum.masterBadge.includes('СИНХРОН 1D+4H'), 'При 1D=NONE masterBadge не должен писать СИНХРОН 1D+4H: ' + sum.masterBadge);
+  assert(!sum.masterHuman.includes('1D и 4H'), 'При 1D=NONE masterHuman не должен писать 1D и 4H: ' + sum.masterHuman);
+  assert(!sum.shortCtx.includes('NONE(0%)'), 'shortCtx не должен писать NONE(0%): ' + sum.shortCtx);
+
+  // 4) 1D = NONE + 4H isRange=true не должен писать "1D NONE"
+  byTf['4h'] = mkRow('4h', '4H', 'RANGE', { isRange: true, boxLo: 150, boxHi: 190, boxAge: 10, rangePosPct: 75 });
+  ctx.populateMtfRolesAndRoomV19_(byTf, 180, 'BTC');
+  assert(!byTf['4h'].role.includes('1D NONE'), 'При 1D=NONE и 4H RANGE не должно быть 1D NONE: ' + byTf['4h'].role);
+
+  // 5) formatLiquidityCardRowV19_ при lookbackBars=undefined не должен печатать "undefined"
+  const liqUndef = ctx.formatLiquidityCardRowV19_({ ok: true, tf: '4h', swept: false, sweep: null, nearestBsl: null, nearestSsl: null }, '4H');
+  assert(!liqUndef.val.includes('undefined'), 'formatLiquidityCardRowV19_ не должен печатать undefined: ' + liqUndef.val);
+
+  // 6) Статические проверки run4hPoiScanV19_ (last>0 guard + finally flushListingEmailOnce) и chg24Clean finite guard
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
+  assert(src.includes('if (!(isFinite(last) && last > 0)) return;'), 'run4hPoiScanV19_ обязан отсеивать невалидный t.last');
+  assert(src.includes('} finally {\n    flushListingEmailOnce();\n  }'), 'run4hPoiScanV19_ обязан гарантировать flushListingEmailOnce в finally');
+  assert(src.includes('const chg24Clean = (isFinite(chg24Num) && Math.abs(chg24Num) >= 0.005) ? chg24Num : 0;'), 'renderBtcTabV19_ обязан защищать chg24Clean от Infinity/NaN');
+  pass('QA-Control (10-Agent Audit): room gap/OB, 1D=NONE roles, lookbackBars, chg24Clean & finally email flush verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 106;
+const TOTAL = 110;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2885,7 +2885,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(fnSrc.includes('sw[k].i === sw[k - 1].i'), '4H-Audit: должна быть защита от вырожденной outside-свечи');
   assert(fnSrc.includes('runExt = sw[3].p;'), '4H-Audit: consecBos=0 обязан сбрасывать runExt');
   assert(fnSrc.includes('isObBrokenFrom'), '4H-Audit: OB обязан проверяться на пробой с obIdx + 1');
-  assert(fnSrc.includes('bars[m].l <= obMid && bars[m].c > obBar.h'), '4H-Audit: должна быть 50% митигация OB в хвосте');
+  assert(fnSrc.includes('obMidTouched') && fnSrc.includes('bars[m].l <= obMid'), '4H-Audit: должна быть 50% митигация OB в хвосте (1-bar и 2-bar)');
   assert(fnSrc.includes('impStartIdx + 1') && fnSrc.includes('impEndIdx + 1'), '4H-Audit: цикл FVG обязан покрывать impStartIdx+1..impEndIdx+1');
   assert(fnSrc.includes('if (bars[m].l < fHi) fHi = bars[m].l;'), '4H-Audit: частичная митигация FVG обязана сужать fHi');
   pass('Antigravity 4H Core & POI Audit: OB obIdx+1/50% mit, FVG range/narrowing, consecBos reset & NaN-safe live eval verified');
@@ -3025,7 +3025,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const strictNan = ctx.runStrictBosCheckV19_(flatBars, [{ i: 5, t: 'L', p: 99.5 }, { i: 12, t: 'H', p: 105.5 }, { i: 17, t: 'L', p: 100.5 }], NaN, { strictR: 2 });
   assert.strictEqual(strictNan.dir, 'NONE', 'runStrictBosCheckV19_ при atr=NaN безопасно возвращает empty');
   const strictInf = ctx.runStrictBosCheckV19_(flatBars, [{ i: 5, t: 'L', p: 99.5 }, { i: 12, t: 'H', p: 105.5 }, { i: 17, t: 'L', p: 100.5 }], Infinity, { strictR: 2 });
-  assert.strictEqual(strictInf.dir, 'LONG', 'runStrictBosCheckV19_ обязан находить BOS при atr=Infinity, получено: ' + (strictInf && strictInf.dir));
+  assert.strictEqual(strictInf.dir, 'NONE', 'runStrictBosCheckV19_ при atr=Infinity обязан безопасно возвращать empty, получено: ' + (strictInf && strictInf.dir));
 
   const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
   assert(src.includes('pool.maxWickIdx == null || j <= pool.maxWickIdx'), 'analyzeLiquidityTfV19_ обязан использовать == null для maxWickIdx');
@@ -3131,6 +3131,218 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(src.includes('} finally {\n    flushListingEmailOnce();\n  }'), 'run4hPoiScanV19_ обязан гарантировать flushListingEmailOnce в finally');
   assert(src.includes('const chg24Clean = (isFinite(chg24Num) && Math.abs(chg24Num) >= 0.005) ? chg24Num : 0;'), 'renderBtcTabV19_ обязан защищать chg24Clean от Infinity/NaN');
   pass('QA-Control (10-Agent Audit): room gap/OB, 1D=NONE roles, lookbackBars, chg24Clean & finally email flush verified');
+}
+
+// Тест 107 (Wave-2 QA — cachePutChunkedV19_ atomicity, cacheGetChunkedV19_ int check, fetchBitunixTickersV19_ guards, extractUtcDayRefFromBarsV19_)
+{
+  // 1) cachePutChunkedV19_: putAll ДО removeAll; при ошибке putAll старые чанки не удаляются
+  const store = { 'T_N': '3:90000', 'T_0': 'a', 'T_1': 'b', 'T_2': 'c' };
+  const ops = [];
+  let throwPut = true;
+  const origCS = ctx.CacheService;
+  ctx.CacheService = {
+    getScriptCache: () => ({
+      get: (k) => (k in store ? store[k] : null),
+      getAll: (keys) => { const r = {}; keys.forEach(k => { if (k in store) r[k] = store[k]; }); return r; },
+      putAll: (map) => { ops.push('putAll'); if (throwPut) throw new Error('quota'); Object.assign(store, map); },
+      removeAll: (keys) => { ops.push('removeAll'); keys.forEach(k => delete store[k]); }
+    })
+  };
+  try {
+    ctx.cachePutChunkedV19_('T_', { ok: 1 }, 60);
+    assert.strictEqual(store['T_2'], 'c', 'При ошибке putAll старые чанки НЕ должны удаляться');
+    assert.deepStrictEqual(ops, ['putAll'], 'removeAll не должен вызываться до успешного putAll');
+    throwPut = false;
+    ops.length = 0;
+    ctx.cachePutChunkedV19_('T_', { ok: 2 }, 60);
+    assert.deepStrictEqual(ops, ['putAll', 'removeAll'], 'removeAll обязан вызываться строго ПОСЛЕ putAll');
+    assert.strictEqual(store['T_2'], undefined, 'После успешного putAll устаревший чанк T_2 обязан быть удалён');
+    // undefined obj -> no-op
+    ops.length = 0;
+    ctx.cachePutChunkedV19_('T_', undefined, 60);
+    assert.strictEqual(ops.length, 0, 'cachePutChunkedV19_(undefined) обязан безопасно выходить');
+    // Нецелое n в метаданных -> null
+    store['BAD_N'] = '1.5:10';
+    store['BAD_0'] = '1234567890';
+    assert.strictEqual(ctx.cacheGetChunkedV19_('BAD_'), null, 'cacheGetChunkedV19_ обязан отклонять нецелое n');
+  } finally {
+    ctx.CacheService = origCS;
+  }
+
+  // 2) fetchBitunixTickersV19_: отрицательный quoteVol -> fallback на baseVol*last, NaN/null-элементы, badCode
+  const origUfa = ctx.UrlFetchApp;
+  const origCS2 = ctx.CacheService;
+  ctx.CacheService = { getScriptCache: () => ({ get: () => null, getAll: () => ({}), putAll: () => {}, removeAll: () => {} }) };
+  try {
+    const mkResp = (obj) => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(obj) });
+    const mockPairs = [{ symbol: 'BTCUSDT', symbolStatus: 'OPEN' }];
+    for (let pi = 1; pi < 100; pi++) mockPairs.push({ symbol: 'MOCK' + pi + 'USDT', symbolStatus: 'OPEN' });
+    ctx.UrlFetchApp = {
+      fetchAll: () => [
+        mkResp({ code: 0, data: mockPairs }),
+        mkResp({ code: null, data: [] })
+      ]
+    };
+    assert.throws(() => ctx.fetchBitunixTickersV19_(), /Bitunix tickers API error/, 'code: null обязан бросать ошибку');
+    ctx.UrlFetchApp = {
+      fetchAll: () => [
+        mkResp({ code: 0, data: mockPairs }),
+        mkResp({ code: 0, data: [null, { symbol: 'BTCUSDT', lastPrice: '100', open: 'NaN', high: 'Infinity', low: '-5', quoteVol: '-100', baseVol: '25' }] })
+      ]
+    };
+    const tk = ctx.fetchBitunixTickersV19_().tickers;
+    assert.strictEqual(tk.length, 1, 'Валидный тикер должен сохраниться после пропуска null');
+    assert.strictEqual(tk[0].qv, 2500, 'Отрицательный quoteVol обязан откатываться на baseVol * last');
+    assert.strictEqual(tk[0].chgPct, 0, 'NaN open обязан давать chgPct=0');
+    assert.strictEqual(tk[0].high, 0, 'Infinity high обязан санитизироваться в 0');
+  } finally {
+    ctx.UrlFetchApp = origUfa;
+    ctx.CacheService = origCS2;
+  }
+
+  // 3) extractUtcDayRefFromBarsV19_: nowMs=true/Infinity -> Date.now(), невалидный close пропускается
+  const day0 = Math.floor(Date.now() / 86400000) * 86400000;
+  const utcBars = [
+    { ts: day0 - 14400000, o: 99, h: 102, l: 98, c: 101 },
+    { ts: day0, o: 101, h: 105, l: 100, c: 104 }
+  ];
+  assert.strictEqual(ctx.extractUtcDayRefFromBarsV19_(utcBars, true), 101, 'nowMs=true не должен трактоваться как 1970-01-01');
+  assert.strictEqual(ctx.extractUtcDayRefFromBarsV19_(utcBars, Infinity), 101, 'nowMs=Infinity не должен ломать расчёт');
+  pass('Wave-2 QA: cachePutChunked atomicity, ticker NaN/neg-qv/code:null guards & UTC day ref nowMs verified');
+}
+
+// Тест 108 (Wave-2 QA — 2-bar 50% OB mitigation, checkDisplacementAndFvg atr=0, runLuxAlgoLeg n<=effSize, 1W+4H sync label)
+{
+  // 1) checkDisplacementAndFvgV19_ при atr=0 или NaN обязан возвращать { hasDisp: false, hasFvg: false }
+  const dBars = [
+    { ts: 1, o: 100, h: 101, l: 99, c: 100.5 },
+    { ts: 2, o: 100.5, h: 102, l: 100, c: 101.5 },
+    { ts: 3, o: 101.5, h: 105, l: 101.2, c: 104.5 }
+  ];
+  const dispZero = ctx.checkDisplacementAndFvgV19_(dBars, 2, 'LONG', 0);
+  assert.strictEqual(dispZero.hasDisp, false, 'atr=0 не должен давать ложный hasDisp: true');
+  assert.strictEqual(dispZero.hasFvg, false, 'atr=0 обязан возвращать hasFvg: false');
+  const dispNan = ctx.checkDisplacementAndFvgV19_(dBars, 2, 'LONG', NaN);
+  assert.strictEqual(dispNan.hasDisp, false, 'atr=NaN обязан возвращать hasDisp: false');
+  assert.strictEqual(dispNan.hasFvg, false, 'atr=NaN обязан возвращать hasFvg: false');
+
+  // 2) runLuxAlgoLegV19_ при n <= effSize обязан возвращать trailTop: null, trailBot: null (без ±Infinity)
+  const shortBars = [{ ts: 1, o: 10, h: 11, l: 9, c: 10 }, { ts: 2, o: 10, h: 12, l: 9.5, c: 11 }];
+  const shortLeg = ctx.runLuxAlgoLegV19_(shortBars, 5, 1);
+  assert.strictEqual(shortLeg.trailTop, null, 'trailTop при n<=effSize обязан быть null, а не -Infinity');
+  assert.strictEqual(shortLeg.trailBot, null, 'trailBot при n<=effSize обязан быть null, а не Infinity');
+
+  // 3) 2-bar 50% OB mitigation в extract4hStructureStateV19_: свеча m касается obMid, свеча m+1 закрывается выше obBar.h -> OB митигирован
+  const obBase = buildBarsFromPivots([100, 125, 112, 150, 132, 185, 168], 10, 0.8);
+  const st0 = ctx.extract4hStructureStateV19_(obBase, cfg);
+  assert.strictEqual(st0.st, 'ACTIVE', 'Базовая 4H структура обязана быть ACTIVE');
+  assert(st0.obLo != null && st0.obHi != null && st0.obHi > st0.obLo, 'Базовая 4H структура обязана иметь активный OB');
+  const obMid = (st0.obLo + st0.obHi) * 0.5;
+  const lastTs = obBase[obBase.length - 1].ts;
+  // Бар 1: касается obMid (l = obMid - 0.05 >= obLo), но закрывается ВНУТРИ OB (c = obMid + 0.05 <= obHi) -> ещё НЕ митигирован
+  const ob1Bar = obBase.concat([{ ts: lastTs + 14400000, o: st0.obHi + 1, h: st0.obHi + 1.5, l: Math.max(st0.obLo + 0.01, obMid - 0.05), c: Math.min(st0.obHi - 0.01, obMid + 0.05), v: 1000 }]);
+  const st1Bar = ctx.extract4hStructureStateV19_(ob1Bar, cfg);
+  assert(st1Bar.obLo != null, 'После одного касания obMid без отскока выше obBar.h OB обязан оставаться активным');
+  // Бар 2: закрывается ВЫШЕ obBar.h -> 2-bar 50% митигация!
+  const ob2Bar = ob1Bar.concat([{ ts: lastTs + 28800000, o: obMid, h: st0.obHi + 3, l: obMid, c: st0.obHi + 2, v: 1000 }]);
+  const st2Bar = ctx.extract4hStructureStateV19_(ob2Bar, cfg);
+  assert.strictEqual(st2Bar.obLo, null, 'После 2-bar касания obMid + закрытия выше obBar.h OB обязан быть митигирован (obLo=null)');
+
+  // 4) populateMtfRolesAndRoomV19_: при 1D=NONE и 1W=SHORT != 4H=LONG не должно быть ложного "1W+4H"
+  const mkR = (tf, label, dir) => ({
+    tf, label, dir, biasDir: dir, isRange: false, inPoi: false, inOte: false,
+    retracePct: 20, zone: 'Premium', subDir: dir, minorDir: dir,
+    strongLvl: 100, weakLvl: 200, fibMin: 50, fibMax: 85, hasDisp: true, hasFvg: true
+  });
+  const byTfDiff = {
+    '1w': mkR('1w', '1W', 'SHORT'),
+    '1d': mkR('1d', '1D', 'NONE'),
+    '4h': mkR('4h', '4H', 'LONG'),
+    '1h': mkR('1h', '1H', 'LONG'),
+    '15m': mkR('15m', '15m', 'LONG')
+  };
+  // Делаем htfDir=LONG (4H fallback при 1D=NONE и 1W=RANGE)
+  byTfDiff['1w'].isRange = true;
+  byTfDiff['1w'].dir = 'RANGE';
+  const sumW1Rng = ctx.populateMtfRolesAndRoomV19_(byTfDiff, 180, 'BTC');
+  assert(!sumW1Rng.masterBadge.includes('1W+4H'), 'При 1W=RANGE masterBadge не должен писать 1W+4H: ' + sumW1Rng.masterBadge);
+  assert(!sumW1Rng.masterHuman.includes('1W и 4H'), 'При 1W=RANGE masterHuman не должен писать 1W и 4H: ' + sumW1Rng.masterHuman);
+  pass('Wave-2 QA: 2-bar 50% OB mitigation, disp atr=0 guard, null trailTop/Bot & 1W+4H sync label verified');
+}
+
+// Тест 109 (Wave-2 QA — Live-Price Cache Parity: rawSweep recovery, subStatus on isRange toggle, sweepExt:null in canReuseManualMtfCacheV19_)
+{
+  // 1) canReuseManualMtfCacheV19_: sweepExt=null не должен вызывать вечный cache miss, а livePrice=Infinity обязан возвращать false
+  const cachedNullExt = {
+    cachedPrice: 100,
+    h4State: { st: 'ACTIVE' },
+    mtf: { liq1d: { swept: true, sweep: { side: 'BSL', sweepExt: null } }, liq4h: null }
+  };
+  assert.strictEqual(ctx.canReuseManualMtfCacheV19_(cachedNullExt, 100.2), true, 'sweepExt=null не должен ломать переиспользование кэша');
+  assert.strictEqual(ctx.canReuseManualMtfCacheV19_(cachedNullExt, Infinity), false, 'livePrice=Infinity обязан возвращать false');
+
+  // 2) recomputeMtfForLivePriceV19_: rawSweep recovery + subStatus sync при toggle isRange
+  const rowWithSweep = {
+    tf: '1h', label: '1H', status: 'RANGE', dir: 'RANGE', biasDir: 'LONG', isRange: true, rangeCondMet: true, rangeScore: 4,
+    boxLo: 100, boxHi: 120, boxEq: 110, strongLvl: 90, weakLvl: 130, atr: 2, fibMin: 50, fibMax: 85,
+    subDir: 'LONG', subStatus: 'Int LONG ↑ (BOS 115.00, внутри боковика)',
+    rawSweep: { type: 'BSL_SWEEP', lvl: 121, ext: 123, idx: 50 },
+    sweep: null,
+    fvgs: []
+  };
+  // Цена 125 > ext 123 -> sweep=null, выход из боковика -> subStatus переключается на 'по тренду'
+  const rOut = ctx.recomputeMtfForLivePriceV19_({ priceUsed: 125, rows: [rowWithSweep], byTf: { '1h': rowWithSweep } }, 125).byTf['1h'];
+  assert.strictEqual(rOut.isRange, false, 'Выход за boxHi+0.3*atr обязан снять isRange');
+  assert.strictEqual(rOut.sweep, null, 'При lp=125 > ext=123 sweep обязан быть null');
+  assert(rOut.subStatus.includes('по тренду'), 'При выходе из RANGE subStatus обязан переключиться на по тренду: ' + rOut.subStatus);
+  // Возврат цены на 115 (внутрь коробки и ниже ext=123) -> sweep восстанавливается из rawSweep, subStatus -> 'внутри боковика'
+  const rBack = ctx.recomputeMtfForLivePriceV19_({ priceUsed: 125, rows: [rOut], byTf: { '1h': rOut } }, 115).byTf['1h'];
+  assert.strictEqual(rBack.isRange, true, 'Возврат в коробку обязан вернуть isRange=true');
+  assert(rBack.sweep && rBack.sweep.type === 'BSL_SWEEP', 'При возврате ниже ext=123 sweep обязан восстановиться из rawSweep');
+  assert(rBack.subStatus.includes('внутри боковика'), 'При возврате в RANGE subStatus обязан переключиться на внутри боковика: ' + rBack.subStatus);
+  pass('Wave-2 QA: rawSweep recovery, subStatus isRange sync & canReuseManualMtfCacheV19_ sweepExt:null verified');
+}
+
+// Тест 110 (Wave-2 QA — History 8KB overflow fallback, setupAndRunV195 abort toast & onEditV195 afterKey normalization)
+{
+  // 1) appendAndRenderHistoryV19_: при deferRender=true и payload > 8000 байт не теряем записи, а вызываем немедленный рендер
+  const origPS = ctx.PropertiesService;
+  const origRender = ctx.renderHistoryTabV19_;
+  const origRead = ctx.readHistoryRecordsV19_;
+  const props = {};
+  let renderCalled = 0;
+  let renderedCount = 0;
+  ctx.PropertiesService = {
+    getScriptProperties: () => ({
+      getProperty: (k) => (k in props ? props[k] : null),
+      setProperty: (k, v) => { if (Buffer.byteLength(String(v), 'utf8') > 9000) throw new Error('limit'); props[k] = v; },
+      deleteProperty: (k) => { delete props[k]; }
+    })
+  };
+  ctx.readHistoryRecordsV19_ = () => [];
+  ctx.renderHistoryTabV19_ = (ss, merged) => { renderCalled++; renderedCount = merged.length; return { ok: true }; };
+  try {
+    const fakeHistSh = { getMaxRows: () => 100, getLastRow: () => 5 };
+    const fakeSs = { getSheetByName: (n) => (n === ctx.TAB_HISTORY_V19 ? fakeHistSh : null) };
+    const hugeRecs = [];
+    for (let i = 0; i < 60; i++) {
+      hugeRecs.push({ sym: 'COIN' + i + 'USDT', dir: 'LONG', tsStr: '2026-12-27 10:00', invPrefix: String(100 + i), poiLabel: 'Fib 50-88% + OB + FVG ' + 'x'.repeat(120) });
+    }
+    const res = ctx.appendAndRenderHistoryV19_(fakeSs, hugeRecs, '27.12.2026 10:00', { deferRender: true });
+    assert.strictEqual(renderCalled, 1, 'При переполнении >8KB буфера deferRender обязан откатиться на немедленный renderHistoryTabV19_');
+    assert.strictEqual(renderedCount, 60, 'Все 60 записей обязаны сохраниться без потерь');
+    assert(res && res.ok === true, 'Результат должен отражать выполненный рендер, а не deferred: true');
+  } finally {
+    ctx.PropertiesService = origPS;
+    ctx.renderHistoryTabV19_ = origRender;
+    ctx.readHistoryRecordsV19_ = origRead;
+  }
+
+  // 2) Статические проверки setupAndRunV195 abort toast и onEditV195 normAfterDir
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
+  assert(src.includes('if (res && res.aborted) {'), 'setupAndRunV195 обязан проверять res.aborted перед показом toast');
+  assert(src.includes("const normAfterDir = (rawAfterDir === 'LONG' || rawAfterDir === 'SHORT') ? rawAfterDir : 'LONG';"), 'onEditV195 обязан нормализовать afterKey так же, как runManualCheckV19_');
+  pass('Wave-2 QA: History >8KB fallback, setupAndRunV195 abort toast & onEditV195 afterKey normalization verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

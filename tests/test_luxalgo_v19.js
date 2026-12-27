@@ -2688,38 +2688,39 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   pass('UI-contract audit (Sidebar.html): dblclick dedup, race guards, fmtChg, $— & empty #dLink verified');
 }
 
-// Тест 95: Подсветка достигнутой ближайшей цели (магнита) в Ликвидность 1D / 4H (bslHit, sslHit, sweptTag + expBg/expSpans)
+// Тест 95: Подсветка достигнутой ближайшей цели (магнита) в Ликвидность 1D / 4H (только RichText-фрагмент, белый фон, свежесть снятия)
 {
   const hitSsl = ctx.formatLiquidityCardRowV19_({
-    ok: true, tf: '4h', lookbackBars: 10, swept: false, sweep: null,
+    ok: true, tf: '4h', lookbackBars: 8, swept: false, sweep: null,
     nearestBsl: { lvl: 0.04534, distPct: 23.7, kind: 'Swing H' },
     nearestSsl: { lvl: 0.03650, distPct: 0.3, kind: 'Swing L' }
   }, '4H');
   assert.strictEqual(hitSsl.sslHit, true, 'При distPct=0.3% sslHit обязан быть true');
   assert.strictEqual(hitSsl.bslHit, false, 'При distPct=23.7% bslHit обязан быть false');
-  assert.strictEqual(hitSsl.expBg, '#DCFCE7', 'Достигнутая SSL цель обязана подсвечиваться зелёным #DCFCE7');
+  assert.strictEqual(hitSsl.expBg, '#FFFFFF', 'Фон всей строки целей обязан оставаться белым #FFFFFF');
   assert(hitSsl.exp.includes('🎯 ↓ SSL') && hitSsl.exp.includes('ДОСТИГНУТА'), 'Текст SSL должен помечаться ДОСТИГНУТА: ' + hitSsl.exp);
-  assert.strictEqual(hitSsl.expSpans.length, 1, 'Должен быть 1 RichText-спан на достигнутую SSL цель');
+  assert.strictEqual(hitSsl.expSpans.length, 1, 'Должен быть 1 RichText-спан только на достигнутую SSL цель');
   assert(hitSsl.exp.slice(hitSsl.expSpans[0].start, hitSsl.expSpans[0].end).includes('↓ SSL'), 'Спан обязан покрывать именно SSL сегмент');
 
-  const sweptBsl = ctx.formatLiquidityCardRowV19_({
+  const sweptBslFresh = ctx.formatLiquidityCardRowV19_({
     ok: true, tf: '1d', lookbackBars: 5, swept: true,
     sweep: { side: 'BSL', kind: 'Swing H', lvl: 0.04350, barsAgo: 0 },
     nearestBsl: { lvl: 0.04534, distPct: 23.7, kind: 'PDH' },
     nearestSsl: { lvl: 0.02982, distPct: 18.7, kind: 'Swing L' }
   }, '1D');
-  assert.strictEqual(sweptBsl.expBg, '#FEE2E2', 'Снятая BSL цель обязана подсвечивать ячейку целей #FEE2E2');
-  assert(sweptBsl.exp.includes('✅ Достигнута: BSL 0.04350'), 'Должна отображаться снятая цель: ' + sweptBsl.exp);
-  assert.strictEqual(sweptBsl.expSpans.length, 1, 'Должен быть RichText-спан на снятую BSL цель');
+  assert.strictEqual(sweptBslFresh.expBg, '#FFFFFF', 'Фон всей строки целей при снятии обязан оставаться белым #FFFFFF');
+  assert(sweptBslFresh.exp.includes('✅ Достигнута: BSL 0.04350'), 'Для свежего снятия (barsAgo=0) должна отображаться метка: ' + sweptBslFresh.exp);
+  assert.strictEqual(sweptBslFresh.expSpans.length, 1, 'Подсвечивается только фрагмент Достигнута');
 
-  const farBoth = ctx.formatLiquidityCardRowV19_({
-    ok: true, tf: '1d', lookbackBars: 5, swept: false, sweep: null,
-    nearestBsl: { lvl: 120, distPct: 20, kind: 'PDH' },
-    nearestSsl: { lvl: 80, distPct: 20, kind: 'PDL' }
+  const sweptOld = ctx.formatLiquidityCardRowV19_({
+    ok: true, tf: '1d', lookbackBars: 5, swept: true,
+    sweep: { side: 'SSL', kind: 'Swing L', lvl: 49077.8, barsAgo: 4 },
+    nearestBsl: { lvl: 50120, distPct: 2.0, kind: 'PDH' },
+    nearestSsl: { lvl: 48623.6, distPct: 2.3, kind: 'PDL' }
   }, '1D');
-  assert.strictEqual(farBoth.expBg, '#FFFFFF', 'Если цели далеко и снятия нет, фон остаётся белым');
-  assert.strictEqual(farBoth.expSpans.length, 0, 'Если цели далеко и снятия нет, RichText-спанов нет');
-  pass('Liquidity target highlight: reached BSL/SSL (<=0.5%) & swept target expBg/RichText spans verified');
+  assert(!sweptOld.exp.includes('Достигнута:'), 'Старое снятие (barsAgo=4 на 1D) не должно помечаться Достигнута в целях: ' + sweptOld.exp);
+  assert.strictEqual(sweptOld.expSpans.length, 0, 'Для старого снятия RichText-подсветки в целях быть не должно');
+  pass('Liquidity target highlight: white cell bg, RichText-only reached target & fresh-sweep filter verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

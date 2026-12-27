@@ -3217,7 +3217,9 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
   const sslStr = liq.nearestSsl
     ? ((sslHit ? '🎯 ' : '') + '↓ SSL ' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (' + fmtSignedDist(liq.nearestSsl, '-') + ', ' + liq.nearestSsl.kind + (sslHit ? ' · ДОСТИГНУТА' : '') + ')')
     : '↓ SSL нет';
-  const sweptTag = (liq.swept && liq.sweep) ? ('✅ Достигнута: ' + liq.sweep.side + ' ' + fmtPriceV19_(liq.sweep.lvl)) : '';
+  const maxFreshSweepAgo = (liq.tf === '1d') ? 1 : 2;
+  const isFreshSweep = Boolean(liq.swept && liq.sweep && Number(liq.sweep.barsAgo || 0) <= maxFreshSweepAgo);
+  const sweptTag = isFreshSweep ? ('✅ Достигнута: ' + liq.sweep.side + ' ' + fmtPriceV19_(liq.sweep.lvl)) : '';
   const expPrefix = 'Ближ. цели (магниты): ';
   const exp = expPrefix + bslStr + ' · ' + sslStr + (sweptTag ? (' | ' + sweptTag) : '');
   const expSpans = [];
@@ -3233,11 +3235,8 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
     const s = exp.length - sweptTag.length;
     expSpans.push({ start: s, end: exp.length, color: (liq.sweep.side === 'SSL' ? '#166534' : '#991B1B'), bold: true });
   }
-  let expBg = '#FFFFFF';
-  if (bslHit && sslHit) expBg = '#FEF3C7';
-  else if (bslHit) expBg = '#FEE2E2';
-  else if (sslHit) expBg = '#DCFCE7';
-  else if (sweptTag) expBg = (liq.sweep.side === 'SSL') ? '#DCFCE7' : '#FEE2E2';
+  // Фон ячейки всегда остаётся белым — подсвечивается только конкретная достигнутая цель через RichText (expSpans)
+  const expBg = '#FFFFFF';
 
   const shortTargets = (liq.nearestBsl ? ((bslHit ? '🎯' : '') + '↑' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (' + fmtSignedDist(liq.nearestBsl, '+') + ')') : '↑—') +
     ' | ' + (liq.nearestSsl ? ((sslHit ? '🎯' : '') + '↓' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (' + fmtSignedDist(liq.nearestSsl, '-') + ')') : '↓—');

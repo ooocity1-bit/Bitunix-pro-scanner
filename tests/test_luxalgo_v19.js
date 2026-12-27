@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 122;
+const TOTAL = 132;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -3788,6 +3788,201 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.deepStrictEqual(Object.keys(zlCfg).sort(), ['bosAtrMult', 'bosConfirmBars', 'bosMode', 'enabled'], 'ZL_CONFIG_V199 не должен содержать мёртвых полей');
   assert(code.includes('(5 свингов / BOS→Пик без запила)'), 'Пустая заглушка renderPoiTabV19_ должна упоминать оба пути (5 свингов / BOS→Пик)');
   pass('v19.9.1 OTK: deploy EXIT trap + node/clasp checks, zero dead ZL_CONFIG_V199 fields & updated empty-state text verified');
+}
+
+// ---------- TEST 123 (OTK-01): Flicker re-entry on same dir|sym|invPrefix preserves firstSeenStr & zero duplicates ----------
+{
+  const histRecs = [
+    { tsStr: '2026-12-27 04:06', dir: 'LONG', sym: 'SFPUSDT', invStr: '0.14560 (8.66%)', invPrefix: '0.14560' }
+  ];
+  const fakeSs = { getSpreadsheetTimeZone: () => 'UTC', getSheetByName: () => null };
+  const activeMap = ctx.readActivePoiSeenMapV19_(fakeSs, histRecs);
+  // Мерцание: SFPUSDT временно выпал с активной вкладки и вернулся в 11:30 на том же импульсе 0.14560
+  const reEntry = [{ sym: 'SFPUSDT', invLvl: 0.1456, price: 0.1576, poiLabel: 'Fib 55% (Discount)', retracePct: 55, distInvPct: 7.61, eff: 0.38, totalVol24: 321000 }];
+  const freshDup = ctx.assignFirstSeenAndCollectHistoryV19_(activeMap, reEntry, [], '2026-12-27 11:30', 'UTC');
+  assert.strictEqual(freshDup.length, 0, 'OTK-01: повторный вход на том же invPrefix не должен создавать дубль в истории');
+  assert.strictEqual(reEntry[0].firstSeenStr, '2026-12-27 04:06', 'OTK-01: firstSeenStr обязан сохраниться с первого входа 04:06');
+  // Новый импульс (другой invLvl = 0.15100) обязан создать новую запись
+  const newImpulse = [{ sym: 'SFPUSDT', invLvl: 0.1510, price: 0.1620, poiLabel: 'Fib 62%', retracePct: 62, distInvPct: 6.79, eff: 0.44, totalVol24: 500000 }];
+  const freshNew = ctx.assignFirstSeenAndCollectHistoryV19_(activeMap, newImpulse, [], '2026-12-27 15:00', 'UTC');
+  assert.strictEqual(freshNew.length, 1, 'OTK-01: новый импульс с другим invPrefix обязан создать запись в истории');
+  assert.strictEqual(newImpulse[0].firstSeenStr, '2026-12-27 15:00');
+  pass('OTK-01: Flicker re-entry preserves firstSeenStr with 0 duplicates; new impulse invPrefix logs new row');
+}
+
+// ---------- TEST 124 (OTK-02): sameInvPrefixV19_ fail-closed on blanks/placeholders & scale-invariant micro-prices ----------
+{
+  assert.strictEqual(ctx.sameInvPrefixV19_('', '0.14560'), false, 'OTK-02: пустая строка не должна совпадать с ценой');
+  assert.strictEqual(ctx.sameInvPrefixV19_('', ''), false, 'OTK-02: две пустые строки не должны совпадать');
+  assert.strictEqual(ctx.sameInvPrefixV19_('—', '—'), false, 'OTK-02: плейсхолдеры «—» не должны совпадать');
+  assert.strictEqual(ctx.sameInvPrefixV19_(null, 'N/A'), false, 'OTK-02: null/N/A должны fail-closed');
+  assert.strictEqual(ctx.sameInvPrefixV19_('5e-9', '6e-9'), false, 'OTK-02: микроцены 5e-9 и 6e-9 (20% разница) не должны считаться равными');
+  assert.strictEqual(ctx.sameInvPrefixV19_('1.2e-8', '0.000000012'), true, 'OTK-02: эквивалентные микроцены должны совпадать');
+  assert.strictEqual(ctx.sameInvPrefixV19_('0,14560 (8.66%)', '0.14560 (7.61%)'), true, 'OTK-02: запятая и суффикс % должны нормализоваться');
+  pass('OTK-02: sameInvPrefixV19_ fail-closed on empty/placeholders & scale-invariant on micro-prices');
+}
+
+// ---------- TEST 125 (OTK-03): Strict calendar dates (no rollover) & totalCount === longCount + shortCount ----------
+{
+  assert.strictEqual(ctx.formatHistoryTsV19_('2026-02-30 12:00', 'UTC'), '', 'OTK-03: 2026-02-30 обязан отклоняться');
+  assert.strictEqual(ctx.formatHistoryTsV19_('2026-13-01 12:00', 'UTC'), '', 'OTK-03: месяц 13 обязан отклоняться');
+  assert.strictEqual(ctx.formatHistoryTsV19_('2026-04-31 09:00', 'UTC'), '', 'OTK-03: 31 апреля обязан отклоняться');
+  assert.strictEqual(ctx.formatHistoryTsV19_('27.12.2026 10:05', 'UTC'), '2026-12-27 10:05', 'OTK-03: RU-формат DD.MM.YYYY HH:mm должен нормализоваться');
+  const recs = [
+    { tsStr: '2026-02-30 12:00', dir: 'LONG', sym: 'BTCUSDT', invPrefix: '80000' },
+    { tsStr: '2026-12-27 10:00', dir: 'LONG', sym: 'BTCUSDT', invPrefix: '80000' },
+    { tsStr: '2026-12-27 11:00', dir: 'SHORT', sym: 'ETHUSDT', invPrefix: '3200' }
+  ];
+  const model = ctx.buildHistoryGroupedModelV19_(recs);
+  const eventRows = model.rows.filter(r => r.kind === 'EVENT').length;
+  assert.strictEqual(model.totalCount, 2, 'OTK-03: невалидная дата должна отбрасываться');
+  assert.strictEqual(model.totalCount, model.longCount + model.shortCount, 'OTK-03: totalCount === longCount + shortCount');
+  assert.strictEqual(model.totalCount, eventRows, 'OTK-03: totalCount === число EVENT строк');
+  pass('OTK-03: Invalid calendar dates rejected & totalCount === longCount + shortCount === EVENT rows');
+}
+
+// ---------- TEST 126 (OTK-04): Locale comma numbers, percent strings & whitespace/boolean safety ----------
+{
+  assert.strictEqual(ctx.parseHistoryNumV19_('0,43', false), 0.43);
+  assert.strictEqual(ctx.parseHistoryNumV19_('0,002467', false), 0.002467);
+  assert.strictEqual(ctx.parseHistoryNumV19_('78%', true), 78);
+  assert.strictEqual(ctx.parseHistoryNumV19_('   ', false), '', 'OTK-04: пробелы не должны превращаться в 0');
+  assert.strictEqual(ctx.parseHistoryNumV19_(false, false), '', 'OTK-04: boolean false не должен превращаться в 0');
+  const merged = ctx.mergeHistoryRecordsV19_([
+    { tsStr: '2026-12-27 10:00', dir: 'LONG', sym: 'COWUSDT', price: '0,1131', retracePct: '77%', eff: '0,41', invStr: '0,10790 (4,85%)' },
+    { tsStr: '2026-12-27 10:00', dir: 'LONG', sym: 'COWUSDT', price: 0.1131, retracePct: 77, eff: 0.41, invStr: '0.1079 (4.85%)' }
+  ], []);
+  assert.strictEqual(merged.length, 1, 'OTK-04: 0,10790 и 0.1079 обязаны дедуплицироваться в 1 запись');
+  assert.strictEqual(merged[0].price, 0.1131);
+  assert.strictEqual(merged[0].retracePct, 77);
+  assert.strictEqual(merged[0].eff, 0.41);
+  pass('OTK-04: Locale decimal commas, percent strings & whitespace/boolean coercion verified');
+}
+
+// ---------- TEST 127 (OTK-05): Durable PENDING_KEY save on render throw + chunking >8KB + A2 refresh ----------
+{
+  const origPS = ctx.PropertiesService;
+  const origRender = ctx.renderHistoryTabV19_;
+  const origRead = ctx.readHistoryRecordsV19_;
+  const props = {};
+  let a2Val = 'Всего в истории: 1 (🟢 LONG: 1 · 🔴 SHORT: 0 · Месяцев: 1 · Дней: 1) | Обновлено: 2026-12-27 10:00';
+  ctx.PropertiesService = {
+    getScriptProperties: () => ({
+      getProperty: (k) => (k in props ? props[k] : null),
+      setProperty: (k, v) => { if (Buffer.byteLength(String(v), 'utf8') > 9000) throw new Error('prop limit'); props[k] = v; },
+      deleteProperty: (k) => { delete props[k]; }
+    })
+  };
+  ctx.readHistoryRecordsV19_ = () => [{ tsStr: '2026-12-27 09:00', dir: 'LONG', sym: 'BTCUSDT', invPrefix: '80000' }];
+  const fakeHistSh = {
+    getMaxRows: () => 100,
+    getLastRow: () => 10,
+    getRange: (a1) => ({ getValue: () => a2Val, setValue: (v) => { a2Val = v; } })
+  };
+  const fakeSs = { getSpreadsheetTimeZone: () => 'UTC', getSheetByName: (n) => (n === '📜 ИСТОРИЯ POI' ? fakeHistSh : null) };
+  try {
+    // 1) Сбой renderHistoryTabV19_ обязан сохранить >8KB записей в чанки PENDING_HISTORY_RECS_V19*
+    ctx.renderHistoryTabV19_ = () => { throw new Error('render boom'); };
+    const bigBatch = [];
+    for (let i = 0; i < 65; i++) bigBatch.push({ tsStr: '2026-12-27 12:00', dir: 'LONG', sym: 'TKN' + i + 'USDT', invPrefix: String(10 + i), poiLabel: 'Fib 62% ' + 'x'.repeat(110) });
+    const failRes = ctx.appendAndRenderHistoryV19_(fakeSs, bigBatch, '2026-12-27 12:00', {});
+    assert.strictEqual(failRes, null, 'OTK-05: при исключении рендера возвращается null');
+    assert(props.PENDING_HISTORY_RECS_V19 && props.PENDING_HISTORY_RECS_V19__1, 'OTK-05: >8KB записей должны разложиться по чанкам PENDING_KEY');
+
+    // 2) Следующий успешный рендер обязан подхватить все 65 отложенных записей и очистить все чанки
+    let recoveredCount = 0;
+    ctx.renderHistoryTabV19_ = (ss, merged) => { recoveredCount = merged.length; return { ok: true }; };
+    const okRes = ctx.appendAndRenderHistoryV19_(fakeSs, [], '2026-12-27 12:30', {});
+    assert(okRes && okRes.ok === true, 'OTK-05: повторный рендер должен завершиться успешно');
+    assert.strictEqual(recoveredCount, 66, 'OTK-05: 1 существующая + 65 отложенных = 66 записей без потерь');
+    assert.strictEqual(props.PENDING_HISTORY_RECS_V19, undefined, 'OTK-05: основной PENDING_KEY очищен после успеха');
+    assert.strictEqual(props.PENDING_HISTORY_RECS_V19__1, undefined, 'OTK-05: чанк PENDING_KEY__1 очищен после успеха');
+
+    // 3) Когда новых записей нет — A2 «Обновлено:» всё равно актуализируется без полной перерисовки
+    ctx.appendAndRenderHistoryV19_(fakeSs, [], '2026-12-27 13:00', {});
+    assert(a2Val.endsWith('Обновлено: 2026-12-27 13:00'), 'OTK-05: A2 Обновлено обязано обновляться на пустом скане: ' + a2Val);
+  } finally {
+    ctx.PropertiesService = origPS;
+    ctx.renderHistoryTabV19_ = origRender;
+    ctx.readHistoryRecordsV19_ = origRead;
+  }
+  pass('OTK-05: Durable chunked PENDING_KEY recovery on render throw & A2 timestamp refresh verified');
+}
+
+// ---------- TEST 128 (OTK-06): Date timezone fidelity & malformed nowStr fallback ----------
+{
+  const origUtil = ctx.Utilities;
+  ctx.Utilities = {
+    formatDate: (d, tz) => (tz === 'Europe/Moscow' ? '2026-12-28 02:30' : '2026-12-27 23:30')
+  };
+  try {
+    const utcDt = new Date('2026-12-27T23:30:00Z');
+    assert.strictEqual(ctx.formatHistoryTsV19_(utcDt, 'Europe/Moscow'), '2026-12-28 02:30', 'OTK-06: Date должен форматироваться в переданной TZ');
+    const items = [{ sym: 'btcusdt', invLvl: 80000, price: 82000, poiLabel: 'Fib 62%', retracePct: 62, distInvPct: 2.5, eff: 0.45, totalVol24: 1000000 }];
+    const recs = ctx.assignFirstSeenAndCollectHistoryV19_({}, items, [], 'BAD_TS_STRING', 'Europe/Moscow');
+    assert.strictEqual(recs.length, 1);
+    assert.strictEqual(recs[0].sym, 'BTCUSDT', 'OTK-06: тикер должен нормализоваться к UPPERCASE');
+    assert(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(recs[0].tsStr), 'OTK-06: malformed nowStr должен откатываться на валидный timestamp: ' + recs[0].tsStr);
+  } finally {
+    ctx.Utilities = origUtil;
+  }
+  pass('OTK-06: Date timezone fidelity, uppercase sym normalization & malformed nowStr fallback verified');
+}
+
+// ---------- TEST 129 (OTK-07): ISO week-year boundary (2025-12-29, 2026-12-31, 2027-01-01, 2027-01-04) ----------
+{
+  const p1 = ctx.parseHistoryTsV19_('2025-12-29 10:00');
+  const p2 = ctx.parseHistoryTsV19_('2026-12-31 10:00');
+  const p3 = ctx.parseHistoryTsV19_('2027-01-01 10:00');
+  const p4 = ctx.parseHistoryTsV19_('2027-01-04 10:00');
+  assert.strictEqual(p1.isoYear + '-W' + String(p1.weekNum).padStart(2, '0'), '2026-W01', 'OTK-07: 2025-12-29 -> 2026-W01');
+  assert.strictEqual(p2.isoYear + '-W' + String(p2.weekNum).padStart(2, '0'), '2026-W53', 'OTK-07: 2026-12-31 -> 2026-W53');
+  assert.strictEqual(p3.isoYear + '-W' + String(p3.weekNum).padStart(2, '0'), '2026-W53', 'OTK-07: 2027-01-01 -> 2026-W53');
+  assert.strictEqual(p4.isoYear + '-W' + String(p4.weekNum).padStart(2, '0'), '2027-W01', 'OTK-07: 2027-01-04 -> 2027-W01');
+  pass('OTK-07: ISO week-year boundary transitions (W01/W53) verified');
+}
+
+// ---------- TEST 130 (OTK-08): v19.9 pathMode badge, distInvPct .toFixed(2) & deterministic invPrefix sort ----------
+{
+  const itemsA = [{ sym: 'COWUSDT', invLvl: 0.1079, price: 0.1131, poiLabel: 'Fib 77%', pathMode: 'PATH_A', retracePct: 77, distInvPct: 4.6, eff: 0.41, totalVol24: 2000000 }];
+  const itemsB = [{ sym: 'SOLUSDT', invLvl: 140.5, price: 148.2, poiLabel: '4H FVG', pathMode: 'PATH_B', retracePct: 60, distInvPct: 5.2, eff: 0.50, totalVol24: 50000000 }];
+  const fresh = ctx.assignFirstSeenAndCollectHistoryV19_({}, itemsA, itemsB, '2026-12-27 14:00', 'UTC');
+  assert(fresh[0].poiLabel.includes('⚡ BOS→Пик'), 'OTK-08: PATH_A обязан добавлять бейдж ⚡ BOS→Пик: ' + fresh[0].poiLabel);
+  assert(fresh[0].invStr.includes('(4.60%)'), 'OTK-08: distInvPct обязан форматироваться до 2 знаков: ' + fresh[0].invStr);
+  assert(fresh[1].poiLabel.includes('✓ C5'), 'OTK-08: PATH_B обязан добавлять бейдж ✓ C5: ' + fresh[1].poiLabel);
+  assert(fresh[1].invStr.includes('(5.20%)'), 'OTK-08: distInvPct обязан форматироваться до 2 знаков: ' + fresh[1].invStr);
+  const sorted = ctx.mergeHistoryRecordsV19_([
+    { tsStr: '2026-12-27 14:00', dir: 'LONG', sym: 'BTCUSDT', invPrefix: '81000' },
+    { tsStr: '2026-12-27 14:00', dir: 'LONG', sym: 'BTCUSDT', invPrefix: '80000' }
+  ], []);
+  assert.strictEqual(sorted[0].invPrefix, '80000', 'OTK-08: детерминированный tie-breaker по invPrefix');
+  pass('OTK-08: PATH_A/PATH_B badges, .toFixed(2) invPct & deterministic invPrefix tie-breaker verified');
+}
+
+// ---------- TEST 131 (OTK-09): Zero-signal invariant on History POI & append-before-renderPoi order ----------
+{
+  const histSlice = code.slice(code.indexOf('function formatHistoryTsV19_'), code.indexOf('function expandHistoryAllV195'));
+  const forbidden = /(?:\bсигнал|ТВХ|\bTVX\b|stop[- ]?loss|take[- ]?profit|\bSL\b|\bTP\b)/i;
+  assert(!forbidden.test(histSlice), 'OTK-09: в подсистеме истории POI запрещены торговые сигналы / ТВХ / SL / TP');
+  const scanSlice = code.slice(code.indexOf('const activePoiMap = readActivePoiSeenMapV19_(ss);'), code.indexOf('if (cfg.emailEnabled)'));
+  const idxAppend = scanSlice.indexOf('appendAndRenderHistoryV19_');
+  const idxRenderPoi = scanSlice.indexOf('renderPoiTabV19_');
+  assert(idxAppend > 0 && idxRenderPoi > 0 && idxAppend < idxRenderPoi, 'OTK-09: appendAndRenderHistoryV19_ обязан выполняться ДО renderPoiTabV19_');
+  pass('OTK-09: Zero-signal invariant & durable append-before-renderPoi execution order verified');
+}
+
+// ---------- TEST 132 (OTK-10): 7-tab contract, 12 cols A:L, pre-write memory build & @ format before setValues ----------
+{
+  const keepTabs = vm.runInContext('KEEP_TABS_V19', ctx);
+  const histCols = vm.runInContext('HISTORY_COLS_V19', ctx);
+  assert.strictEqual(keepTabs.length, 7, 'OTK-10: ровно 7 вкладок в KEEP_TABS_V19');
+  assert.strictEqual(keepTabs[3], '📜 ИСТОРИЯ POI', 'OTK-10: единая вкладка 📜 ИСТОРИЯ POI на позиции 4');
+  assert.strictEqual(histCols, 12, 'OTK-10: ровно 12 колонок A:L в истории');
+  const renderSrc = code.slice(code.indexOf('function renderHistoryTabV19_'), code.indexOf('function appendAndRenderHistoryV19_'));
+  assert(renderSrc.indexOf('buildHistoryGroupedModelV19_') < renderSrc.indexOf('deleteRows(5,'), 'OTK-10: модель обязана собираться в памяти ДО deleteRows');
+  assert(renderSrc.indexOf("setNumberFormat('@')") < renderSrc.indexOf('rng.setValues(values)'), 'OTK-10: текстовый формат @ для колонки A обязан задаваться ДО setValues');
+  assert(renderSrc.includes('sh.getRange(4, 1, 1, sh.getMaxColumns()).breakApart().clear()'), 'OTK-10: breakApart() обязан выполняться на полную ширину sh.getMaxColumns()');
+  pass('OTK-10: 7-tab contract, 12 cols A:L, pre-write memory build, @ before setValues & safe breakApart verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

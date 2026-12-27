@@ -4210,15 +4210,15 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     ' | Фильтр 1D: ВКЛ | Lux=' + cfg.swingLen + ', Anti-Chop≥' + cfg.minEff + ', Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%) | ' + nowStr + ' (' + sec + 'с)';
 
   const activePoiMap = readActivePoiSeenMapV19_(ss);
-  const newHistoryRecs = assignFirstSeenAndCollectHistoryV19_(activePoiMap, longPoi, shortPoi, nowStr);
+  const newHistoryRecs = assignFirstSeenAndCollectHistoryV19_(activePoiMap, longPoi, shortPoi, nowStr, tz);
 
   try {
     const longPathSuffix = longPoi.length ? (' · BOS→Пик: ' + longZl2c + ' · 5 свингов: ' + longC5) : '';
     const shortPathSuffix = shortPoi.length ? (' · BOS→Пик: ' + shortZl2c + ' · 5 свингов: ' + shortC5) : '';
+    appendAndRenderHistoryV19_(ss, newHistoryRecs, nowStr, { deferRender: (Date.now() - t0) > 260000 });
     renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec);
     renderPoiTabV19_(ss, TAB_LONG_POI_V19, true, longPoi, 'Найдено LONG в POI: ' + longPoi.length + ' (ждут POI ' + longWaitPoi + ' · подход 38–50%: ' + longApproach38 + ' · ждут BOS ' + longWaitBos + ' · отсеяно против 1D: ' + longCounter1d + longPathSuffix + ')' + metaCommon, cfg.minEff);
     renderPoiTabV19_(ss, TAB_SHORT_POI_V19, false, shortPoi, 'Найдено SHORT в POI: ' + shortPoi.length + ' (ждут POI ' + shortWaitPoi + ' · подход 38–50%: ' + shortApproach38 + ' · ждут BOS ' + shortWaitBos + ' · отсеяно против 1D: ' + shortCounter1d + shortPathSuffix + ')' + metaCommon, cfg.minEff);
-    appendAndRenderHistoryV19_(ss, newHistoryRecs, nowStr, { deferRender: (Date.now() - t0) > 260000 });
 
     if (cfg.emailEnabled) {
       notifyNewPoiEmailV19_(ss, cfg, longPoi, shortPoi, nowStr, btcCtxText);
@@ -6159,7 +6159,7 @@ function refreshAllFromSidebarV195() {
 // ===================== ИСТОРИЯ POI (СВОРАЧИВАНИЕ ПО МЕСЯЦАМ / НЕДЕЛЯМ / ДНЯМ, БЕЗ ЛИМИТОВ) =====================
 function formatHistoryTsV19_(val, tz) {
   if (val == null || val === '') return '';
-  if (val instanceof Date && !isNaN(val.getTime())) {
+  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
     if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.formatDate === 'function') {
       try { return Utilities.formatDate(val, tz || 'UTC', 'yyyy-MM-dd HH:mm'); } catch (e) {}
     }
@@ -6167,8 +6167,20 @@ function formatHistoryTsV19_(val, tz) {
     return val.getUTCFullYear() + '-' + p2(val.getUTCMonth() + 1) + '-' + p2(val.getUTCDate()) + ' ' + p2(val.getUTCHours()) + ':' + p2(val.getUTCMinutes());
   }
   const s = String(val).trim();
-  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
-  return m ? (m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5]) : '';
+  let y, mo, d, hh, mm;
+  const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  if (isoM) {
+    y = Number(isoM[1]); mo = Number(isoM[2]); d = Number(isoM[3]); hh = Number(isoM[4]); mm = Number(isoM[5]);
+  } else {
+    const ruM = s.match(/^(\d{2})\.(\d{2})\.(\d{4})[ T](\d{2}):(\d{2})/);
+    if (!ruM) return '';
+    d = Number(ruM[1]); mo = Number(ruM[2]); y = Number(ruM[3]); hh = Number(ruM[4]); mm = Number(ruM[5]);
+  }
+  if (!(y >= 2000 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59)) return '';
+  const check = new Date(Date.UTC(y, mo - 1, d));
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== (mo - 1) || check.getUTCDate() !== d) return '';
+  const p2 = (n) => (n < 10 ? '0' + n : String(n));
+  return String(y) + '-' + p2(mo) + '-' + p2(d) + ' ' + p2(hh) + ':' + p2(mm);
 }
 
 function extractInvPrefixV19_(invStr) {
@@ -6177,8 +6189,37 @@ function extractInvPrefixV19_(invStr) {
   return (idx >= 0 ? s.slice(0, idx) : s).trim();
 }
 
+function parseHistoryNumV19_(val, stripPct) {
+  if (val === '' || val == null || typeof val === 'boolean') return '';
+  if (typeof val === 'number') return isFinite(val) ? val : '';
+  let s = String(val).replace(/[\u00A0\u202F\s]+/g, '');
+  if (!s || s === '—' || s === '-' || s.toUpperCase() === 'N/A') return '';
+  if (stripPct && s.endsWith('%')) s = s.slice(0, -1);
+  s = s.replace(/,/g, '.');
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)) return '';
+  const n = Number(s);
+  return isFinite(n) ? n : '';
+}
+
+function normalizeInvPrefixV19_(val) {
+  let s = extractInvPrefixV19_(val).replace(/[\u00A0\u202F\s]+/g, '').replace(/,/g, '.');
+  if (!s || s === '—' || s === '-' || s.toUpperCase() === 'N/A') return '';
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(s)) {
+    if (s.indexOf('.') >= 0) {
+      s = s.replace(/0+$/, '').replace(/\.$/, '');
+    }
+    return s || '0';
+  }
+  const n = parseHistoryNumV19_(s, false);
+  if (n !== '') {
+    return Number(n).toPrecision(8).replace(/(?:\.0+|(\.\d+?)0+)(e[+-]?\d+)?$/i, '$1$2');
+  }
+  return s;
+}
+
 function parseHistoryTsV19_(tsStr) {
-  const m = String(tsStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  const clean = formatHistoryTsV19_(tsStr, 'UTC');
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
   if (!m) return null;
   const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]), hh = Number(m[4]), mm = Number(m[5]);
   if (!(y >= 2000 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59)) return null;
@@ -6201,6 +6242,7 @@ function parseHistoryTsV19_(tsStr) {
   return {
     tsStr: m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5],
     y: y, mo: mo, d: d, hh: hh, mm: mm,
+    isoYear: isoYear,
     monthKey: monthKey,
     monthLabel: monthNames[mo - 1] + ' ' + y,
     weekKey: weekKey,
@@ -6211,8 +6253,8 @@ function parseHistoryTsV19_(tsStr) {
   };
 }
 
-function readActivePoiSeenMapV19_(ss) {
-  const map = {};
+function readActivePoiSeenMapV19_(ss, existingHistoryRecs) {
+  const map = Object.create(null);
   const tz = (ss && typeof ss.getSpreadsheetTimeZone === 'function') ? (ss.getSpreadsheetTimeZone() || 'UTC') : 'UTC';
   const tabs = [
     { name: TAB_LONG_POI_V19, dir: 'LONG' },
@@ -6233,49 +6275,105 @@ function readActivePoiSeenMapV19_(ss) {
         if (!tsStr) continue;
         map[t.dir + '|' + sym] = {
           firstSeenStr: tsStr,
-          invPrefix: extractInvPrefixV19_(r[6])
+          invPrefix: extractInvPrefixV19_(r[6]),
+          historyByInv: []
         };
       }
     } catch (e) {}
+  });
+  // Защита от дублей при мерцании (flicker re-entry): подтягиваем историю импульсов с 📜 ИСТОРИЯ POI
+  let histRecs = Array.isArray(existingHistoryRecs) ? existingHistoryRecs : null;
+  if (!histRecs && ss && typeof ss.getSheetByName === 'function') {
+    try {
+      histRecs = readHistoryRecordsFromSheetV19_(ss.getSheetByName(TAB_HISTORY_V19), tz);
+    } catch (he) {
+      histRecs = [];
+    }
+  }
+  (histRecs || []).forEach(rec => {
+    if (!rec || !rec.dir || !rec.sym || !rec.tsStr) return;
+    const sym = String(rec.sym).toUpperCase().trim();
+    const dir = (String(rec.dir).toUpperCase().indexOf('SHORT') >= 0) ? 'SHORT' : ((String(rec.dir).toUpperCase().indexOf('LONG') >= 0) ? 'LONG' : '');
+    const tsStr = formatHistoryTsV19_(rec.tsStr, tz);
+    const invPrefix = rec.invPrefix ? String(rec.invPrefix).trim() : extractInvPrefixV19_(rec.invStr);
+    if (!dir || !sym || !tsStr || !invPrefix) return;
+    const key = dir + '|' + sym;
+    if (!map[key]) {
+      map[key] = {
+        firstSeenStr: tsStr,
+        invPrefix: invPrefix,
+        historyByInv: [{ firstSeenStr: tsStr, invPrefix: invPrefix }]
+      };
+    } else {
+      if (!Array.isArray(map[key].historyByInv)) map[key].historyByInv = [];
+      const hit = map[key].historyByInv.find(e => sameInvPrefixV19_(e.invPrefix, invPrefix));
+      if (hit) {
+        if (tsStr < hit.firstSeenStr) hit.firstSeenStr = tsStr;
+      } else {
+        map[key].historyByInv.push({ firstSeenStr: tsStr, invPrefix: invPrefix });
+      }
+      if (sameInvPrefixV19_(map[key].invPrefix, invPrefix) && tsStr < map[key].firstSeenStr) {
+        map[key].firstSeenStr = tsStr;
+      }
+    }
   });
   return map;
 }
 
 function sameInvPrefixV19_(a, b) {
-  const sa = String(a || '').trim();
-  const sb = String(b || '').trim();
-  if (!sa || !sb) return true;
+  const sa = extractInvPrefixV19_(a).replace(/[\u00A0\u202F\s]+/g, '').replace(/,/g, '.');
+  const sb = extractInvPrefixV19_(b).replace(/[\u00A0\u202F\s]+/g, '').replace(/,/g, '.');
+  const isBlank = (s) => !s || s === '—' || s === '-' || s.toUpperCase() === 'N/A';
+  if (isBlank(sa) || isBlank(sb)) return false;
   if (sa === sb) return true;
-  const na = Number(sa.replace(/,/g, '.'));
-  const nb = Number(sb.replace(/,/g, '.'));
-  if (isFinite(na) && isFinite(nb)) return Math.abs(na - nb) <= Math.max(1e-9, Math.abs(na) * 1e-9);
+  const na = parseHistoryNumV19_(sa, false);
+  const nb = parseHistoryNumV19_(sb, false);
+  if (na !== '' && nb !== '') {
+    const scale = Math.max(Math.abs(na), Math.abs(nb));
+    if (scale === 0) return true;
+    return (Math.abs(na - nb) / scale) <= 1e-6;
+  }
   return false;
 }
 
-function assignFirstSeenAndCollectHistoryV19_(activeMap, longPoi, shortPoi, nowStr) {
+function assignFirstSeenAndCollectHistoryV19_(activeMap, longPoi, shortPoi, nowStr, tz) {
   const aMap = activeMap || {};
-  const cleanNow = formatHistoryTsV19_(nowStr, 'UTC') || String(nowStr || '').trim();
+  const effTz = tz || 'UTC';
+  const cleanNow = formatHistoryTsV19_(nowStr, effTz) || formatHistoryTsV19_(new Date(), effTz);
   const freshRecords = [];
   const processList = (list, dir) => {
     (list || []).forEach(item => {
+      const sym = String(item.sym || '').toUpperCase().trim();
       const invPrefix = fmtPriceV19_(item.invLvl);
-      const prev = aMap[dir + '|' + item.sym];
+      const prev = aMap[dir + '|' + sym];
+      let matchedFirstSeen = '';
       if (prev && prev.firstSeenStr && sameInvPrefixV19_(prev.invPrefix, invPrefix)) {
-        item.firstSeenStr = prev.firstSeenStr;
+        matchedFirstSeen = prev.firstSeenStr;
+      } else if (prev && Array.isArray(prev.historyByInv)) {
+        const hit = prev.historyByInv.find(h => h && h.firstSeenStr && sameInvPrefixV19_(h.invPrefix, invPrefix));
+        if (hit) matchedFirstSeen = hit.firstSeenStr;
+      }
+      if (matchedFirstSeen) {
+        item.firstSeenStr = matchedFirstSeen;
       } else {
         item.firstSeenStr = cleanNow;
+        const distNum = parseHistoryNumV19_(item.distInvPct, true);
+        const distTxt = (distNum !== '') ? (' (' + Number(distNum).toFixed(2) + '%)') : '';
+        let poiLbl = String(item.poiLabel || '');
+        if (item.pathMode === 'PATH_A' && poiLbl.indexOf('BOS→Пик') < 0) poiLbl = poiLbl ? (poiLbl + ' · ⚡ BOS→Пик') : '⚡ BOS→Пик';
+        else if (item.pathMode === 'PATH_B' && poiLbl.indexOf('C5') < 0) poiLbl = poiLbl ? (poiLbl + ' · ✓ C5') : '✓ C5';
         freshRecords.push({
           tsStr: cleanNow,
           dir: dir,
-          sym: item.sym,
+          sym: sym,
           mkt: item.mkt || 'Крипто',
-          price: Number(item.price || 0),
-          poiLabel: String(item.poiLabel || ''),
-          retracePct: (item.retracePct != null && isFinite(Number(item.retracePct))) ? Number(item.retracePct) : '',
+          price: parseHistoryNumV19_(item.price, false),
+          poiLabel: poiLbl,
+          retracePct: parseHistoryNumV19_(item.retracePct, true),
           impBoundsStr: String(item.impBoundsStr || ''),
-          invStr: invPrefix + (item.distInvPct != null ? (' (' + item.distInvPct + '%)') : ''),
+          invStr: invPrefix + distTxt,
           invPrefix: invPrefix,
-          eff: (item.eff != null && isFinite(Number(item.eff))) ? Number(item.eff) : '',
+          eff: parseHistoryNumV19_(item.eff, false),
           volStr: fmtVolV19_(item.totalVol24)
         });
       }
@@ -6286,29 +6384,31 @@ function assignFirstSeenAndCollectHistoryV19_(activeMap, longPoi, shortPoi, nowS
   return freshRecords;
 }
 
-function mergeHistoryRecordsV19_(existingRecords, newRecords) {
-  const byKey = {};
+function mergeHistoryRecordsV19_(existingRecords, newRecords, tz) {
+  const byKey = Object.create(null);
+  const effTz = tz || 'UTC';
   const add = (r) => {
     if (!r || typeof r !== 'object') return;
-    const tsStr = formatHistoryTsV19_(r.tsStr, 'UTC');
+    const tsStr = formatHistoryTsV19_(r.tsStr, effTz);
     const sym = String(r.sym || '').toUpperCase().trim();
     const dir = (String(r.dir || '').toUpperCase().indexOf('SHORT') >= 0) ? 'SHORT' : ((String(r.dir || '').toUpperCase().indexOf('LONG') >= 0) ? 'LONG' : '');
-    if (!tsStr || !isUsdtFuturesSymV19_(sym) || !dir) return;
+    if (!tsStr || !parseHistoryTsV19_(tsStr) || !isUsdtFuturesSymV19_(sym) || !dir) return;
     const invPrefix = r.invPrefix ? String(r.invPrefix).trim() : extractInvPrefixV19_(r.invStr);
-    const key = tsStr + '|' + dir + '|' + sym + '|' + invPrefix;
+    const normInv = normalizeInvPrefixV19_(invPrefix);
+    const key = tsStr + '|' + dir + '|' + sym + '|' + normInv;
     if (!byKey[key]) {
       byKey[key] = {
         tsStr: tsStr,
         dir: dir,
         sym: sym,
         mkt: String(r.mkt || 'Крипто'),
-        price: (r.price !== '' && r.price != null && isFinite(Number(r.price))) ? Number(r.price) : '',
+        price: parseHistoryNumV19_(r.price, false),
         poiLabel: String(r.poiLabel || ''),
-        retracePct: (r.retracePct !== '' && r.retracePct != null && isFinite(Number(r.retracePct))) ? Number(r.retracePct) : '',
+        retracePct: parseHistoryNumV19_(r.retracePct, true),
         impBoundsStr: String(r.impBoundsStr || ''),
         invStr: String(r.invStr || ''),
         invPrefix: invPrefix,
-        eff: (r.eff !== '' && r.eff != null && isFinite(Number(r.eff))) ? Number(r.eff) : '',
+        eff: parseHistoryNumV19_(r.eff, false),
         volStr: String(r.volStr || '')
       };
     }
@@ -6319,7 +6419,9 @@ function mergeHistoryRecordsV19_(existingRecords, newRecords) {
   out.sort((a, b) => {
     if (a.tsStr !== b.tsStr) return (a.tsStr < b.tsStr) ? 1 : -1;
     if (a.dir !== b.dir) return (a.dir < b.dir) ? -1 : 1;
-    return (a.sym < b.sym) ? -1 : ((a.sym > b.sym) ? 1 : 0);
+    if (a.sym !== b.sym) return (a.sym < b.sym) ? -1 : 1;
+    const ia = String(a.invPrefix || ''), ib = String(b.invPrefix || '');
+    return (ia < ib) ? -1 : ((ia > ib) ? 1 : 0);
   });
   return out;
 }
@@ -6438,7 +6540,7 @@ function buildHistoryGroupedModelV19_(records) {
     monthGroups: monthGroups,
     weekGroups: weekGroups,
     dayGroups: dayGroups,
-    totalCount: sorted.length,
+    totalCount: totalLong + totalShort,
     longCount: totalLong,
     shortCount: totalShort,
     monthsCount: monthsOrder.length
@@ -6485,7 +6587,7 @@ function ensureHistoryTabV19_(ss) {
   return sh;
 }
 
-function readHistoryRecordsFromSheetV19_(sh, tz) {
+function readHistoryRecordsFromSheetV19_(sh, tz, fallbackDir) {
   const out = [];
   if (!sh || sh.getLastRow() < 4) return out;
   const cols = Math.min(HISTORY_COLS_V19, sh.getLastColumn());
@@ -6496,7 +6598,8 @@ function readHistoryRecordsFromSheetV19_(sh, tz) {
     const tsStr = formatHistoryTsV19_(r[0], tz);
     if (!tsStr) continue; // Пропускаем строки-заголовки месяцев/недель/дней
     const dirRaw = String(r[1] || '').toUpperCase();
-    const dir = (dirRaw.indexOf('SHORT') >= 0) ? 'SHORT' : ((dirRaw.indexOf('LONG') >= 0) ? 'LONG' : '');
+    let dir = (dirRaw.indexOf('SHORT') >= 0) ? 'SHORT' : ((dirRaw.indexOf('LONG') >= 0) ? 'LONG' : '');
+    if (!dir && (fallbackDir === 'LONG' || fallbackDir === 'SHORT')) dir = fallbackDir;
     const sym = String(r[2] || '').toUpperCase().trim();
     if (!dir || !isUsdtFuturesSymV19_(sym)) continue;
     const invStr = cols >= 9 ? String(r[8] || '') : '';
@@ -6505,35 +6608,190 @@ function readHistoryRecordsFromSheetV19_(sh, tz) {
       dir: dir,
       sym: sym,
       mkt: cols >= 4 ? String(r[3] || 'Крипто') : 'Крипто',
-      price: cols >= 5 ? r[4] : '',
+      price: cols >= 5 ? parseHistoryNumV19_(r[4], false) : '',
       poiLabel: cols >= 6 ? String(r[5] || '') : '',
-      retracePct: cols >= 7 ? r[6] : '',
+      retracePct: cols >= 7 ? parseHistoryNumV19_(r[6], true) : '',
       impBoundsStr: cols >= 8 ? String(r[7] || '') : '',
       invStr: invStr,
       invPrefix: extractInvPrefixV19_(invStr),
-      eff: cols >= 10 ? r[9] : '',
+      eff: cols >= 10 ? parseHistoryNumV19_(r[9], false) : '',
       volStr: cols >= 11 ? String(r[10] || '') : ''
     });
   }
   return out;
 }
 
-function readHistoryRecordsV19_(ss) {
+function readHistoryRecordsSafeV19_(ss) {
   const tz = (ss && typeof ss.getSpreadsheetTimeZone === 'function') ? (ss.getSpreadsheetTimeZone() || 'UTC') : 'UTC';
-  let out = readHistoryRecordsFromSheetV19_(ss.getSheetByName(TAB_HISTORY_V19), tz);
+  let out = [];
+  let ok = true;
+  try {
+    out = readHistoryRecordsFromSheetV19_(ss.getSheetByName(TAB_HISTORY_V19), tz);
+  } catch (e) {
+    ok = false;
+    if (typeof Logger !== 'undefined' && Logger && Logger.log) Logger.log('readHistoryRecordsV19_ main err: ' + e);
+  }
   // Если в таблице успели появиться временные вкладки 🟢 ИСТОРИЯ LONG / 🔴 ИСТОРИЯ SHORT — собираем записи и оттуда без потерь
-  ['🟢 ИСТОРИЯ LONG', '🔴 ИСТОРИЯ SHORT'].forEach(tmpName => {
-    const tmpSh = ss.getSheetByName(tmpName);
-    if (tmpSh) out = out.concat(readHistoryRecordsFromSheetV19_(tmpSh, tz));
+  [{ name: '🟢 ИСТОРИЯ LONG', dir: 'LONG' }, { name: '🔴 ИСТОРИЯ SHORT', dir: 'SHORT' }].forEach(tmp => {
+    try {
+      const tmpSh = ss.getSheetByName(tmp.name);
+      if (tmpSh) out = out.concat(readHistoryRecordsFromSheetV19_(tmpSh, tz, tmp.dir));
+    } catch (te) {
+      ok = false;
+      if (typeof Logger !== 'undefined' && Logger && Logger.log) Logger.log('readHistoryRecordsV19_ tmp err (' + tmp.name + '): ' + te);
+    }
   });
+  return { records: out, ok: ok };
+}
+
+function readHistoryRecordsV19_(ss) {
+  return readHistoryRecordsSafeV19_(ss).records;
+}
+
+function loadPendingHistoryV19_(props, baseKey) {
+  const out = [];
+  if (!props) return out;
+  const parseOne = (raw) => {
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) parsed.forEach(x => out.push(x));
+    } catch (pe) {}
+  };
+  try { parseOne(props.getProperty(baseKey)); } catch (e) {}
+  for (let idx = 1; idx <= 20; idx++) {
+    let raw = null;
+    try { raw = props.getProperty(baseKey + '__' + idx); } catch (e) { break; }
+    if (!raw) break;
+    parseOne(raw);
+  }
   return out;
 }
 
+function clearPendingHistoryV19_(props, baseKey) {
+  if (!props) return;
+  try { props.deleteProperty(baseKey); } catch (e) {}
+  for (let idx = 1; idx <= 20; idx++) {
+    try {
+      const k = baseKey + '__' + idx;
+      if (props.getProperty(k) == null) break;
+      props.deleteProperty(k);
+    } catch (e) { break; }
+  }
+}
+
+function savePendingHistoryV19_(props, baseKey, records) {
+  if (!props || !Array.isArray(records) || !records.length) return false;
+  clearPendingHistoryV19_(props, baseKey);
+  const chunks = [];
+  let cur = [];
+  for (let i = 0; i < records.length; i++) {
+    const next = cur.concat([records[i]]);
+    if (cur.length > 0 && utf8ByteLenV19_(JSON.stringify(next)) > 8000) {
+      chunks.push(cur);
+      cur = [records[i]];
+    } else {
+      cur = next;
+    }
+  }
+  if (cur.length) chunks.push(cur);
+  try {
+    for (let c = 0; c < chunks.length && c <= 20; c++) {
+      const key = (c === 0) ? baseKey : (baseKey + '__' + c);
+      props.setProperty(key, JSON.stringify(chunks[c]));
+    }
+    return true;
+  } catch (se) {
+    if (typeof Logger !== 'undefined' && Logger && Logger.log) Logger.log('savePendingHistoryV19_ err: ' + se);
+    return false;
+  }
+}
+
 function renderHistoryTabV19_(ss, allRecords, nowStr) {
+  // 1) Сначала полностью собираем модель и массивы отрисовки в памяти ДО любых изменений листа
+  const model = buildHistoryGroupedModelV19_(allRecords);
+  const metaText = 'Всего в истории: ' + model.totalCount + ' (🟢 LONG: ' + model.longCount + ' · 🔴 SHORT: ' + model.shortCount +
+    ' · Месяцев: ' + model.monthsCount + ' · Дней: ' + model.dayGroups.length + ') | Без лимитов | Клик по [−]/[+] слева сворачивает Месяц → Неделю → День | Обновлено: ' + nowStr;
+
+  const values = [];
+  const bgs = [];
+  const fcs = [];
+  const fws = [];
+  const fss = [];
+  const links = [];
+  const mergeRows = [];
+
+  if (model.rows.length) {
+    const emptyRt = SpreadsheetApp.newRichTextValue().setText('').build();
+    let eventParity = 0;
+
+    for (let i = 0; i < model.rows.length; i++) {
+      const rowObj = model.rows[i];
+      values.push(rowObj.cells);
+      const rb = new Array(HISTORY_COLS_V19);
+      const rf = new Array(HISTORY_COLS_V19);
+      const rw = new Array(HISTORY_COLS_V19);
+      const rfs = new Array(HISTORY_COLS_V19).fill(9.5);
+
+      if (rowObj.kind === 'MONTH') {
+        rb.fill('#1E3A5F');
+        rf.fill('#FFFFFF');
+        rw.fill('bold');
+        rfs.fill(10.5);
+        links.push([emptyRt]);
+        mergeRows.push({ r: rowObj.rowNum, h: 30 });
+        eventParity = 0;
+      } else if (rowObj.kind === 'WEEK') {
+        rb.fill('#DBEAFE');
+        rf.fill('#1E3A8A');
+        rw.fill('bold');
+        links.push([emptyRt]);
+        mergeRows.push({ r: rowObj.rowNum, h: 27 });
+        eventParity = 0;
+      } else if (rowObj.kind === 'DAY') {
+        rb.fill('#F1F5F9');
+        rf.fill('#0F172A');
+        rw.fill('bold');
+        links.push([emptyRt]);
+        mergeRows.push({ r: rowObj.rowNum, h: 25 });
+        eventParity = 0;
+      } else {
+        const rec = rowObj.rec;
+        const isLong = rec.dir === 'LONG';
+        const baseBg = (eventParity % 2 === 1) ? '#F8FAFC' : '#FFFFFF';
+        eventParity++;
+        rb.fill(baseBg);
+        rf.fill('#0F172A');
+        rw.fill('normal');
+        rb[1] = isLong ? '#DCFCE7' : '#FEE2E2';
+        rf[1] = isLong ? '#166534' : '#991B1B';
+        rw[1] = 'bold';
+        rw[2] = 'bold';
+        rw[4] = 'bold';
+        rb[5] = isLong ? '#ECFDF5' : '#FEF2F2';
+        rf[5] = isLong ? '#14532D' : '#7F1D1D';
+        rw[5] = 'bold';
+        rw[6] = 'bold';
+        rb[8] = '#FEF3C7';
+        rf[8] = '#92400E';
+        rb[9] = '#E0F2FE';
+        rf[9] = '#0369A1';
+        rw[9] = 'bold';
+        rw[10] = 'bold';
+        rf[11] = '#1D4ED8';
+        links.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + rec.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + rec.sym).build()]);
+      }
+      bgs.push(rb);
+      fcs.push(rf);
+      fws.push(rw);
+      fss.push(rfs);
+    }
+  }
+
+  // 2) Только после успешной подготовки всех данных в памяти очищаем и записываем лист
   const sh = ensureHistoryTabV19_(ss);
   try { if (sh.getFilter()) sh.getFilter().remove(); } catch (e) {}
 
-  // Удаляем только занятые строки (5..lastRow), чтобы снять старые группы без тяжёлого удаления пустых строк нового листа
   try {
     const lastR = sh.getLastRow();
     if (lastR >= 5) {
@@ -6543,12 +6801,13 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
     }
   } catch (e) {}
   try {
+    const r4Depth = (typeof sh.getRowGroupDepth === 'function') ? sh.getRowGroupDepth(4) : 0;
+    if (r4Depth > 0) sh.getRange(4, 1, 1, 1).shiftRowGroupDepth(-r4Depth);
+  } catch (e) {}
+  try {
     sh.getRange(4, 1, 1, sh.getMaxColumns()).breakApart().clear();
   } catch (e) {}
 
-  const model = buildHistoryGroupedModelV19_(allRecords);
-  const metaText = 'Всего в истории: ' + model.totalCount + ' (🟢 LONG: ' + model.longCount + ' · 🔴 SHORT: ' + model.shortCount +
-    ' · Месяцев: ' + model.monthsCount + ' · Дней: ' + model.dayGroups.length + ') | Без лимитов | Клик по [−]/[+] слева сворачивает Месяц → Неделю → День | Обновлено: ' + nowStr;
   sh.getRange('A2').setValue(metaText);
 
   if (!model.rows.length) {
@@ -6568,78 +6827,8 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
     sh.insertRowsAfter(curMaxRows, needRows - curMaxRows);
   }
 
-  const values = [];
-  const bgs = [];
-  const fcs = [];
-  const fws = [];
-  const fss = [];
-  const links = [];
-  const mergeRows = [];
-  const emptyRt = SpreadsheetApp.newRichTextValue().setText('').build();
-  let eventParity = 0;
-
-  for (let i = 0; i < model.rows.length; i++) {
-    const rowObj = model.rows[i];
-    values.push(rowObj.cells);
-    const rb = new Array(HISTORY_COLS_V19);
-    const rf = new Array(HISTORY_COLS_V19);
-    const rw = new Array(HISTORY_COLS_V19);
-    const rfs = new Array(HISTORY_COLS_V19).fill(9.5);
-
-    if (rowObj.kind === 'MONTH') {
-      rb.fill('#1E3A5F');
-      rf.fill('#FFFFFF');
-      rw.fill('bold');
-      rfs.fill(10.5);
-      links.push([emptyRt]);
-      mergeRows.push({ r: rowObj.rowNum, h: 30 });
-      eventParity = 0;
-    } else if (rowObj.kind === 'WEEK') {
-      rb.fill('#DBEAFE');
-      rf.fill('#1E3A8A');
-      rw.fill('bold');
-      links.push([emptyRt]);
-      mergeRows.push({ r: rowObj.rowNum, h: 27 });
-      eventParity = 0;
-    } else if (rowObj.kind === 'DAY') {
-      rb.fill('#F1F5F9');
-      rf.fill('#0F172A');
-      rw.fill('bold');
-      links.push([emptyRt]);
-      mergeRows.push({ r: rowObj.rowNum, h: 25 });
-      eventParity = 0;
-    } else {
-      const rec = rowObj.rec;
-      const isLong = rec.dir === 'LONG';
-      const baseBg = (eventParity % 2 === 1) ? '#F8FAFC' : '#FFFFFF';
-      eventParity++;
-      rb.fill(baseBg);
-      rf.fill('#0F172A');
-      rw.fill('normal');
-      rb[1] = isLong ? '#DCFCE7' : '#FEE2E2';
-      rf[1] = isLong ? '#166534' : '#991B1B';
-      rw[1] = 'bold';
-      rw[2] = 'bold';
-      rw[4] = 'bold';
-      rb[5] = isLong ? '#ECFDF5' : '#FEF2F2';
-      rf[5] = isLong ? '#14532D' : '#7F1D1D';
-      rw[5] = 'bold';
-      rw[6] = 'bold';
-      rb[8] = '#FEF3C7';
-      rf[8] = '#92400E';
-      rb[9] = '#E0F2FE';
-      rf[9] = '#0369A1';
-      rw[9] = 'bold';
-      rw[10] = 'bold';
-      rf[11] = '#1D4ED8';
-      links.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + rec.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + rec.sym).build()]);
-    }
-    bgs.push(rb);
-    fcs.push(rf);
-    fws.push(rw);
-    fss.push(rfs);
-  }
-
+  // Задаём текстовый формат '@' для колонки A ДО setValues, чтобы Google Sheets не превращал YYYY-MM-DD HH:mm в Date
+  sh.getRange(4, 1, totalDataRows, 1).setNumberFormat('@').setHorizontalAlignment('left');
   const rng = sh.getRange(4, 1, totalDataRows, HISTORY_COLS_V19);
   rng.setValues(values)
     .setBackgrounds(bgs)
@@ -6650,7 +6839,6 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
     .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
     .setBorder(true, true, true, true, true, true, '#E2E8F0', SpreadsheetApp.BorderStyle.SOLID);
 
-  sh.getRange(4, 1, totalDataRows, 1).setNumberFormat('@').setHorizontalAlignment('left');
   sh.getRange(4, 2, totalDataRows, 1).setHorizontalAlignment('center');
   sh.getRange(4, 3, totalDataRows, 1).setHorizontalAlignment('left');
   sh.getRange(4, 4, totalDataRows, 1).setHorizontalAlignment('center');
@@ -6687,22 +6875,22 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
 
   // По умолчанию держим открытым самый свежий День (внутри свежей Недели и Месяца): O(1) = 4 RPC вместо O(N) (AUD-06)
   try { sh.collapseAllRowGroups(); } catch (e) {}
-  if (model.monthGroups.length) { try { sh.getRowGroup(model.monthGroups[0].startRow, 1).expand(); } catch (e) {} }
-  if (model.weekGroups.length)  { try { sh.getRowGroup(model.weekGroups[0].startRow, 2).expand(); } catch (e) {} }
-  if (model.dayGroups.length)   { try { sh.getRowGroup(model.dayGroups[0].startRow, 3).expand(); } catch (e) {} }
+  if (model.monthGroups.length) { try { const g = sh.getRowGroup(model.monthGroups[0].startRow, 1); if (g) g.expand(); } catch (e) {} }
+  if (model.weekGroups.length)  { try { const g = sh.getRowGroup(model.weekGroups[0].startRow, 2); if (g) g.expand(); } catch (e) {} }
+  if (model.dayGroups.length)   { try { const g = sh.getRowGroup(model.dayGroups[0].startRow, 3); if (g) g.expand(); } catch (e) {} }
 
   return model;
 }
 
 function appendAndRenderHistoryV19_(ss, newRecords, nowStr, opts) {
   const PENDING_KEY = 'PENDING_HISTORY_RECS_V19';
+  let props = null;
+  let combinedNew = [];
   try {
-    let pending = [];
-    try {
-      const raw = PropertiesService.getScriptProperties().getProperty(PENDING_KEY);
-      if (raw) { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) pending = parsed; }
-    } catch (pe) {}
-    const combinedNew = mergeHistoryRecordsV19_(pending, newRecords || []);
+    try { props = PropertiesService.getScriptProperties(); } catch (pe) { props = null; }
+    const tz = (ss && typeof ss.getSpreadsheetTimeZone === 'function') ? (ss.getSpreadsheetTimeZone() || 'UTC') : 'UTC';
+    const pending = loadPendingHistoryV19_(props, PENDING_KEY);
+    combinedNew = mergeHistoryRecordsV19_(pending, newRecords || [], tz);
     const sh = ss.getSheetByName(TAB_HISTORY_V19);
     const hasTmpSplitTabs = !!(ss.getSheetByName('🟢 ИСТОРИЯ LONG') || ss.getSheetByName('🔴 ИСТОРИЯ SHORT'));
     // Защита от таймаута 360с на холодном скане: если времени осталось мало и вкладка уже существует, сохраняем новые записи в буфер до следующего горячего запуска
@@ -6711,24 +6899,42 @@ function appendAndRenderHistoryV19_(ss, newRecords, nowStr, opts) {
       const payload = JSON.stringify(combinedNew);
       if (utf8ByteLenV19_(payload) <= 8000) {
         try {
-          PropertiesService.getScriptProperties().setProperty(PENDING_KEY, payload);
+          props.setProperty(PENDING_KEY, payload);
           return { deferred: true, pendingCount: combinedNew.length };
         } catch (se) {}
       }
     }
     const existing = readHistoryRecordsV19_(ss);
-    const merged = mergeHistoryRecordsV19_(existing, combinedNew);
+    const merged = mergeHistoryRecordsV19_(existing, combinedNew, tz);
     // Перерисовываем при первом создании вкладки, при появлении новых записей, если история пуста, не хватает буферных строк или есть временные вкладки
     let res = null;
     let renderOk = true;
-    if (!sh || hasTmpSplitTabs || combinedNew.length > 0 || !existing.length || sh.getMaxRows() <= sh.getLastRow()) {
-      res = renderHistoryTabV19_(ss, merged, nowStr);
-      renderOk = Boolean(res);
+    const needRedraw = (!sh || hasTmpSplitTabs || combinedNew.length > 0 || !existing.length || sh.getMaxRows() <= sh.getLastRow());
+    if (needRedraw) {
+      try {
+        res = renderHistoryTabV19_(ss, merged, nowStr);
+        renderOk = Boolean(res);
+      } catch (re) {
+        if (typeof Logger !== 'undefined' && Logger && Logger.log) Logger.log('appendAndRenderHistoryV19_ render err: ' + re);
+        renderOk = false;
+        res = null;
+      }
+    } else if (sh && typeof sh.getRange === 'function') {
+      // Актуализируем метку «Обновлено:» в A2 даже когда новых записей нет, чтобы шапка не отставала от последнего скана
+      try {
+        const a2 = sh.getRange('A2');
+        const prevMeta = String(a2.getValue() || '');
+        if (prevMeta.indexOf('Обновлено:') >= 0) {
+          a2.setValue(prevMeta.replace(/Обновлено:\s*.*$/, 'Обновлено: ' + nowStr));
+        }
+      } catch (me) {}
     }
-    if (pending.length > 0 && renderOk) {
-      try { PropertiesService.getScriptProperties().deleteProperty(PENDING_KEY); } catch (de) {}
+    if (renderOk) {
+      if (pending.length > 0) clearPendingHistoryV19_(props, PENDING_KEY);
+    } else if (combinedNew.length > 0) {
+      savePendingHistoryV19_(props, PENDING_KEY, combinedNew);
     }
-    if (hasTmpSplitTabs) {
+    if (hasTmpSplitTabs && renderOk) {
       const histSh = ss.getSheetByName(TAB_HISTORY_V19);
       const active = ss.getActiveSheet();
       if (histSh && active && (active.getName() === '🟢 ИСТОРИЯ LONG' || active.getName() === '🔴 ИСТОРИЯ SHORT')) {
@@ -6742,7 +6948,8 @@ function appendAndRenderHistoryV19_(ss, newRecords, nowStr, opts) {
     }
     return res;
   } catch (e) {
-    Logger.log('appendAndRenderHistoryV19_ err: ' + e);
+    if (typeof Logger !== 'undefined' && Logger && Logger.log) Logger.log('appendAndRenderHistoryV19_ err: ' + e);
+    if (combinedNew.length > 0) savePendingHistoryV19_(props, PENDING_KEY, combinedNew);
     return null;
   }
 }

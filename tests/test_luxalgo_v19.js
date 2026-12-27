@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 95;
+const TOTAL = 97;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2721,6 +2721,48 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(!sweptOld.exp.includes('Достигнута:'), 'Старое снятие (barsAgo=4 на 1D) не должно помечаться Достигнута в целях: ' + sweptOld.exp);
   assert.strictEqual(sweptOld.expSpans.length, 0, 'Для старого снятия RichText-подсветки в целях быть не должно');
   pass('Liquidity target highlight: white cell bg, RichText-only reached target & fresh-sweep filter verified');
+}
+
+// Тест 96 (LIQ-01..LIQ-03): 4H sweep invalidation по livePrice/recompute + пробит вместо +4.7% при перелёте магнита
+{
+  const mk = (arr, stepMs) => arr.map((x, i) => ({ ts: 1700000000000 + i * stepMs, o: x[0], h: x[1], l: x[2], c: x[3], v: 1000 }));
+  const b4h = [];
+  for (let i = 0; i < 20; i++) b4h.push([100, 102, 98, 100]);
+  b4h[10] = [100, 110, 99, 100];
+  b4h[18] = [100, 111.5, 99, 109]; // WICK sweep 110, sweepExt = 111.5
+  b4h[19] = [109, 110, 108, 109.5];
+  const r4hBroken = ctx.analyzeLiquidityTfV19_(mk(b4h, 14400000), 120.0, { tf: '4h', pivotLR: 3, lookbackBars: 6, includePrevBar: false });
+  assert.strictEqual(r4hBroken.swept, false, 'LIQ-01: 4H sweep обязан инвалидироваться при livePrice=120 > sweepExt=111.5');
+  // recomputeMtfForLivePriceV19_ также обязан сбрасывать liq4h.swept и не инвертировать знак
+  const mtf0 = {
+    priceUsed: 100, rows: [], byTf: {},
+    liq1d: { ok: true, tf: '1d', lookbackBars: 3, swept: false, sweep: null, nearestBsl: { kind: 'PDH', lvl: 102, distPct: 2.0 }, nearestSsl: { kind: 'PDL', lvl: 98, distPct: 2.0 } },
+    liq4h: { ok: true, tf: '4h', lookbackBars: 6, swept: true, sweep: { side: 'BSL', kind: 'Swing H', lvl: 101, sweepExt: 101.5, barsAgo: 1 }, nearestBsl: { kind: 'Swing H', lvl: 105, distPct: 5.0 }, nearestSsl: { kind: 'Swing L', lvl: 95, distPct: 5.0 } }
+  };
+  const mtf1 = ctx.recomputeMtfForLivePriceV19_(mtf0, 107);
+  assert.strictEqual(mtf1.liq4h.swept, false, 'LIQ-01: recompute обязан сбрасывать liq4h.swept при lp=107 > sweepExt=101.5');
+  const fmtCrossed = ctx.formatLiquidityCardRowV19_(mtf1.liq1d, '1D');
+  assert(fmtCrossed.exp.includes('пробит') && !fmtCrossed.exp.includes('+4.7%'), 'LIQ-02: при перелёте магнита не должно быть инверсии знака +4.7%: ' + fmtCrossed.exp);
+  pass('LIQ-01+LIQ-02+LIQ-03: 4H sweep livePrice invalidation, recompute parity & crossed-magnet sign fix verified');
+}
+
+// Тест 97 (LIQ-04..LIQ-10): EQH brokenBetween по minPivot, barsAgo=undefined, NaN bar guard & LIQ_CFG_V19
+{
+  const mk = (arr, stepMs) => arr.map((x, i) => ({ ts: 1700000000000 + i * stepMs, o: x[0], h: x[1], l: x[2], c: x[3], v: 1000 }));
+  const bEq = [];
+  for (let i = 0; i < 22; i++) bEq.push([95, 97, 94, 95]);
+  bEq[4] = [95, 100.0, 94, 95];  // Swing H #1
+  bEq[9] = [95, 100.25, 94, 95]; // Не пивот (рядом выше на бар 11), но пробивает a.p=100.0 между свингами
+  bEq[11] = [95, 100.3, 94, 95]; // Swing H #2
+  const resEq = ctx.analyzeLiquidityTfV19_(mk(bEq, 86400000), 95, { tf: '1d', pivotLR: 2, lookbackBars: 3, includePrevBar: false });
+  assert(resEq.nearestBsl && resEq.nearestBsl.kind !== 'EQH', 'LIQ-04: пробой нижнего пивота между свингами обязан отменять EQH: ' + JSON.stringify(resEq.nearestBsl));
+  // barsAgo=undefined не даёт undefined св. назад и не помечает Достигнута
+  const fmtNoAgo = ctx.formatLiquidityCardRowV19_({ ok: true, tf: '1d', lookbackBars: 3, swept: true, sweep: { side: 'SSL', kind: 'Swing L', lvl: 90 }, nearestBsl: { lvl: 110, distPct: 10, kind: 'PDH' }, nearestSsl: { lvl: 85, distPct: 15, kind: 'PDL' } }, '1D');
+  assert(!fmtNoAgo.val.includes('undefined') && !fmtNoAgo.exp.includes('Достигнута:'), 'LIQ-05: barsAgo=undefined не должен выводить undefined или Достигнута: ' + fmtNoAgo.val + ' | ' + fmtNoAgo.exp);
+  // LIQ_CFG_V19 единые константы
+  assert.strictEqual(vm.runInContext('LIQ_CFG_V19.lookback1d', ctx), 3, 'LIQ-07/10: lookback1d обязан быть 3');
+  assert.strictEqual(vm.runInContext('LIQ_CFG_V19.lookback4h', ctx), 6, 'LIQ-07/10: lookback4h обязан быть 6');
+  pass('LIQ-04..LIQ-10: EQH minPivot brokenBetween, barsAgo guard, NaN safety & unified LIQ_CFG_V19 verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

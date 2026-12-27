@@ -2770,38 +2770,49 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
   const w1 = byTf['1w'], d1 = byTf['1d'], h4 = byTf['4h'], h1 = byTf['1h'], m15 = byTf['15m'];
   const summary = populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym);
 
-  return Object.assign({}, summary, {
-    liq1d: (function() {
-      const b1d = barsByTf['1d'] || [];
-      let intraH = 0, intraL = 0, intraCloseH = 0, intraCloseL = 0;
-      if (b1d.length) {
-        const last1dTs = Number(b1d[b1d.length - 1].ts || b1d[b1d.length - 1].t || 0);
-        if (last1dTs > 0) {
-          const next1dTs = last1dTs + 86400000;
-          const nowDayUtc = Math.floor(Date.now() / 86400000) * 86400000;
-          const todayUtcStart = (next1dTs <= nowDayUtc && (nowDayUtc - next1dTs) <= 7 * 86400000) ? nowDayUtc : next1dTs;
-          const ltfLists = [barsByTf['4h'] || [], barsByTf['1h'] || [], barsByTf['15m'] || []];
-          for (let li = 0; li < ltfLists.length; li++) {
-            const arr = ltfLists[li];
-            for (let i = 0; i < arr.length; i++) {
-              const barTs = Number(arr[i].ts || arr[i].t || 0);
-              if (barTs >= todayUtcStart) {
-                if (!(intraH > 0) || arr[i].h > intraH) intraH = arr[i].h;
-                if (!(intraL > 0) || arr[i].l < intraL) intraL = arr[i].l;
-                if (!(intraCloseH > 0) || arr[i].c > intraCloseH) intraCloseH = arr[i].c;
-                if (!(intraCloseL > 0) || arr[i].c < intraCloseL) intraCloseL = arr[i].c;
-              }
+  const calcIntradayExt = (htfBars, stepMs, ltfLists) => {
+    let intraH = 0, intraL = 0, intraCloseH = 0, intraCloseL = 0;
+    if (htfBars && htfBars.length) {
+      const lastTs = Number(htfBars[htfBars.length - 1].ts || htfBars[htfBars.length - 1].t || 0);
+      if (lastTs > 0) {
+        const nextTs = lastTs + stepMs;
+        for (let li = 0; li < ltfLists.length; li++) {
+          const arr = ltfLists[li] || [];
+          for (let i = 0; i < arr.length; i++) {
+            const barTs = Number(arr[i].ts || arr[i].t || 0);
+            if (barTs >= nextTs) {
+              if (!(intraH > 0) || arr[i].h > intraH) intraH = arr[i].h;
+              if (!(intraL > 0) || arr[i].l < intraL) intraL = arr[i].l;
+              if (!(intraCloseH > 0) || arr[i].c > intraCloseH) intraCloseH = arr[i].c;
+              if (!(intraCloseL > 0) || arr[i].c < intraCloseL) intraCloseL = arr[i].c;
             }
           }
         }
       }
-      return analyzeLiquidityTfV19_(b1d, livePrice, {
-        tf: '1d', pivotLR: 2, lookbackBars: 5, includePrevBar: true,
-        intradayHigh: intraH, intradayLow: intraL,
-        intradayCloseHigh: intraCloseH, intradayCloseLow: intraCloseL
-      });
-    })(),
-    liq4h: analyzeLiquidityTfV19_(barsByTf['4h'] || [], livePrice, { tf: '4h', pivotLR: 3, lookbackBars: 8, includePrevBar: false }),
+    }
+    return { intraH: intraH, intraL: intraL, intraCloseH: intraCloseH, intraCloseL: intraCloseL };
+  };
+  const b1d = barsByTf['1d'] || [];
+  const b4h = barsByTf['4h'] || [];
+  const ext1d = calcIntradayExt(b1d, 86400000, [b4h, barsByTf['1h'] || [], barsByTf['15m'] || []]);
+  const ext4h = calcIntradayExt(b4h, 14400000, [barsByTf['1h'] || [], barsByTf['15m'] || []]);
+  const liq1d = analyzeLiquidityTfV19_(b1d, livePrice, {
+    tf: '1d', pivotLR: LIQ_CFG_V19.pivot1d, lookbackBars: LIQ_CFG_V19.lookback1d, includePrevBar: true,
+    intradayHigh: ext1d.intraH, intradayLow: ext1d.intraL,
+    intradayCloseHigh: ext1d.intraCloseH, intradayCloseLow: ext1d.intraCloseL
+  });
+  const liq4h = analyzeLiquidityTfV19_(b4h, livePrice, {
+    tf: '4h', pivotLR: LIQ_CFG_V19.pivot4h, lookbackBars: LIQ_CFG_V19.lookback4h, includePrevBar: false,
+    intradayHigh: ext4h.intraH, intradayLow: ext4h.intraL,
+    intradayCloseHigh: ext4h.intraCloseH, intradayCloseLow: ext4h.intraCloseL
+  });
+  // LIQ-06: синхронизируем отображаемый свип Блока 2 (1D и 4H) с единым источником liq1d / liq4h
+  if (d1) d1.sweep = (liq1d && liq1d.swept && liq1d.sweep) ? { type: liq1d.sweep.side + '_SWEEP', lvl: liq1d.sweep.lvl } : null;
+  if (h4) h4.sweep = (liq4h && liq4h.swept && liq4h.sweep) ? { type: liq4h.sweep.side + '_SWEEP', lvl: liq4h.sweep.lvl } : null;
+
+  return Object.assign({}, summary, {
+    liq1d: liq1d,
+    liq4h: liq4h,
     rows: [w1, d1, h4, h1, m15],
     byTf: byTf
   });
@@ -2895,11 +2906,22 @@ function isCounterTrend1dV19_(dir4h, d1Info) {
  * Объективный расчёт пулов ликвидности (BSL/SSL: Swing H/L, EQH/EQL, PDH/PDL) и факта снятия (Liquidity Sweep)
  * строго на закрытых свечах без перерисовки. Без торговых сигналов.
  */
+const LIQ_CFG_V19 = {
+  pivot1d: 2,
+  pivot4h: 3,
+  lookback1d: 3,
+  lookback4h: 6,
+  fresh1d: 1,
+  fresh4h: 2,
+  hitDistPct: 0.5,
+  eqMaxTolPct: 0.004
+};
+
 function analyzeLiquidityTfV19_(bars, livePrice, opts) {
   const o = opts || {};
   const tf = o.tf || '4h';
-  const pivotLR = o.pivotLR || (tf === '1d' ? 2 : 3);
-  const lookbackBars = o.lookbackBars || (tf === '1d' ? 5 : 8);
+  const pivotLR = o.pivotLR || (tf === '1d' ? LIQ_CFG_V19.pivot1d : LIQ_CFG_V19.pivot4h);
+  const lookbackBars = o.lookbackBars || (tf === '1d' ? LIQ_CFG_V19.lookback1d : LIQ_CFG_V19.lookback4h);
   const includePrevBar = (o.includePrevBar !== undefined) ? Boolean(o.includePrevBar) : (tf === '1d');
   const intradayHigh = Number(o.intradayHigh || 0);
   const intradayLow = Number(o.intradayLow || 0);
@@ -2931,15 +2953,18 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
   const lows = [];
   for (let i = pivotLR; i < n - pivotLR; i++) {
     let isPH = true, isPL = true;
-    const hi = bars[i].h, lo = bars[i].l;
+    const hi = Number(bars[i].h), lo = Number(bars[i].l);
+    if (!(isFinite(hi) && hi > 0 && isFinite(lo) && lo > 0)) continue;
     for (let j = i - pivotLR; j <= i + pivotLR; j++) {
       if (j === i) continue;
+      const bh = Number(bars[j].h), bl = Number(bars[j].l);
+      if (!(isFinite(bh) && bh > 0 && isFinite(bl) && bl > 0)) { isPH = false; isPL = false; break; }
       if (j < i) {
-        if (bars[j].h > hi) isPH = false;
-        if (bars[j].l < lo) isPL = false;
+        if (bh > hi) isPH = false;
+        if (bl < lo) isPL = false;
       } else {
-        if (bars[j].h >= hi) isPH = false;
-        if (bars[j].l <= lo) isPL = false;
+        if (bh >= hi) isPH = false;
+        if (bl <= lo) isPL = false;
       }
       if (!isPH && !isPL) break;
     }
@@ -2949,16 +2974,17 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
 
   const pools = [];
 
-  // 1) Кластеры равных максимумов (EQH) и равных минимумов (EQL) — строгий допуск ≤0.30%, без пробоя между ними
+  // 1) Кластеры равных максимумов (EQH) и равных минимумов (EQL) — строгий допуск ≤0.40%, без пробоя нижнего/верхнего пивота между ними
   for (let i = 0; i < highs.length; i++) {
     for (let j = i + 1; j < highs.length; j++) {
       const a = highs[i], b = highs[j];
       const refLvl = Math.max(a.p, b.p);
-      const tol = Math.min(0.01 * refLvl, Math.max(0.0015 * refLvl, 0.15 * atr));
+      const minPivot = Math.min(a.p, b.p);
+      const tol = Math.min(LIQ_CFG_V19.eqMaxTolPct * refLvl, Math.max(0.0015 * refLvl, 0.15 * atr));
       if (Math.abs(a.p - b.p) <= tol) {
         let brokenBetween = false;
         for (let m = a.i + 1; m < b.i; m++) {
-          if (bars[m].h > refLvl) { brokenBetween = true; break; }
+          if (bars[m].h > minPivot) { brokenBetween = true; break; }
         }
         if (!brokenBetween) {
           pools.push({ side: 'BSL', kind: 'EQH', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
@@ -2970,11 +2996,12 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     for (let j = i + 1; j < lows.length; j++) {
       const a = lows[i], b = lows[j];
       const refLvl = Math.min(a.p, b.p);
-      const tol = Math.min(0.01 * refLvl, Math.max(0.0015 * refLvl, 0.15 * atr));
+      const maxPivot = Math.max(a.p, b.p);
+      const tol = Math.min(LIQ_CFG_V19.eqMaxTolPct * refLvl, Math.max(0.0015 * refLvl, 0.15 * atr));
       if (Math.abs(a.p - b.p) <= tol) {
         let brokenBetween = false;
         for (let m = a.i + 1; m < b.i; m++) {
-          if (bars[m].l < refLvl) { brokenBetween = true; break; }
+          if (bars[m].l < maxPivot) { brokenBetween = true; break; }
         }
         if (!brokenBetween) {
           pools.push({ side: 'SSL', kind: 'EQL', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
@@ -3095,8 +3122,8 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
           if (pool.side === 'BSL' && (bars[k].c > lastSweep.sweepExt || bars[k].c > lvl + closeBeyondTol)) { invalidated = true; break; }
           if (pool.side === 'SSL' && (bars[k].c < lastSweep.sweepExt || bars[k].c < lvl - closeBeyondTol)) { invalidated = true; break; }
         }
-        // S3B-03: для 1D-свипа учитываем внутридневной пробой sweepExt по закрытым 4H/1H/15m свечам или livePrice
-        if (!invalidated && tf === '1d') {
+        // S3B-03 + LIQ-01: учитываем пробой sweepExt по закрытым младшим свечам и livePrice как для 1D, так и для 4H
+        if (!invalidated) {
           if (pool.side === 'BSL' && ((intradayCloseHigh > 0 && intradayCloseHigh > lastSweep.sweepExt) || lp > lastSweep.sweepExt)) {
             invalidated = true;
           } else if (pool.side === 'SSL' && ((intradayCloseLow > 0 && intradayCloseLow < lastSweep.sweepExt) || lp < lastSweep.sweepExt)) {
@@ -3188,15 +3215,16 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
   let valBg = '#F1F5F9';
   let valFc = '#475569';
 
+  const hasSweepAgo = Boolean(liq.swept && liq.sweep && liq.sweep.barsAgo !== null && liq.sweep.barsAgo !== undefined && isFinite(Number(liq.sweep.barsAgo)));
   if (liq.swept && liq.sweep) {
     const sw = liq.sweep;
-    const agoStr = sw.barsAgo === 0 ? 'посл. свеча' : (sw.barsAgo + ' св. назад');
+    const agoPart = hasSweepAgo ? (' (' + (Number(sw.barsAgo) === 0 ? 'посл. свеча' : (Number(sw.barsAgo) + ' св. назад')) + ')') : '';
     if (sw.side === 'SSL') {
-      val = '✅ ДА — сняли SSL (снизу) · ' + sw.kind + ' ' + fmtPriceV19_(sw.lvl) + ' (' + agoStr + ')';
+      val = '✅ ДА — сняли SSL (снизу) · ' + sw.kind + ' ' + fmtPriceV19_(sw.lvl) + agoPart;
       valBg = '#DCFCE7';
       valFc = '#166534';
     } else {
-      val = '✅ ДА — сняли BSL (сверху) · ' + sw.kind + ' ' + fmtPriceV19_(sw.lvl) + ' (' + agoStr + ')';
+      val = '✅ ДА — сняли BSL (сверху) · ' + sw.kind + ' ' + fmtPriceV19_(sw.lvl) + agoPart;
       valBg = '#FEE2E2';
       valFc = '#991B1B';
     }
@@ -3205,20 +3233,21 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
   const hasDist = (x) => Boolean(x && x.distPct !== null && x.distPct !== undefined && x.distPct !== '' && isFinite(Number(x.distPct)));
   const fmtSignedDist = (x, sign) => {
     if (!hasDist(x)) return sign + '—';
-    const d = Math.abs(Number(x.distPct));
-    if (d < 0.05) return '0.0%';
-    return sign + d.toFixed(1) + '%';
+    const raw = Number(x.distPct);
+    if (raw < 0) return 'пробит';
+    if (raw < 0.05) return '0.0%';
+    return sign + raw.toFixed(1) + '%';
   };
-  const bslHit = Boolean(hasDist(liq.nearestBsl) && Number(liq.nearestBsl.distPct) <= 0.5);
-  const sslHit = Boolean(hasDist(liq.nearestSsl) && Number(liq.nearestSsl.distPct) <= 0.5);
+  const bslHit = Boolean(hasDist(liq.nearestBsl) && Number(liq.nearestBsl.distPct) <= LIQ_CFG_V19.hitDistPct);
+  const sslHit = Boolean(hasDist(liq.nearestSsl) && Number(liq.nearestSsl.distPct) <= LIQ_CFG_V19.hitDistPct);
   const bslStr = liq.nearestBsl
     ? ((bslHit ? '🎯 ' : '') + '↑ BSL ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (' + fmtSignedDist(liq.nearestBsl, '+') + ', ' + liq.nearestBsl.kind + (bslHit ? ' · ДОСТИГНУТА' : '') + ')')
     : '↑ BSL нет';
   const sslStr = liq.nearestSsl
     ? ((sslHit ? '🎯 ' : '') + '↓ SSL ' + fmtPriceV19_(liq.nearestSsl.lvl) + ' (' + fmtSignedDist(liq.nearestSsl, '-') + ', ' + liq.nearestSsl.kind + (sslHit ? ' · ДОСТИГНУТА' : '') + ')')
     : '↓ SSL нет';
-  const maxFreshSweepAgo = (liq.tf === '1d') ? 1 : 2;
-  const isFreshSweep = Boolean(liq.swept && liq.sweep && Number(liq.sweep.barsAgo || 0) <= maxFreshSweepAgo);
+  const maxFreshSweepAgo = (liq.tf === '1d') ? LIQ_CFG_V19.fresh1d : LIQ_CFG_V19.fresh4h;
+  const isFreshSweep = Boolean(hasSweepAgo && Number(liq.sweep.barsAgo) <= maxFreshSweepAgo);
   const sweptTag = isFreshSweep ? ('✅ Достигнута: ' + liq.sweep.side + ' ' + fmtPriceV19_(liq.sweep.lvl)) : '';
   const expPrefix = 'Ближ. цели (магниты): ';
   const exp = expPrefix + bslStr + ' · ' + sslStr + (sweptTag ? (' | ' + sweptTag) : '');
@@ -3459,7 +3488,7 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
     .setBackgrounds([
       ['#F8FAFC', '#FFFFFF', '#F8FAFC', '#FFFFFF', '#F8FAFC', '#FEF3C7', '#FFFFFF'],
       ['#F8FAFC', '#FFFFFF', '#F8FAFC', '#FFFFFF', '#F8FAFC', '#FFFFFF', '#FFFFFF'],
-      ['#F8FAFC', l1d.valBg, '#F8FAFC', l4h.valBg, '#F8FAFC', l1d.expBg || '#FFFFFF', l4h.expBg || '#FFFFFF']
+      ['#F8FAFC', l1d.valBg, '#F8FAFC', l4h.valBg, '#F8FAFC', '#FFFFFF', '#FFFFFF']
     ])
     .setFontColors([
       ['#0F172A', '#0F172A', '#0F172A', '#0F172A', '#0F172A', '#92400E', '#0F172A'],
@@ -4089,10 +4118,10 @@ function canReuseManualMtfCacheV19_(cached, livePrice) {
 function recomputeMtfForLivePriceV19_(mtf, livePrice) {
   const lp = Number(livePrice);
   if (!mtf || typeof mtf !== 'object' || !(isFinite(lp) && lp > 0)) return mtf;
-  const updateLiq = (liq, is1d) => {
+  const updateLiq = (liq) => {
     if (!liq || typeof liq !== 'object') return liq;
     const copy = Object.assign({}, liq);
-    if (is1d && copy.swept && copy.sweep && isFinite(Number(copy.sweep.sweepExt))) {
+    if (copy.swept && copy.sweep && isFinite(Number(copy.sweep.sweepExt))) {
       const ext = Number(copy.sweep.sweepExt);
       if ((copy.sweep.side === 'BSL' && lp > ext) || (copy.sweep.side === 'SSL' && lp < ext)) {
         copy.swept = false;
@@ -4193,8 +4222,8 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
     return rc;
   };
   const out = Object.assign({}, mtf, { priceUsed: lp });
-  out.liq1d = updateLiq(mtf.liq1d, true);
-  out.liq4h = updateLiq(mtf.liq4h, false);
+  out.liq1d = updateLiq(mtf.liq1d);
+  out.liq4h = updateLiq(mtf.liq4h);
   const tfLabelMap = { '1w': '1W', '1d': '1D', '4h': '4H', '1h': '1H', '15m': '15m' };
   const normRow = (r, fallbackKey) => {
     const rc = updateRow(r);
@@ -4217,6 +4246,8 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
     });
   }
   newRows.forEach(r => { if (r && r.tf) newByTf[String(r.tf).toLowerCase()] = r; });
+  if (newByTf['1d'] && out.liq1d) newByTf['1d'].sweep = (out.liq1d.swept && out.liq1d.sweep) ? { type: out.liq1d.sweep.side + '_SWEEP', lvl: out.liq1d.sweep.lvl } : null;
+  if (newByTf['4h'] && out.liq4h) newByTf['4h'].sweep = (out.liq4h.swept && out.liq4h.sweep) ? { type: out.liq4h.sweep.side + '_SWEEP', lvl: out.liq4h.sweep.lvl } : null;
   out.byTf = newByTf;
   const orderedRows = ['1w', '1d', '4h', '1h', '15m'].map(k => newByTf[k]).filter(Boolean);
   if (orderedRows.length === 5 || !newRows.length) out.rows = orderedRows;

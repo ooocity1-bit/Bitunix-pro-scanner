@@ -1529,6 +1529,13 @@ function runLuxAlgoLegV19_(bars, size, atr) {
     const curAtr = localAtr[i] || atr;
     const minClosePen = 0.35 * curAtr;
 
+    // Инвалидируем прошлый свип при пробое его тени ext или закрытии за уровнем lvl
+    if (lastSweep && i > lastSweep.idx) {
+      const isBslSw = lastSweep.type.indexOf('BSL') === 0;
+      if (isBslSw && (b.h > lastSweep.ext || b.c > lastSweep.lvl)) lastSweep = null;
+      else if (!isBslSw && (b.l < lastSweep.ext || b.c < lastSweep.lvl)) lastSweep = null;
+    }
+
     // Строго каузальный BOS/CHoCH (без взгляда на bars[i + 1] — 0.00% перерисовки)
     if (pivH.level !== null && !pivH.crossed) {
       if (b.c > pivH.level) {
@@ -1540,6 +1547,7 @@ function runLuxAlgoLegV19_(bars, size, atr) {
           pivH.crossed = true;
           consecH = 0;
           trend = 1;
+          if (lastSweep && lastSweep.type.indexOf('BSL') === 0) lastSweep = null;
           const q = checkDisplacementAndFvgV19_(bars, i, 'LONG', curAtr);
           hasDisp = q.hasDisp; hasFvg = q.hasFvg;
           let minL = Infinity, minI = pivH.idx;
@@ -1550,11 +1558,13 @@ function runLuxAlgoLegV19_(bars, size, atr) {
           trailTop = b.h; trailTopIdx = i;
         }
       } else {
+        const minPierceH = Math.max(0.0005 * pivH.level, 0.05 * curAtr);
         if (consecH > 0) {
-          lastSweep = { type: 'BSL_SFP', lvl: pivH.level, idx: i };
+          const extH = (i > 0) ? Math.max(bars[i - 1].h, b.h) : b.h;
+          if ((extH - pivH.level) >= minPierceH) lastSweep = { type: 'BSL_SFP', lvl: pivH.level, idx: i, ext: extH };
           consecH = 0;
-        } else if (b.h > pivH.level && b.c <= pivH.level) {
-          lastSweep = { type: 'BSL_SWEEP', lvl: pivH.level, idx: i };
+        } else if (b.h > pivH.level && b.c <= pivH.level && (b.h - pivH.level) >= minPierceH) {
+          lastSweep = { type: 'BSL_SWEEP', lvl: pivH.level, idx: i, ext: b.h };
         }
       }
     }
@@ -1569,6 +1579,7 @@ function runLuxAlgoLegV19_(bars, size, atr) {
           pivL.crossed = true;
           consecL = 0;
           trend = -1;
+          if (lastSweep && lastSweep.type.indexOf('SSL') === 0) lastSweep = null;
           const q = checkDisplacementAndFvgV19_(bars, i, 'SHORT', curAtr);
           hasDisp = q.hasDisp; hasFvg = q.hasFvg;
           let maxH = -Infinity, maxI = pivL.idx;
@@ -1579,11 +1590,13 @@ function runLuxAlgoLegV19_(bars, size, atr) {
           trailBot = b.l; trailBotIdx = i;
         }
       } else {
+        const minPierceL = Math.max(0.0005 * pivL.level, 0.05 * curAtr);
         if (consecL > 0) {
-          lastSweep = { type: 'SSL_SFP', lvl: pivL.level, idx: i };
+          const extL = (i > 0) ? Math.min(bars[i - 1].l, b.l) : b.l;
+          if ((pivL.level - extL) >= minPierceL) lastSweep = { type: 'SSL_SFP', lvl: pivL.level, idx: i, ext: extL };
           consecL = 0;
-        } else if (b.l < pivL.level && b.c >= pivL.level) {
-          lastSweep = { type: 'SSL_SWEEP', lvl: pivL.level, idx: i };
+        } else if (b.l < pivL.level && b.c >= pivL.level && (pivL.level - b.l) >= minPierceL) {
+          lastSweep = { type: 'SSL_SWEEP', lvl: pivL.level, idx: i, ext: b.l };
         }
       }
     }
@@ -1822,6 +1835,13 @@ function runStrictBosCheckV19_(bars, strictSwings, atr, opts) {
     if (b.h > trailTop) { trailTop = b.h; trailTopIdx = i; }
     if (b.l < trailBot) { trailBot = b.l; trailBotIdx = i; }
 
+    // Инвалидируем прошлый свип при пробое его тени ext или закрытии за уровнем lvl
+    if (lastSweep && i > lastSweep.idx) {
+      const isBslSw = lastSweep.type.indexOf('BSL') === 0;
+      if (isBslSw && (b.h > lastSweep.ext || b.c > lastSweep.lvl)) lastSweep = null;
+      else if (!isBslSw && (b.l < lastSweep.ext || b.c < lastSweep.lvl)) lastSweep = null;
+    }
+
     // Строго каузальный BOS/CHoCH (без взгляда на bars[i + 1] — 0.00% перерисовки)
     if (pivH.level !== null && !pivH.crossed) {
       if (b.c > pivH.level) {
@@ -1835,6 +1855,7 @@ function runStrictBosCheckV19_(bars, strictSwings, atr, opts) {
           pivH.crossed = true;
           consecH = 0;
           trend = 1;
+          if (lastSweep && lastSweep.type.indexOf('BSL') === 0) lastSweep = null;
           const q = checkDisplacementAndFvgV19_(bars, i, 'LONG', curAtr);
           hasDisp = q.hasDisp; hasFvg = q.hasFvg;
           let minL = Infinity, minI = pivH.idx;
@@ -1845,11 +1866,13 @@ function runStrictBosCheckV19_(bars, strictSwings, atr, opts) {
           trailTop = b.h; trailTopIdx = i;
         }
       } else {
+        const minPierceH = Math.max(0.0005 * pivH.level, 0.05 * curAtr);
         if (consecH > 0) {
-          lastSweep = { type: 'BSL_SFP', lvl: pivH.level, idx: i };
+          const extH = (i > 0) ? Math.max(bars[i - 1].h, b.h) : b.h;
+          if ((extH - pivH.level) >= minPierceH) lastSweep = { type: 'BSL_SFP', lvl: pivH.level, idx: i, ext: extH };
           consecH = 0;
-        } else if (b.h > pivH.level && b.c <= pivH.level) {
-          lastSweep = { type: 'BSL_SWEEP', lvl: pivH.level, idx: i };
+        } else if (b.h > pivH.level && b.c <= pivH.level && (b.h - pivH.level) >= minPierceH) {
+          lastSweep = { type: 'BSL_SWEEP', lvl: pivH.level, idx: i, ext: b.h };
         }
       }
     }
@@ -1866,6 +1889,7 @@ function runStrictBosCheckV19_(bars, strictSwings, atr, opts) {
           pivL.crossed = true;
           consecL = 0;
           trend = -1;
+          if (lastSweep && lastSweep.type.indexOf('SSL') === 0) lastSweep = null;
           const q = checkDisplacementAndFvgV19_(bars, i, 'SHORT', curAtr);
           hasDisp = q.hasDisp; hasFvg = q.hasFvg;
           let maxH = -Infinity, maxI = pivL.idx;
@@ -1876,11 +1900,13 @@ function runStrictBosCheckV19_(bars, strictSwings, atr, opts) {
           trailBot = b.l; trailBotIdx = i;
         }
       } else {
+        const minPierceL = Math.max(0.0005 * pivL.level, 0.05 * curAtr);
         if (consecL > 0) {
-          lastSweep = { type: 'SSL_SFP', lvl: pivL.level, idx: i };
+          const extL = (i > 0) ? Math.min(bars[i - 1].l, b.l) : b.l;
+          if ((pivL.level - extL) >= minPierceL) lastSweep = { type: 'SSL_SFP', lvl: pivL.level, idx: i, ext: extL };
           consecL = 0;
-        } else if (b.l < pivL.level && b.c >= pivL.level) {
-          lastSweep = { type: 'SSL_SWEEP', lvl: pivL.level, idx: i };
+        } else if (b.l < pivL.level && b.c >= pivL.level && (pivL.level - b.l) >= minPierceL) {
+          lastSweep = { type: 'SSL_SWEEP', lvl: pivL.level, idx: i, ext: b.l };
         }
       }
     }
@@ -2222,7 +2248,14 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     freshBosMaxBars: freshBosMax,
     hasDisp: sw.hasDisp,
     hasFvg: sw.hasFvg,
-    sweep: sw.sweep || intr.sweep || null,
+    sweep: (function () {
+      const cand = sw.sweep || intr.sweep || null;
+      if (!cand) return null;
+      const ext = isFinite(Number(cand.ext)) ? Number(cand.ext) : Number(cand.lvl);
+      if (cand.type && cand.type.indexOf('BSL') === 0 && isFinite(ext) && lp > ext) return null;
+      if (cand.type && cand.type.indexOf('SSL') === 0 && isFinite(ext) && lp < ext) return null;
+      return cand;
+    })(),
     subDir: subDir,
     subStatus: subStatus,
     subLastTag: intr.lastTag,
@@ -2806,9 +2839,9 @@ function buildBtcMtfChainV19_(barsByTf, livePrice, cfg, symLabel) {
     intradayHigh: ext4h.intraH, intradayLow: ext4h.intraL,
     intradayCloseHigh: ext4h.intraCloseH, intradayCloseLow: ext4h.intraCloseL
   });
-  // LIQ-06: синхронизируем отображаемый свип Блока 2 (1D и 4H) с единым источником liq1d / liq4h
-  if (d1) d1.sweep = (liq1d && liq1d.swept && liq1d.sweep) ? { type: liq1d.sweep.side + '_SWEEP', lvl: liq1d.sweep.lvl } : null;
-  if (h4) h4.sweep = (liq4h && liq4h.swept && liq4h.sweep) ? { type: liq4h.sweep.side + '_SWEEP', lvl: liq4h.sweep.lvl } : null;
+  // LIQ-06: синхронизируем отображаемый свип Блока 2 (1D и 4H) с единым источником liq1d / liq4h (единая схема с idx и ext)
+  if (d1) d1.sweep = (liq1d && liq1d.swept && liq1d.sweep) ? { type: liq1d.sweep.side + '_SWEEP', lvl: liq1d.sweep.lvl, idx: liq1d.sweep.sweepBarIdx, ext: liq1d.sweep.sweepExt } : null;
+  if (h4) h4.sweep = (liq4h && liq4h.swept && liq4h.sweep) ? { type: liq4h.sweep.side + '_SWEEP', lvl: liq4h.sweep.lvl, idx: liq4h.sweep.sweepBarIdx, ext: liq4h.sweep.sweepExt } : null;
 
   return Object.assign({}, summary, {
     liq1d: liq1d,
@@ -2984,7 +3017,8 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
       if (Math.abs(a.p - b.p) <= tol) {
         let brokenBetween = false;
         for (let m = a.i + 1; m < b.i; m++) {
-          if (bars[m].h > minPivot) { brokenBetween = true; break; }
+          const betweenShoulders = (m >= a.i + pivotLR && m <= b.i - pivotLR);
+          if (bars[m].h > refLvl || (betweenShoulders && bars[m].h > minPivot)) { brokenBetween = true; break; }
         }
         if (!brokenBetween) {
           pools.push({ side: 'BSL', kind: 'EQH', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
@@ -3001,7 +3035,8 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
       if (Math.abs(a.p - b.p) <= tol) {
         let brokenBetween = false;
         for (let m = a.i + 1; m < b.i; m++) {
-          if (bars[m].l < maxPivot) { brokenBetween = true; break; }
+          const betweenShoulders = (m >= a.i + pivotLR && m <= b.i - pivotLR);
+          if (bars[m].l < refLvl || (betweenShoulders && bars[m].l < maxPivot)) { brokenBetween = true; break; }
         }
         if (!brokenBetween) {
           pools.push({ side: 'SSL', kind: 'EQL', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
@@ -3018,10 +3053,10 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     pools.push({ side: 'SSL', kind: 'Swing L', lvl: lows[i].p, confirmIdx: lows[i].i + pivotLR, priority: 2 });
   }
 
-  // 3) PDH / PDL на 1D: n-3 — для 2-свечного SFP_1BAR (пробой n-2 + возврат n-1); n-2 — для 1-свечного WICK на n-1; n-1 — актуальные PDH/PDL магниты на сегодня
+  // 3) PDH / PDL на 1D: n-3 — только для 2-свечного SFP_1BAR или WICK на n-2 (maxWickIdx: n-2); n-2 — для WICK на n-1; n-1 — актуальные PDH/PDL магниты на сегодня
   if (includePrevBar && n >= 3) {
-    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 3].h, confirmIdx: n - 3, priority: 1, forSweepOnly: true });
-    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 3].l, confirmIdx: n - 3, priority: 1, forSweepOnly: true });
+    pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 3].h, confirmIdx: n - 3, priority: 1, forSweepOnly: true, maxWickIdx: n - 2 });
+    pools.push({ side: 'SSL', kind: 'PDL', lvl: bars[n - 3].l, confirmIdx: n - 3, priority: 1, forSweepOnly: true, maxWickIdx: n - 2 });
   }
   if (includePrevBar && n >= 2) {
     pools.push({ side: 'BSL', kind: 'PDH', lvl: bars[n - 2].h, confirmIdx: n - 2, priority: 1, forSweepOnly: true });
@@ -3044,6 +3079,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     let consecBeyond = 0;
     let broken = false;
     let everSwept = false;
+    let everPierced = false;
     let everClosedBeyond = false;
     let lastSweep = null;
 
@@ -3053,6 +3089,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
       const barRange = Math.max(b.h - b.l, 1e-12);
 
       if (pool.side === 'BSL') {
+        if (b.h > lvl) everPierced = true;
         if (b.c > lvl) { consecBeyond++; everClosedBeyond = true; }
         else consecBeyond = 0;
         if (consecBeyond >= 2) {
@@ -3061,7 +3098,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
           break;
         }
         if (!everSwept) {
-          if (b.h > lvl && b.c <= lvl) {
+          if (b.h > lvl && b.c <= lvl && (!pool.maxWickIdx || j <= pool.maxWickIdx)) {
             const pierceOk = (b.h - lvl) >= minPierce;
             const wickOk = !isPdPool || ((b.h - Math.max(b.o, b.c)) / barRange >= 0.30);
             if (pierceOk && wickOk) {
@@ -3082,6 +3119,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
           }
         }
       } else {
+        if (b.l < lvl) everPierced = true;
         if (b.c < lvl) { consecBeyond++; everClosedBeyond = true; }
         else consecBeyond = 0;
         if (consecBeyond >= 2) {
@@ -3090,7 +3128,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
           break;
         }
         if (!everSwept) {
-          if (b.l < lvl && b.c >= lvl) {
+          if (b.l < lvl && b.c >= lvl && (!pool.maxWickIdx || j <= pool.maxWickIdx)) {
             const pierceOk = (lvl - b.l) >= minPierce;
             const wickOk = !isPdPool || ((Math.min(b.o, b.c) - b.l) / barRange >= 0.30);
             if (pierceOk && wickOk) {
@@ -3117,16 +3155,15 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
       const barsAgo = (n - 1) - lastSweep.sweepBarIdx;
       if (barsAgo >= 0 && barsAgo < lookbackBars) {
         let invalidated = false;
-        const closeBeyondTol = Math.max(0.003 * lvl, 0.25 * atr);
         for (let k = lastSweep.sweepBarIdx + 1; k < n; k++) {
-          if (pool.side === 'BSL' && (bars[k].c > lastSweep.sweepExt || bars[k].c > lvl + closeBeyondTol)) { invalidated = true; break; }
-          if (pool.side === 'SSL' && (bars[k].c < lastSweep.sweepExt || bars[k].c < lvl - closeBeyondTol)) { invalidated = true; break; }
+          if (pool.side === 'BSL' && (bars[k].h > lastSweep.sweepExt || bars[k].c > lvl)) { invalidated = true; break; }
+          if (pool.side === 'SSL' && (bars[k].l < lastSweep.sweepExt || bars[k].c < lvl)) { invalidated = true; break; }
         }
-        // S3B-03 + LIQ-01: учитываем пробой sweepExt по закрытым младшим свечам и livePrice как для 1D, так и для 4H
+        // S3B-03 + LIQ-01: инвалидируем свип при пробое sweepExt тенями/intradayHigh/Low/livePrice или закрытии младших свечей за lvl
         if (!invalidated) {
-          if (pool.side === 'BSL' && ((intradayCloseHigh > 0 && intradayCloseHigh > lastSweep.sweepExt) || lp > lastSweep.sweepExt)) {
+          if (pool.side === 'BSL' && ((intradayHigh > 0 && intradayHigh > lastSweep.sweepExt) || (intradayCloseHigh > 0 && intradayCloseHigh > lvl) || lp > lastSweep.sweepExt)) {
             invalidated = true;
-          } else if (pool.side === 'SSL' && ((intradayCloseLow > 0 && intradayCloseLow < lastSweep.sweepExt) || lp < lastSweep.sweepExt)) {
+          } else if (pool.side === 'SSL' && ((intradayLow > 0 && intradayLow < lastSweep.sweepExt) || (intradayCloseLow > 0 && intradayCloseLow < lvl) || lp < lastSweep.sweepExt)) {
             invalidated = true;
           }
         }
@@ -3137,10 +3174,10 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
       }
     }
 
-    if (!pool.forSweepOnly && !broken && !everSwept && !everClosedBeyond) {
-      if (pool.side === 'BSL' && lvl > lp && !(intradayHigh > 0 && intradayHigh >= lvl + minPierce)) {
+    if (!pool.forSweepOnly && !broken && !everSwept && !everPierced && !everClosedBeyond) {
+      if (pool.side === 'BSL' && lvl >= lp && !(intradayHigh > 0 && intradayHigh > lvl)) {
         untouchedBsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lvl - lp) / lp) * 100).toFixed(2)) });
-      } else if (pool.side === 'SSL' && lvl < lp && !(intradayLow > 0 && intradayLow <= lvl - minPierce)) {
+      } else if (pool.side === 'SSL' && lvl <= lp && !(intradayLow > 0 && intradayLow < lvl)) {
         untouchedSsl.push({ kind: pool.kind, lvl: lvl, priority: pool.priority, distPct: Number((((lp - lvl) / lp) * 100).toFixed(2)) });
       }
     }
@@ -3149,6 +3186,7 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
   validSweeps.sort((a, b) => {
     if (a.barsAgo !== b.barsAgo) return a.barsAgo - b.barsAgo;
     if (b.priority !== a.priority) return b.priority - a.priority;
+    if (a.side === b.side) return (a.side === 'BSL') ? (b.lvl - a.lvl) : (a.lvl - b.lvl);
     const da = Math.abs(a.sweepExt - a.lvl) / Math.max(a.lvl, 1e-12);
     const db = Math.abs(b.sweepExt - b.lvl) / Math.max(b.lvl, 1e-12);
     return db - da;
@@ -3158,18 +3196,22 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
   const dedupePools = (arr, asc) => {
     arr.sort((a, b) => (asc ? (a.lvl - b.lvl) : (b.lvl - a.lvl)) || (b.priority - a.priority));
     const out = [];
+    const anchors = [];
     for (let i = 0; i < arr.length; i++) {
       const cur = arr[i];
       let merged = false;
       for (let j = 0; j < out.length; j++) {
-        const dedupeTol = Math.min(0.01, Math.max(0.003, (0.15 * atr) / Math.max(cur.lvl, 1e-12)));
-        if (Math.abs(out[j].lvl - cur.lvl) / Math.max(cur.lvl, 1e-12) <= dedupeTol) {
-          if (cur.priority > out[j].priority) out[j] = cur;
+        const anchorLvl = anchors[j];
+        const dedupeTol = Math.min(0.003, Math.max(0.0015, (0.08 * atr) / Math.max(anchorLvl, 1e-12)));
+        if (Math.abs(anchorLvl - cur.lvl) / Math.max(anchorLvl, 1e-12) <= dedupeTol) {
+          if (cur.priority > out[j].priority && out[j].distPct > LIQ_CFG_V19.hitDistPct) {
+            out[j] = cur;
+          }
           merged = true;
           break;
         }
       }
-      if (!merged) out.push(cur);
+      if (!merged) { out.push(cur); anchors.push(cur.lvl); }
     }
     return out;
   };
@@ -3183,8 +3225,11 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
     lookbackBars: lookbackBars,
     swept: Boolean(bestSweep),
     sweep: bestSweep,
+    topSweeps: validSweeps.slice(0, 3),
     nearestBsl: cleanBsl.length ? cleanBsl[0] : null,
     nearestSsl: cleanSsl.length ? cleanSsl[0] : null,
+    topBsl: cleanBsl.slice(0, 3),
+    topSsl: cleanSsl.slice(0, 3),
     untouchedBslCount: cleanBsl.length,
     untouchedSslCount: cleanSsl.length
   };
@@ -3253,8 +3298,8 @@ function formatLiquidityCardRowV19_(liq, tfLabel) {
     if (raw < 0.05) return '0.0%';
     return sign + raw.toFixed(1) + '%';
   };
-  const bslHit = Boolean(hasDist(liq.nearestBsl) && Number(liq.nearestBsl.distPct) <= LIQ_CFG_V19.hitDistPct);
-  const sslHit = Boolean(hasDist(liq.nearestSsl) && Number(liq.nearestSsl.distPct) <= LIQ_CFG_V19.hitDistPct);
+  const bslHit = Boolean(hasDist(liq.nearestBsl) && Number(liq.nearestBsl.distPct) >= 0 && Number(liq.nearestBsl.distPct) <= LIQ_CFG_V19.hitDistPct);
+  const sslHit = Boolean(hasDist(liq.nearestSsl) && Number(liq.nearestSsl.distPct) >= 0 && Number(liq.nearestSsl.distPct) <= LIQ_CFG_V19.hitDistPct);
   const bslLine = liq.nearestBsl
     ? ((bslHit ? '🎯 ' : '') + '↑ Цель сверху (BSL): ' + fmtPriceV19_(liq.nearestBsl.lvl) + ' (' + fmtSignedDist(liq.nearestBsl, '+') + ', ' + fmtKind(liq.nearestBsl.kind) + (bslHit ? ' · ДОСТИГНУТА' : '') + ')')
     : '↑ Цель сверху (BSL): нет';
@@ -4135,19 +4180,40 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
   const updateLiq = (liq) => {
     if (!liq || typeof liq !== 'object') return liq;
     const copy = Object.assign({}, liq);
-    if (copy.swept && copy.sweep && isFinite(Number(copy.sweep.sweepExt))) {
-      const ext = Number(copy.sweep.sweepExt);
-      if ((copy.sweep.side === 'BSL' && lp > ext) || (copy.sweep.side === 'SSL' && lp < ext)) {
-        copy.swept = false;
-        copy.sweep = null;
-      }
+    const isSweepAlive = (sw) => {
+      if (!sw || !isFinite(Number(sw.sweepExt))) return Boolean(sw);
+      const ext = Number(sw.sweepExt);
+      if (sw.side === 'BSL' && lp > ext) return false;
+      if (sw.side === 'SSL' && lp < ext) return false;
+      return true;
+    };
+    if (Array.isArray(liq.topSweeps) && liq.topSweeps.length) {
+      const aliveSweeps = liq.topSweeps.filter(isSweepAlive);
+      copy.topSweeps = aliveSweeps;
+      copy.sweep = aliveSweeps.length ? aliveSweeps[0] : null;
+      copy.swept = Boolean(copy.sweep);
+    } else if (copy.swept && copy.sweep && !isSweepAlive(copy.sweep)) {
+      copy.swept = false;
+      copy.sweep = null;
     }
-    if (liq.nearestBsl && isFinite(Number(liq.nearestBsl.lvl)) && Number(liq.nearestBsl.lvl) > 0) {
+    if (Array.isArray(liq.topBsl) && liq.topBsl.length) {
+      const validBsl = liq.topBsl.filter(p => p && isFinite(Number(p.lvl)) && Number(p.lvl) >= lp);
+      const droppedBsl = liq.topBsl.length - validBsl.length;
+      copy.topBsl = validBsl.map(p => Object.assign({}, p, { distPct: Number((((Number(p.lvl) - lp) / lp) * 100).toFixed(2)) }));
+      copy.nearestBsl = copy.topBsl.length ? copy.topBsl[0] : null;
+      if (isFinite(Number(liq.untouchedBslCount))) copy.untouchedBslCount = Math.max(copy.topBsl.length, Number(liq.untouchedBslCount) - droppedBsl);
+    } else if (liq.nearestBsl && isFinite(Number(liq.nearestBsl.lvl)) && Number(liq.nearestBsl.lvl) > 0) {
       copy.nearestBsl = Object.assign({}, liq.nearestBsl, {
         distPct: Number((((Number(liq.nearestBsl.lvl) - lp) / lp) * 100).toFixed(2))
       });
     }
-    if (liq.nearestSsl && isFinite(Number(liq.nearestSsl.lvl)) && Number(liq.nearestSsl.lvl) > 0) {
+    if (Array.isArray(liq.topSsl) && liq.topSsl.length) {
+      const validSsl = liq.topSsl.filter(p => p && isFinite(Number(p.lvl)) && Number(p.lvl) <= lp);
+      const droppedSsl = liq.topSsl.length - validSsl.length;
+      copy.topSsl = validSsl.map(p => Object.assign({}, p, { distPct: Number((((lp - Number(p.lvl)) / lp) * 100).toFixed(2)) }));
+      copy.nearestSsl = copy.topSsl.length ? copy.topSsl[0] : null;
+      if (isFinite(Number(liq.untouchedSslCount))) copy.untouchedSslCount = Math.max(copy.topSsl.length, Number(liq.untouchedSslCount) - droppedSsl);
+    } else if (liq.nearestSsl && isFinite(Number(liq.nearestSsl.lvl)) && Number(liq.nearestSsl.lvl) > 0) {
       copy.nearestSsl = Object.assign({}, liq.nearestSsl, {
         distPct: Number((((lp - Number(liq.nearestSsl.lvl)) / lp) * 100).toFixed(2))
       });
@@ -4233,6 +4299,11 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
     rc.freshBosDir = freshOk ? rc.biasDir : null;
     rc.freshBosLvl = freshOk ? rc.lastEventLvl : null;
     rc.freshBosAgo = freshOk ? rc.barsSinceEvent : null;
+    if (rc.sweep && rc.sweep.type) {
+      const ext = isFinite(Number(rc.sweep.ext)) ? Number(rc.sweep.ext) : Number(rc.sweep.lvl);
+      if (rc.sweep.type.indexOf('BSL') === 0 && isFinite(ext) && lp > ext) rc.sweep = null;
+      else if (rc.sweep.type.indexOf('SSL') === 0 && isFinite(ext) && lp < ext) rc.sweep = null;
+    }
     return rc;
   };
   const out = Object.assign({}, mtf, { priceUsed: lp });
@@ -4260,8 +4331,8 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
     });
   }
   newRows.forEach(r => { if (r && r.tf) newByTf[String(r.tf).toLowerCase()] = r; });
-  if (newByTf['1d'] && out.liq1d) newByTf['1d'].sweep = (out.liq1d.swept && out.liq1d.sweep) ? { type: out.liq1d.sweep.side + '_SWEEP', lvl: out.liq1d.sweep.lvl } : null;
-  if (newByTf['4h'] && out.liq4h) newByTf['4h'].sweep = (out.liq4h.swept && out.liq4h.sweep) ? { type: out.liq4h.sweep.side + '_SWEEP', lvl: out.liq4h.sweep.lvl } : null;
+  if (newByTf['1d'] && out.liq1d) newByTf['1d'].sweep = (out.liq1d.swept && out.liq1d.sweep) ? { type: out.liq1d.sweep.side + '_SWEEP', lvl: out.liq1d.sweep.lvl, idx: out.liq1d.sweep.sweepBarIdx, ext: out.liq1d.sweep.sweepExt } : null;
+  if (newByTf['4h'] && out.liq4h) newByTf['4h'].sweep = (out.liq4h.swept && out.liq4h.sweep) ? { type: out.liq4h.sweep.side + '_SWEEP', lvl: out.liq4h.sweep.lvl, idx: out.liq4h.sweep.sweepBarIdx, ext: out.liq4h.sweep.sweepExt } : null;
   out.byTf = newByTf;
   const orderedRows = ['1w', '1d', '4h', '1h', '15m'].map(k => newByTf[k]).filter(Boolean);
   if (orderedRows.length === 5 || !newRows.length) out.rows = orderedRows;

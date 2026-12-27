@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 97;
+const TOTAL = 99;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2763,6 +2763,110 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(vm.runInContext('LIQ_CFG_V19.lookback1d', ctx), 3, 'LIQ-07/10: lookback1d обязан быть 3');
   assert.strictEqual(vm.runInContext('LIQ_CFG_V19.lookback4h', ctx), 6, 'LIQ-07/10: lookback4h обязан быть 6');
   pass('LIQ-04..LIQ-10: EQH minPivot brokenBetween, barsAgo guard, NaN safety & unified LIQ_CFG_V19 verified');
+}
+
+// Тест 98 (Antigravity Liquidity Audit П.1–П.3): maxWickIdx, everPierced, EQH shoulders, zombie/close-beyond invalidation, outer tie-breaker, dedupePools & negative distPct
+{
+  const mk = (arr, stepMs) => arr.map((x, i) => ({ ts: 1700000000000 + i * stepMs, o: x[0], h: x[1], l: x[2], c: x[3], v: 1000 }));
+  // 1) n-3 PDH не даёт ложный WICK-свип на n-1
+  const bPd = [];
+  for (let i = 0; i < 16; i++) bPd.push([95000, 96000, 94000, 95000]);
+  bPd[12] = [100000, 103000, 99000, 100000]; // n-4
+  bPd[13] = [99000, 100000, 98000, 99000];   // n-3 (не пивот)
+  bPd[14] = [98000, 98500, 97500, 98200];    // n-2 (inside day)
+  bPd[15] = [98000, 100500, 97500, 99000];   // n-1: пробил реальный PDH 98500 телом, кольнул n-3 (100000)
+  const rPd = ctx.analyzeLiquidityTfV19_(mk(bPd, 86400000), 99000, { tf: '1d', pivotLR: 2, lookbackBars: 3, includePrevBar: true });
+  assert(!(rPd.swept && rPd.sweep && rPd.sweep.lvl === 100000 && rPd.sweep.sweepType === 'WICK'), 'П.1: n-3 PDH не должен давать 1-барный WICK-свип на n-1: ' + JSON.stringify(rPd.sweep));
+
+  // 2) everPierced (< minPierce) исключает уже проколотый уровень из untouchedBsl
+  const bPr = [];
+  for (let i = 0; i < 20; i++) bPr.push([95000, 99000, 94000, 96000]);
+  bPr[8] = [97000, 100000, 96000, 97000];    // Swing H = 100000
+  bPr[18] = [98000, 100050, 97000, 98500];   // прокол +50 (< minPierce ~250)
+  const rPr = ctx.analyzeLiquidityTfV19_(mk(bPr, 86400000), 98500, { tf: '1d', pivotLR: 2, lookbackBars: 3, includePrevBar: false });
+  assert(!rPr.nearestBsl || rPr.nearestBsl.lvl !== 100000, 'П.1: проколотый (< minPierce) уровень 100000 не должен оставаться в untouchedBsl');
+
+  // 3) EQH плечи: правое плечо a (i+1) выше minPivot не бракует валидный EQH
+  const bSh = [];
+  for (let i = 0; i < 24; i++) bSh.push([95, 96, 94, 95]);
+  bSh[5] = [99, 100.30, 98, 99];  // пик a
+  bSh[6] = [99, 100.15, 98, 99];  // правое плечо a (> minPivot 100.00, но < refLvl 100.30)
+  bSh[14] = [99, 100.00, 98, 99]; // пик b (разница 0.30% <= 0.40%)
+  const rSh = ctx.analyzeLiquidityTfV19_(mk(bSh, 14400000), 95, { tf: '4h', pivotLR: 3, lookbackBars: 6, includePrevBar: false });
+  assert(rSh.topBsl && rSh.topBsl.some(p => p.kind === 'EQH'), 'П.1: плечо более высокого пика не должно отбраковывать валидный EQH: ' + JSON.stringify(rSh.topBsl));
+
+  // 4) Зомби-свип (intradayHigh > sweepExt) + закрытие за lvl (bars[k].c > lvl) инвалидируют свип
+  const bZ = [];
+  for (let i = 0; i < 20; i++) bZ.push([95, 97, 94, 95]);
+  bZ[8] = [97, 100.0, 96, 97];    // Swing H = 100.0
+  bZ[17] = [99, 100.6, 98, 99.5]; // WICK sweep 100.0, sweepExt = 100.6
+  bZ[19] = [99, 100.5, 98, 100.2]; // закрытие выше lvl=100.0
+  const rZ1 = ctx.analyzeLiquidityTfV19_(mk(bZ, 14400000), 99.8, { tf: '4h', pivotLR: 3, lookbackBars: 6, includePrevBar: false });
+  assert.strictEqual(rZ1.swept, false, 'П.2: закрытие свечи за lvl обязано инвалидировать свип');
+  bZ[19] = [99, 99.8, 98, 99.5];
+  const rZ2 = ctx.analyzeLiquidityTfV19_(mk(bZ, 14400000), 99.8, { tf: '4h', pivotLR: 3, lookbackBars: 6, includePrevBar: false, intradayHigh: 101.2 });
+  assert.strictEqual(rZ2.swept, false, 'П.2: intradayHigh > sweepExt обязан инвалидировать зомби-свип');
+
+  // 5) Tie-breaker при снятии 2 пулов одной свечой выбирает внешний уровень (100000 > 98000)
+  const bTb = [];
+  for (let i = 0; i < 22; i++) bTb.push([95000, 96000, 94000, 95000]);
+  bTb[6] = [97000, 98000, 96000, 97000];    // Swing H #1 = 98000
+  bTb[12] = [99000, 100000, 98000, 99000];  // Swing H #2 = 100000
+  bTb[21] = [97500, 100600, 97000, 97500];  // одна свеча снимает оба
+  const rTb = ctx.analyzeLiquidityTfV19_(mk(bTb, 14400000), 97500, { tf: '4h', pivotLR: 3, lookbackBars: 6, includePrevBar: false });
+  assert(rTb.swept && rTb.sweep && rTb.sweep.lvl === 100000, 'П.2: tie-breaker обязан выбирать внешний BSL 100000 вместо 98000: ' + JSON.stringify(rTb.sweep));
+
+  // 6) dedupePools не проглатывает ближний PDH (в зоне hitDistPct) в дальний Swing H
+  const bDd = [];
+  for (let i = 0; i < 20; i++) bDd.push([98000, 99500, 97000, 98500]);
+  bDd[8] = [99000, 100950, 98000, 99000];   // Swing H = 100950
+  bDd[19] = [99000, 100200, 98000, 99900];  // PDH = 100200 (+0.20% от lp=100000)
+  const rDd = ctx.analyzeLiquidityTfV19_(mk(bDd, 86400000), 100000, { tf: '1d', pivotLR: 2, lookbackBars: 3, includePrevBar: true });
+  assert(rDd.nearestBsl && rDd.nearestBsl.lvl === 100200, 'П.3: dedupePools не должен проглатывать ближний PDH 100200 в дальний Swing H: ' + JSON.stringify(rDd.nearestBsl));
+
+  // 7) Отрицательный distPct не даёт bslHit = true
+  const fmtNeg = ctx.formatLiquidityCardRowV19_({ ok: true, tf: '1d', lookbackBars: 3, swept: false, sweep: null, nearestBsl: { lvl: 100, distPct: -0.4, kind: 'PDH' }, nearestSsl: { lvl: 90, distPct: 10, kind: 'PDL' } }, '1D');
+  assert.strictEqual(fmtNeg.bslHit, false, 'П.3: отрицательный distPct не должен выставлять bslHit=true');
+  pass('Antigravity Audit П.1–П.3: maxWickIdx, everPierced, EQH shoulders, zombie/close-beyond, outer tie-breaker & dedupePools verified');
+}
+
+// Тест 99 (Antigravity Liquidity Audit П.4–П.5): updateLiq topSweeps/topBsl fallback & 1W/1H/15m BOS/livePrice sweep invalidation
+{
+  const mk = (arr, stepMs) => arr.map((x, i) => ({ ts: 1700000000000 + i * stepMs, o: x[0], h: x[1], l: x[2], c: x[3], v: 1000 }));
+  // 1) updateLiq переключается на следующий валидный свип и следующую цель из topSweeps/topBsl
+  const mtfCache = {
+    priceUsed: 100, rows: [{ tf: '1h', sweep: { type: 'BSL_SWEEP', lvl: 100.5, idx: 10, ext: 100.7 } }],
+    byTf: { '1h': { tf: '1h', sweep: { type: 'BSL_SWEEP', lvl: 100.5, idx: 10, ext: 100.7 } } },
+    liq1d: {
+      ok: true, tf: '1d', lookbackBars: 3, swept: true,
+      sweep: { side: 'BSL', kind: 'Swing H', lvl: 100.5, sweepExt: 100.7, barsAgo: 0 },
+      topSweeps: [
+        { side: 'BSL', kind: 'Swing H', lvl: 100.5, sweepExt: 100.7, barsAgo: 0 },
+        { side: 'SSL', kind: 'Swing L', lvl: 96.0, sweepExt: 95.5, barsAgo: 1 }
+      ],
+      nearestBsl: { kind: 'PDH', lvl: 100.7, distPct: 0.7 },
+      topBsl: [{ kind: 'PDH', lvl: 100.7, distPct: 0.7 }, { kind: 'Swing H', lvl: 103.0, distPct: 3.0 }],
+      untouchedBslCount: 2,
+      nearestSsl: { kind: 'PDL', lvl: 95.0, distPct: 5.0 },
+      topSsl: [{ kind: 'PDL', lvl: 95.0, distPct: 5.0 }],
+      untouchedSslCount: 1
+    },
+    liq4h: { ok: true, tf: '4h', lookbackBars: 6, swept: false, sweep: null, nearestBsl: null, nearestSsl: null }
+  };
+  const mtfUpd = ctx.recomputeMtfForLivePriceV19_(mtfCache, 100.8);
+  assert(mtfUpd.liq1d.swept && mtfUpd.liq1d.sweep.side === 'SSL' && mtfUpd.liq1d.sweep.lvl === 96.0, 'П.4: updateLiq обязан переключаться на следующий валидный свип из topSweeps');
+  assert(mtfUpd.liq1d.nearestBsl && mtfUpd.liq1d.nearestBsl.lvl === 103.0 && mtfUpd.liq1d.untouchedBslCount === 1, 'П.4: updateLiq обязан переключаться на следующую цель topBsl[1] и обновлять count');
+  assert.strictEqual(mtfUpd.byTf['1h'].sweep, null, 'П.5: updateRow обязан сбрасывать 1H BSL_SWEEP при lp=100.8 > ext=100.7');
+
+  // 2) SMC 1H/1W/15m: BOS вверх сбрасывает прошлый BSL_SWEEP того же уровня
+  const bSmc = [];
+  for (let i = 0; i < 30; i++) bSmc.push([100, 101, 99, 100]);
+  bSmc[12] = [100, 105, 99, 100]; // pivH = 105
+  bSmc[24] = [101, 105.6, 100, 104.5]; // BSL_SWEEP на 105 (ext=105.6)
+  bSmc[26] = [104, 109, 103.5, 108.5]; // BOS вверх выше 105
+  const leg = ctx.runLuxAlgoLegV19_(mk(bSmc, 3600000), 3, 1.0);
+  assert.strictEqual(leg.sweep, null, 'П.5: BOS вверх обязан сбрасывать прошлый BSL_SWEEP: ' + JSON.stringify(leg.sweep));
+  pass('Antigravity Audit П.4–П.5: updateLiq topSweeps/topBsl fallback & 1W/1H/15m BOS/livePrice sweep invalidation verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

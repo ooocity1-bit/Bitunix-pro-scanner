@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 100;
+const TOTAL = 101;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -2889,6 +2889,39 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(fnSrc.includes('impStartIdx + 1') && fnSrc.includes('impEndIdx + 1'), '4H-Audit: цикл FVG обязан покрывать impStartIdx+1..impEndIdx+1');
   assert(fnSrc.includes('if (bars[m].l < fHi) fHi = bars[m].l;'), '4H-Audit: частичная митигация FVG обязана сужать fHi');
   pass('Antigravity 4H Core & POI Audit: OB obIdx+1/50% mit, FVG range/narrowing, consecBos reset & NaN-safe live eval verified');
+}
+
+// Тест 101 (Antigravity MTF/Range/Room Audit): trendVeto, rangePosPct clamp, null->0 guard, BEFORE_POI sign, MTF OB/FVG mit & sweep.ext=null
+{
+  // 1) computeCounterTrendRoomV19_: null strongLvl/weakLvl/boxLo -> NONE (нет фейкового импульса от 0)
+  const rNull1 = ctx.computeCounterTrendRoomV19_({ dir: 'LONG', isRange: false, strongLvl: null, weakLvl: 100000 }, 96000);
+  assert.strictEqual(rNull1.state, 'NONE', 'MTF-Audit: strongLvl=null обязан возвращать NONE');
+  const rNullBox = ctx.computeCounterTrendRoomV19_({ dir: 'RANGE', isRange: true, boxLo: null, boxHi: 100000 }, 96000);
+  assert.strictEqual(rNullBox.state, 'NONE', 'MTF-Audit: boxLo=null обязан возвращать NONE');
+  const rBadPol = ctx.computeCounterTrendRoomV19_({ dir: 'LONG', isRange: false, strongLvl: 105000, weakLvl: 100000 }, 102000);
+  assert.strictEqual(rBadPol.state, 'NONE', 'MTF-Audit: перевёрнутая полярность LONG (weak < strong) обязана возвращать NONE');
+
+  // 2) BEFORE_POI sign bug: если lp уже за 50% (rawRetrace 60%), даже при inPoi=false -> INSIDE_POI (нет обратного знака +1.1%)
+  const rSign = ctx.computeCounterTrendRoomV19_({ tf: '1d', label: '1D', dir: 'LONG', isRange: false, inPoi: false, strongLvl: 90000, weakLvl: 100000, fibMin: 50, fibMax: 85, obLo: null, obHi: null, fvgs: [] }, 94000);
+  assert.strictEqual(rSign.state, 'INSIDE_POI', 'MTF-Audit: при 50%<=rawRetrace<=fibMax обязан возвращать INSIDE_POI вместо BEFORE_POI с обратным знаком');
+
+  // 3) rangePosPct clamp [0..100] и sweep.ext=null не стирает валидный BSL sweep в updateRow
+  const mtfRng = {
+    priceUsed: 90000,
+    rows: [{ tf: '1d', isRange: true, dir: 'RANGE', biasDir: 'LONG', boxLo: 90000, boxHi: 91000, atr: 500, rangeCondMet: true, rangeScore: 3, sweep: { type: 'BSL_SWEEP', lvl: 98000, ext: null } }],
+    byTf: { '1d': { tf: '1d', isRange: true, dir: 'RANGE', biasDir: 'LONG', boxLo: 90000, boxHi: 91000, atr: 500, rangeCondMet: true, rangeScore: 3, sweep: { type: 'BSL_SWEEP', lvl: 98000, ext: null } } },
+    liq1d: null, liq4h: null
+  };
+  const mtfOut = ctx.recomputeMtfForLivePriceV19_(mtfRng, 89880);
+  assert.strictEqual(mtfOut.byTf['1d'].rangePosPct, 0, 'MTF-Audit: rangePosPct обязан быть зажат в [0..100]');
+  assert(mtfOut.byTf['1d'].sweep && mtfOut.byTf['1d'].sweep.lvl === 98000, 'MTF-Audit: sweep.ext=null не должен сбрасывать валидный BSL_SWEEP при lp < lvl');
+
+  // 4) Статическая проверка ключевых фиксов MTF OB/FVG и detectRangeRegimeV19_
+  const rngSrc = vm.runInContext('detectRangeRegimeV19_.toString()', ctx);
+  assert(rngSrc.includes('trendVeto') && rngSrc.includes('weakInBoxWin'), 'MTF-Audit: detectRangeRegimeV19_ обязан содержать trendVeto и weakInBoxWin');
+  const smcSrc = vm.runInContext('analyzeSmcTfV19_.toString()', ctx);
+  assert(smcSrc.includes('isMtfObBroken') && smcSrc.includes('curHi = Math.min(bars[k].l, lp)'), 'MTF-Audit: analyzeSmcTfV19_ обязан проверять OB с cIdx+1/lp и сужать FVG');
+  pass('Antigravity MTF/Range/Room Audit: trendVeto, rangePosPct clamp, null->0 guard, BEFORE_POI sign & MTF OB/FVG verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

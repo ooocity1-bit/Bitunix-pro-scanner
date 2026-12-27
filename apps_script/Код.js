@@ -2015,15 +2015,17 @@ function detectRangeRegimeV19_(bars, sw, strictSwings, strictBos, livePrice, atr
     if (bars[i].l <= boxLo) { boxLo = bars[i].l; boxLoIdx = i; }
   }
   const edgeEps = Math.max(1e-12, 1e-6 * atr);
-  const isWeakAtBoxEdge = !(sw && sw.weakIdx >= startBox && sw.weakIdx < n)
-    || (sw.weakLvl == null)
+  const weakInBoxWin = Boolean(sw && sw.weakIdx >= startBox && sw.weakIdx < n);
+  const isWeakAtBoxEdge = weakInBoxWin && (
+    (sw.weakLvl == null)
     || (bars[sw.weakIdx].h >= boxHi - edgeEps)
-    || (bars[sw.weakIdx].l <= boxLo + edgeEps);
+    || (bars[sw.weakIdx].l <= boxLo + edgeEps)
+  );
   const extIdx = isWeakAtBoxEdge ? rawExtIdx : Math.max(boxHiIdx, boxLoIdx);
   const barsSinceExt = Math.max(0, (n - 1) - extIdx);
   const boxSpan = boxHi - boxLo;
   const boxEq = (boxLo + boxHi) / 2;
-  const rangePosPct = (boxSpan > 0) ? Math.round(((lp - boxLo) / boxSpan) * 100) : 50;
+  const rangePosPct = (boxSpan > 0) ? Math.max(0, Math.min(100, Math.round(((lp - boxLo) / boxSpan) * 100))) : 50;
   const staleBosEffective = Math.min(
     (sw && sw.barsSinceEvent != null) ? sw.barsSinceEvent : n,
     (strictBos && strictBos.barsSinceEvent != null) ? strictBos.barsSinceEvent : n,
@@ -2068,7 +2070,8 @@ function detectRangeRegimeV19_(bars, sw, strictSwings, strictBos, livePrice, atr
   const minExtAge = Math.floor(staleExtBars * 0.5);
   const ageForCheck = (barsSinceExt >= minExtAge) ? Math.min(boxAge, Math.max(barsSinceExt, staleExtBars)) : barsSinceExt;
   const priceInBox = (lp >= boxLo - 0.3 * atr && lp <= boxHi + 0.3 * atr);
-  const rangeCondMet = (rangeScore >= 3) && (barsSinceExt >= minExtAge) && (ageForCheck >= staleExtBars) && (boxSpan > 0);
+  const trendVeto = (er14 > 0.45 && chop14 < 45);
+  const rangeCondMet = (rangeScore >= 3) && !trendVeto && (barsSinceExt >= minExtAge) && (ageForCheck >= staleExtBars) && (boxSpan > 0);
   const isRange = rangeCondMet && priceInBox;
 
   return {
@@ -2134,8 +2137,9 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     : { isRange: false, rangeScore: 0, chop14: calcChopIndexV19_(bars, 14), er14: calcEfficiencyRatioV19_(bars, 14), ov14: calcOverlapRatioV19_(bars, 14) };
 
   const dir = rng.isRange ? 'RANGE' : biasDir;
-  const impLow = sw.trailBot;
-  const impHigh = sw.trailTop;
+  const hasStrongWeak = (sw.strongLvl != null && sw.weakLvl != null && isFinite(Number(sw.strongLvl)) && isFinite(Number(sw.weakLvl)));
+  const impLow = hasStrongWeak ? Math.min(Number(sw.strongLvl), Number(sw.weakLvl)) : sw.trailBot;
+  const impHigh = hasStrongWeak ? Math.max(Number(sw.strongLvl), Number(sw.weakLvl)) : sw.trailTop;
   const impRange = impHigh - impLow;
   const retracePct = (impRange > 0)
     ? Math.round((biasDir === 'LONG') ? (((impHigh - lp) / impRange) * 100) : (((lp - impLow) / impRange) * 100))
@@ -2146,36 +2150,50 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
 
   let ob = null;
   if (sw.strongIdx >= 0) {
-    for (let k = sw.strongIdx; k >= Math.max(0, sw.strongIdx - 3); k--) {
-      if (biasDir === 'LONG' && bars[k].c < bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
-      if (biasDir === 'SHORT' && bars[k].c > bars[k].o) { ob = { lo: bars[k].l, hi: bars[k].h }; break; }
-    }
-    if (ob) {
-      const checkFrom = Math.max(sw.strongIdx + 1, sw.weakIdx + 1);
-      for (let m = checkFrom; m < bars.length; m++) {
-        if (biasDir === 'LONG' && bars[m].l < ob.lo) { ob = null; break; }
-        if (biasDir === 'SHORT' && bars[m].h > ob.hi) { ob = null; break; }
+    const isMtfObBroken = (cand, cIdx) => {
+      for (let m = cIdx + 1; m < bars.length; m++) {
+        if (biasDir === 'LONG' && bars[m].l < cand.lo) return true;
+        if (biasDir === 'SHORT' && bars[m].h > cand.hi) return true;
       }
+      if (biasDir === 'LONG' && lp < cand.lo) return true;
+      if (biasDir === 'SHORT' && lp > cand.hi) return true;
+      return false;
+    };
+    for (let k = sw.strongIdx; k >= Math.max(0, sw.strongIdx - 3); k--) {
+      if ((biasDir === 'LONG' && bars[k].c < bars[k].o) || (biasDir === 'SHORT' && bars[k].c > bars[k].o)) {
+        const cand = { lo: bars[k].l, hi: bars[k].h };
+        if (!isMtfObBroken(cand, k)) { ob = cand; break; }
+      }
+    }
+    if (!ob && sw.strongIdx < bars.length) {
+      const cand = { lo: bars[sw.strongIdx].l, hi: bars[sw.strongIdx].h };
+      if (!isMtfObBroken(cand, sw.strongIdx)) ob = cand;
     }
   }
 
   const activeFvgs = [];
   const mid = (impLow + impHigh) / 2;
-  const fvgFrom = Math.max(2, sw.strongIdx + 2);
-  const fvgTo = Math.min(bars.length - 1, Math.max(sw.weakIdx, sw.lastTagIdx));
+  const fvgFrom = Math.max(2, sw.strongIdx + 1);
+  const fvgTo = bars.length - 1;
   for (let k = fvgFrom; k <= fvgTo; k++) {
     if (biasDir === 'LONG' && bars[k].l > bars[k - 2].h) {
-      const fLo = bars[k - 2].h, fHi = bars[k].l;
-      if (fLo > mid) continue;
-      let mit = false;
-      for (let m = k + 1; m < bars.length; m++) { if (bars[m].l <= fLo) { mit = true; break; } }
-      if (!mit) activeFvgs.push({ lo: fLo, hi: fHi });
+      const fLo = bars[k - 2].h;
+      let curHi = Math.min(bars[k].l, lp);
+      if (fLo > mid || !(curHi > fLo)) continue;
+      for (let m = k + 1; m < bars.length; m++) {
+        if (bars[m].l <= fLo) { curHi = fLo; break; }
+        if (bars[m].l < curHi) curHi = bars[m].l;
+      }
+      if (curHi > fLo) activeFvgs.push({ lo: fLo, hi: curHi });
     } else if (biasDir === 'SHORT' && bars[k].h < bars[k - 2].l) {
-      const fLo = bars[k].h, fHi = bars[k - 2].l;
-      if (fHi < mid) continue;
-      let mit = false;
-      for (let m = k + 1; m < bars.length; m++) { if (bars[m].h >= fHi) { mit = true; break; } }
-      if (!mit) activeFvgs.push({ lo: fLo, hi: fHi });
+      const fHi = bars[k - 2].l;
+      let curLo = Math.max(bars[k].h, lp);
+      if (fHi < mid || !(fHi > curLo)) continue;
+      for (let m = k + 1; m < bars.length; m++) {
+        if (bars[m].h >= fHi) { curLo = fHi; break; }
+        if (bars[m].h > curLo) curLo = bars[m].h;
+      }
+      if (fHi > curLo) activeFvgs.push({ lo: curLo, hi: fHi });
     }
   }
   const targetRet = (fibMin + fibMax) / 2;
@@ -2212,30 +2230,34 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     minorEvent = 'Minor ' + mnr.lastTag + ' ' + mArr + ' ' + fmtPriceV19_(mnr.lastTagLvl);
   }
 
-  const inOte = (!rng.isRange) && (lp > impLow && lp < impHigh && retracePct >= fibMin && retracePct <= fibMax);
-  const hitOb = (!rng.isRange) && ob ? (lp >= ob.lo - 0.15 * atr && lp <= ob.hi + 0.15 * atr) : false;
+  const notInvalidated = (sw.strongLvl == null) || (biasDir === 'LONG' ? lp > sw.strongLvl : lp < sw.strongLvl);
+  const inOte = (!rng.isRange) && notInvalidated && (lp > impLow && lp < impHigh && retracePct >= fibMin && retracePct <= fibMax);
+  const hitOb = (!rng.isRange) && ob ? (notInvalidated && lp >= ob.lo - 0.15 * atr && lp <= ob.hi + 0.15 * atr) : false;
   let hitFvg = false;
   let matchedFvg = null;
   if (!rng.isRange) {
     const fvgTol = 0.10 * atr;
-    for (let fi = 0; fi < activeFvgs.length; fi++) {
-      const f = activeFvgs[fi];
-      if (lp >= f.lo - fvgTol && lp <= f.hi + fvgTol) {
-        hitFvg = true;
-        matchedFvg = f;
-        break;
+    if (notInvalidated) {
+      for (let fi = 0; fi < activeFvgs.length; fi++) {
+        const f = activeFvgs[fi];
+        if (lp >= f.lo - fvgTol && lp <= f.hi + fvgTol) {
+          hitFvg = true;
+          matchedFvg = f;
+          break;
+        }
       }
     }
   }
   const fvg = matchedFvg || bestFvg;
-  const inPoi = (!rng.isRange) && (inOte || (retracePct >= 45 && retracePct <= 92 && (hitOb || hitFvg)));
+  const inPoi = (!rng.isRange) && notInvalidated && (inOte || (retracePct >= 45 && retracePct <= 92 && (hitOb || hitFvg)));
 
   const freshBosMax = (opts.freshBosBars != null) ? opts.freshBosBars : 2;
   let isFreshBos = false;
   let freshBosDir = null;
   let freshBosLvl = null;
   let freshBosAgo = null;
-  if (!rng.isRange && sw.lastTag === 'BOS' && sw.barsSinceEvent != null && sw.barsSinceEvent <= freshBosMax) {
+  const freshBosHeld = (sw.lastTagLvl == null) || (biasDir === 'LONG' ? lp >= sw.lastTagLvl - 0.25 * atr : lp <= sw.lastTagLvl + 0.25 * atr);
+  if (!rng.isRange && sw.lastTag === 'BOS' && sw.barsSinceEvent != null && sw.barsSinceEvent <= freshBosMax && freshBosHeld) {
     isFreshBos = true;
     freshBosDir = biasDir;
     freshBosLvl = sw.lastTagLvl;
@@ -2290,7 +2312,7 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     sweep: (function () {
       const cand = sw.sweep || intr.sweep || null;
       if (!cand) return null;
-      const ext = isFinite(Number(cand.ext)) ? Number(cand.ext) : Number(cand.lvl);
+      const ext = (cand.ext != null && isFinite(Number(cand.ext))) ? Number(cand.ext) : Number(cand.lvl);
       if (cand.type && cand.type.indexOf('BSL') === 0 && isFinite(ext) && lp > ext) return null;
       if (cand.type && cand.type.indexOf('SSL') === 0 && isFinite(ext) && lp < ext) return null;
       return cand;
@@ -2365,8 +2387,9 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
   };
 
   if (htfRow.isRange) {
-    const bLo = Number(htfRow.boxLo), bHi = Number(htfRow.boxHi);
-    if (isFinite(bLo) && isFinite(bHi) && bHi > bLo) {
+    const bLo = (htfRow.boxLo != null) ? Number(htfRow.boxLo) : NaN;
+    const bHi = (htfRow.boxHi != null) ? Number(htfRow.boxHi) : NaN;
+    if (isFinite(bLo) && isFinite(bHi) && bLo > 0 && bHi > bLo) {
       const toHiPct = Number((((bHi - lp) / lp) * 100).toFixed(1));
       const toLoPct = Number((((bLo - lp) / lp) * 100).toFixed(1));
       const line = 'Края ' + tfLbl + ': ↑ ' + fmtPriceV19_(bHi) + ' (' + fmtPct(bHi) + ') · ↓ ' + fmtPriceV19_(bLo) + ' (' + fmtPct(bLo) + ')';
@@ -2377,9 +2400,9 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
 
   const dir = htfRow.dir;
   if (dir !== 'LONG' && dir !== 'SHORT') return { state: 'NONE', text: '', shortText: '' };
-  const strong = Number(htfRow.strongLvl);
-  const weak = Number(htfRow.weakLvl);
-  if (!(isFinite(strong) && isFinite(weak))) return { state: 'NONE', text: '', shortText: '' };
+  const strong = (htfRow.strongLvl != null) ? Number(htfRow.strongLvl) : NaN;
+  const weak = (htfRow.weakLvl != null) ? Number(htfRow.weakLvl) : NaN;
+  if (!(isFinite(strong) && isFinite(weak) && strong > 0 && weak > 0 && (dir === 'LONG' ? weak > strong : strong > weak))) return { state: 'NONE', text: '', shortText: '' };
   const impLo = Math.min(strong, weak);
   const impHi = Math.max(strong, weak);
   const impRange = impHi - impLo;
@@ -2405,7 +2428,7 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
   }
 
   // 2. Цена уже внутри зоны HTF POI
-  if (htfRow.inPoi) {
+  if (htfRow.inPoi || (rawRetrace >= fibMin && rawRetrace <= fibMax)) {
     const fibMaxAhead = isLong ? (fibMaxLvl < lp) : (fibMaxLvl > lp);
     const fibMaxDist = Math.abs(((fibMaxLvl - lp) / lp) * 100);
     const line1 = (fibMaxAhead && fibMaxDist >= 0.2)
@@ -2442,7 +2465,7 @@ function computeCounterTrendRoomV19_(htfRow, livePrice) {
     if (isAhead(candOb)) {
       obEdge = candOb;
       const rOb = retOf(candOb);
-      if (rOb >= 45 && rOb <= 92) cands.push({ label: 'OB', lvl: candOb });
+      if (rOb >= 45 && rOb <= 100) cands.push({ label: 'OB', lvl: candOb });
     }
   }
 
@@ -4266,7 +4289,7 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
     const boxHi = (rc.boxHi != null) ? Number(rc.boxHi) : NaN;
     const hasBox = isFinite(boxLo) && isFinite(boxHi) && boxHi > boxLo;
     if (hasBox) {
-      rc.rangePosPct = Math.round(((lp - boxLo) / (boxHi - boxLo)) * 100);
+      rc.rangePosPct = Math.max(0, Math.min(100, Math.round(((lp - boxLo) / (boxHi - boxLo)) * 100)));
       const canToggleRange = (rc.rangeCondMet !== undefined) ? Boolean(rc.rangeCondMet) : (rc.isRange && rc.rangeScore >= 3);
       if (canToggleRange && rc.atr > 0) {
         const inBox = (lp >= boxLo - 0.3 * rc.atr && lp <= boxHi + 0.3 * rc.atr);
@@ -4333,13 +4356,14 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
       }
     }
     const freshMax = (rc.freshBosMaxBars != null) ? Number(rc.freshBosMaxBars) : 2;
-    const freshOk = Boolean(!rc.isRange && rc.lastEvent === 'BOS' && rc.barsSinceEvent != null && rc.barsSinceEvent <= freshMax);
+    const freshHeld = (rc.lastEventLvl == null) || (rc.biasDir === 'LONG' ? lp >= Number(rc.lastEventLvl) - 0.25 * Number(rc.atr || 0) : lp <= Number(rc.lastEventLvl) + 0.25 * Number(rc.atr || 0));
+    const freshOk = Boolean(!rc.isRange && rc.lastEvent === 'BOS' && rc.barsSinceEvent != null && rc.barsSinceEvent <= freshMax && freshHeld);
     rc.isFreshBos = freshOk;
     rc.freshBosDir = freshOk ? rc.biasDir : null;
     rc.freshBosLvl = freshOk ? rc.lastEventLvl : null;
     rc.freshBosAgo = freshOk ? rc.barsSinceEvent : null;
     if (rc.sweep && rc.sweep.type) {
-      const ext = isFinite(Number(rc.sweep.ext)) ? Number(rc.sweep.ext) : Number(rc.sweep.lvl);
+      const ext = (rc.sweep.ext != null && isFinite(Number(rc.sweep.ext))) ? Number(rc.sweep.ext) : Number(rc.sweep.lvl);
       if (rc.sweep.type.indexOf('BSL') === 0 && isFinite(ext) && lp > ext) rc.sweep = null;
       else if (rc.sweep.type.indexOf('SSL') === 0 && isFinite(ext) && lp < ext) rc.sweep = null;
     }

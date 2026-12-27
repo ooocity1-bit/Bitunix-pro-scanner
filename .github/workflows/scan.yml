@@ -1,7 +1,7 @@
-name: Bitunix Legacy Scanner (DISABLED — v19.2 runs in Google Apps Script)
+name: Bitunix Legacy Scanner (DISABLED — v19.9 runs in Google Apps Script)
 
-# Автозапуск (cron каждые 15 мин) отключён, так как v19.2 работает полностью
-# автономно в Google Apps Script (каждые 30 мин, 6 чистых вкладок 4H LuxAlgo + POI + BTC)
+# Автозапуск (cron каждые 15 мин) отключён, так как v19.9 работает полностью
+# автономно в Google Apps Script (каждые 30 мин, 7 чистых вкладок 4H LuxAlgo + POI + BTC)
 # и старый scanner_v148.py больше не должен перезаписывать таблицу.
 on:
   workflow_dispatch:
@@ -15,4 +15,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Legacy workflow disabled
-        run: echo "v19.2 runs autonomously in Google Apps Script every 30 min. Legacy scanner_v148.py disabled."
+        run: echo "v19.9 runs autonomously in Google Apps Script every 30 min. Legacy scanner_v148.py disabled."

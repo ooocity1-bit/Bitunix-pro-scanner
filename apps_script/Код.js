@@ -20,9 +20,7 @@ const ZL_CONFIG_V199 = {
   enabled: true,
   bosMode: '2CLOSE',
   bosConfirmBars: 2,
-  strongAtrMult: 0.35,
-  pivotLeft: 5,
-  pivotRight: 5
+  bosAtrMult: 0.5
 };
 
 const TAB_BTC_V19 = '₿ BTC 4H (Структура + POI)';
@@ -1058,9 +1056,11 @@ function extract4hStructureStateV19_(bars, cfg) {
         return { st: 'BROKEN', dir: dir, reason: 'Слом свежего LH (' + fmtPriceV19_(freshInv) + ') на 4H', chain: chainStr, eff: Number(eff.toFixed(2)), invLvl: freshInv };
       }
     }
+    const bosAtrMult = (ZL_CONFIG_V199 && isFinite(Number(ZL_CONFIG_V199.bosAtrMult))) ? Number(ZL_CONFIG_V199.bosAtrMult) : 0.5;
+    const bosNeed = (ZL_CONFIG_V199 && ZL_CONFIG_V199.bosMode === '2CLOSE' && ZL_CONFIG_V199.bosConfirmBars) ? ZL_CONFIG_V199.bosConfirmBars : 2;
     const tailCheck = checkBosAcceptance(invSw.i + 1, bars.length - 1, breakLvl);
     const sweptBeyond = tailCheck.extIdx >= 0 && (dir === 'LONG' ? (tailCheck.extP > breakLvl) : (tailCheck.extP < breakLvl));
-    const hasValidTailBos = tailCheck.ok && (dir === 'LONG' ? (tailCheck.extP > breakLvl + 0.5 * atr) : (tailCheck.extP < breakLvl - 0.5 * atr));
+    const hasValidTailBos = tailCheck.ok && (dir === 'LONG' ? (tailCheck.extP > breakLvl + bosAtrMult * atr) : (tailCheck.extP < breakLvl - bosAtrMult * atr));
     if (!hasValidTailBos) {
       // S2-04: помечаем хвост WAIT_BOS как SFP только если цена реально вернулась внутрь уровня breakLvl
       if (sweptBeyond && tailCheck.returnedInside) {
@@ -1092,7 +1092,8 @@ function extract4hStructureStateV19_(bars, cfg) {
     impEndIdx = invSw.i + 1;
     let runExt = breakLvl;
     let consecBos = 0, bosConfirmed = false;
-    const bosNeed = (ZL_CONFIG_V199 && ZL_CONFIG_V199.bosConfirmBars) ? ZL_CONFIG_V199.bosConfirmBars : 2;
+    const zlFibMin = cfg.poiFibMin || 50;
+    let zlTailMinL = Infinity, zlTailMaxH = -Infinity, zlHitPoi = false, zlBounced = false;
     for (let k = invSw.i + 1; k < bars.length; k++) {
       const beyond = (dir === 'LONG') ? (bars[k].c > breakLvl) : (bars[k].c < breakLvl);
       if (!bosConfirmed) {
@@ -1107,18 +1108,36 @@ function extract4hStructureStateV19_(bars, cfg) {
           impEndIdx = invSw.i + 1;
         }
       } else {
-        // После 2-свечного BOS фиксируем истинный wick-экстремум закрытых свечей, пока закрытие остаётся за breakLvl
-        // (ловит wick-спайки вроде COWUSDT 0.13060, но не сдвигает impEndIdx на SFP-свече, закрывшейся обратно внутри диапазона)
+        // v19.9.1: после завершённого отката в POI + отбоя >= 1.5*ATR не сдвигаем impEndIdx,
+        // чтобы outside-свеча (h > runExt, l <= bounceInv, c > breakLvl) не маскировала слом bounceInv
+        if (zlBounced) break;
+        let extended = false;
         if (beyond) {
-          if (dir === 'LONG' && bars[k].h > runExt) { runExt = bars[k].h; impEndIdx = k; }
-          if (dir === 'SHORT' && bars[k].l < runExt) { runExt = bars[k].l; impEndIdx = k; }
+          if (dir === 'LONG' && bars[k].h > runExt) { runExt = bars[k].h; impEndIdx = k; extended = true; }
+          if (dir === 'SHORT' && bars[k].l < runExt) { runExt = bars[k].l; impEndIdx = k; extended = true; }
         } else {
-          if (dir === 'LONG' && bars[k].c > runExt) { runExt = Math.max(runExt, bars[k].h); impEndIdx = k; }
-          if (dir === 'SHORT' && bars[k].c < runExt) { runExt = Math.min(runExt, bars[k].l); impEndIdx = k; }
+          if (dir === 'LONG' && bars[k].c > runExt) { runExt = Math.max(runExt, bars[k].h); impEndIdx = k; extended = true; }
+          if (dir === 'SHORT' && bars[k].c < runExt) { runExt = Math.min(runExt, bars[k].l); impEndIdx = k; extended = true; }
+        }
+        if (extended) {
+          zlTailMinL = Infinity; zlTailMaxH = -Infinity; zlHitPoi = false;
+        } else {
+          const curRange = Math.abs(runExt - freshInv);
+          if (curRange > 0) {
+            if (dir === 'LONG') {
+              if (bars[k].l < zlTailMinL) zlTailMinL = bars[k].l;
+              if (((runExt - zlTailMinL) / curRange) * 100 >= zlFibMin) zlHitPoi = true;
+              if (zlHitPoi && bars[k].c >= zlTailMinL + 1.5 * atr) zlBounced = true;
+            } else {
+              if (bars[k].h > zlTailMaxH) zlTailMaxH = bars[k].h;
+              if (((zlTailMaxH - runExt) / curRange) * 100 >= zlFibMin) zlHitPoi = true;
+              if (zlHitPoi && bars[k].c <= zlTailMaxH - 1.5 * atr) zlBounced = true;
+            }
+          }
         }
       }
     }
-    const hasValidCloseExt = bosConfirmed && (dir === 'LONG' ? (runExt > breakLvl + 0.5 * atr) : (runExt < breakLvl - 0.5 * atr));
+    const hasValidCloseExt = bosConfirmed && (dir === 'LONG' ? (runExt > breakLvl + bosAtrMult * atr) : (runExt < breakLvl - bosAtrMult * atr));
     if (!hasValidCloseExt) {
       if (isFourSwingZl) {
         return { st: 'NO_STRUCT', reason: 'Найдено меньше 5 подтверждённых 4H свингов (' + swings.length + ')' };
@@ -2892,7 +2911,7 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
     h1.ctRoom = poiRoom;
     m15.ctRoom = poiRoom;
     const poiTail = (poiRoom && poiRoom.shortText) ? ('\n' + poiRoom.shortText) : '';
-    h1.roleHuman = (h1.isRange ? '📦 1H в боковике — ждём выход' : ((h1.dir === htfDir || h1.subDir === htfDir) ? ('✅ 1H подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 1H ' + dirWordRu(htfDir)))) + poiTail;
+    h1.roleHuman = (h1.isRange ? '📦 1H в боковике — ждём выход' : (h1.dir === htfDir ? ('✅ 1H подтверждает движение ' + dirWordRu(htfDir)) : (h1.subDir === htfDir ? ('⚡ 1H ' + dirWordRu(h1.dir) + ', но суб-структура развернулась ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 1H ' + dirWordRu(htfDir))))) + poiTail;
     m15.roleHuman = (m15.isRange ? '📦 15m в боковике — ждём выход' : ((m15.dir === htfDir || m15.minorDir === htfDir) ? ('✅ 15m подтверждает движение ' + dirWordRu(htfDir)) : ('⏳ Ждём разворот 15m ' + dirWordRu(htfDir)))) + poiTail;
   }
 
@@ -2902,7 +2921,10 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
   } else if (h4FakeBos) {
     masterHuman = '⚠️ 4H откатывает против дневного тренда (' + d1.dir + ')' + ((roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : '') + (d1VsW1 ? ' · ⚠️ 1D≠1W' : '');
   } else if (inHtfPoi && ltfStatus === 'ACTIVE_CONFIRMED') {
-    masterHuman = (htfDir === 'LONG' ? '🟢 ' : '🔴 ') + 'Все таймфреймы смотрят ' + dirWordRu(htfDir) + ' и цена в зоне!' + (d1VsW1 ? ' · ⚠️ 1D≠1W' : '');
+    const h1MainAligned = (h1.dir === htfDir);
+    masterHuman = h1MainAligned
+      ? ((htfDir === 'LONG' ? '🟢 ' : '🔴 ') + 'Все таймфреймы смотрят ' + dirWordRu(htfDir) + ' и цена в зоне!' + (d1VsW1 ? ' · ⚠️ 1D≠1W' : ''))
+      : ((htfDir === 'LONG' ? '🟢 ' : '🔴 ') + 'Цена в зоне ' + dirWordRu(htfDir) + ' · ранний разворот на 1H-суб/15m (1H основной ' + dirWordRu(h1.dir) + ')' + (d1VsW1 ? ' · ⚠️ 1D≠1W' : ''));
   } else if (inHtfPoi) {
     const pRoom = (d1.inPoi && roomD1 && roomD1.shortText) ? roomD1.shortText : ((roomH4 && roomH4.shortText) ? roomH4.shortText : '');
     masterHuman = '🎯 Цена в старшей зоне (' + htfDir + ') — ждём подтверждение на 1H/15m' + (pRoom ? (' · ' + pRoom) : '') + (d1VsW1 ? ' · ⚠️ 1D≠1W' : '');
@@ -3831,7 +3853,7 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
 
   if (!items.length) {
     sh.getRange(4, 1, 1, POI_COLS_V19).merge()
-      .setValue('Сейчас нет инструментов с чистой 4H структурой (5 свингов без запила), находящихся в зоне POI.')
+      .setValue('Сейчас нет инструментов с чистой 4H структурой (5 свингов / BOS→Пик без запила), находящихся в зоне POI.')
       .setFontFamily('Arial').setFontSize(10).setFontStyle('italic').setFontColor('#64748B')
       .setHorizontalAlignment('center').setBackground('#F8FAFC');
     sh.setRowHeight(4, 34);

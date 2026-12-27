@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 117;
+const TOTAL = 122;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -3661,6 +3661,133 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(code.includes('подход 38–50%: '), 'Мета-строка POI должна показывать счётчик подход 38–50%');
   assert(code.includes("if (it.pathMode === 'PATH_A') rb[8] = '#F1F5F9';"), 'renderPoiTabV19_ должен мягко подсвечивать колонку I для PATH_A');
   pass('v19.9: static invariants (VERSION_V19, ZL_CONFIG_V199, 7 tabs, STR4H_V199U_, approach38 meta, PATH_A tint) verified');
+}
+
+// ---------- TEST 118 (v19.9.1 ОТК): S2_OUTSIDE_BAR_BOUNCEINV — outside-свеча после отбоя от POI в PATH_A обязана давать BROKEN ----------
+{
+  const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
+  const baseTs = 1700000000000, stepMs = 4 * 3600 * 1000;
+  const anchors = [[0, 104], [12, 110], [24, 102], [36, 122], [48, 114], [53, 121]];
+  const map = new Map(anchors), keys = anchors.map(a => a[0]);
+  const bars = [];
+  for (let i = 0; i <= 53; i++) {
+    let p;
+    if (map.has(i)) p = map.get(i);
+    else {
+      let pk = keys[0], nk = keys[keys.length - 1];
+      for (let k = 0; k < keys.length - 1; k++) { if (i > keys[k] && i < keys[k + 1]) { pk = keys[k]; nk = keys[k + 1]; break; } }
+      p = map.get(pk) + ((i - pk) / (nk - pk)) * (map.get(nk) - map.get(pk));
+    }
+    bars.push({ ts: baseTs + i * stepMs, o: p, h: p + 0.5, l: p - 0.5, c: p, v: 1000 });
+  }
+  bars.push({ ts: baseTs + 54 * stepMs, o: 122, h: 132, l: 121.5, c: 130, v: 1200 });
+  bars.push({ ts: baseTs + 55 * stepMs, o: 130, h: 142, l: 129, c: 140, v: 1200 }); // 2-close BOS confirmed, runExt=142
+  bars.push({ ts: baseTs + 56 * stepMs, o: 140, h: 140, l: 124, c: 126, v: 1200 }); // pullback >50% into POI
+  bars.push({ ts: baseTs + 57 * stepMs, o: 126, h: 137, l: 126, c: 136, v: 1200 }); // bounce >= 1.5*ATR -> sets bounceInv=124
+  bars.push({ ts: baseTs + 58 * stepMs, o: 136, h: 145, l: 120, c: 125, v: 3000 }); // OUTSIDE BAR breaking bounceInv (120 < 124) while c > breakLvl
+  const st = ctx.extract4hStructureStateV19_(bars, cfg);
+  assert.strictEqual(st.st, 'BROKEN', 'v19.9.1: outside-свеча после отбоя от POI не должна маскировать слом bounceInv: ' + JSON.stringify(st));
+  pass('v19.9.1 OTK: S2_OUTSIDE_BAR_BOUNCEINV outside-bar after POI bounce returns BROKEN');
+}
+
+// ---------- TEST 119 (v19.9.1 ОТК): Зеркальный SHORT wick-спайк (COWUSDT SHORT mirror) в PATH_A ----------
+{
+  const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
+  const baseTs = 1700000000000, stepMs = 4 * 3600 * 1000;
+  const anchors = [[0, 0.125], [12, 0.118], [24, 0.127], [36, 0.112], [48, 0.118], [53, 0.113]];
+  const map = new Map(anchors), keys = anchors.map(a => a[0]);
+  const bars = [];
+  for (let i = 0; i <= 53; i++) {
+    let p;
+    if (map.has(i)) p = map.get(i);
+    else {
+      let pk = keys[0], nk = keys[keys.length - 1];
+      for (let k = 0; k < keys.length - 1; k++) { if (i > keys[k] && i < keys[k + 1]) { pk = keys[k]; nk = keys[k + 1]; break; } }
+      p = map.get(pk) + ((i - pk) / (nk - pk)) * (map.get(nk) - map.get(pk));
+    }
+    const spread = 0.0002;
+    bars.push({ ts: baseTs + i * stepMs, o: p, h: (i === 24 || i === 48) ? p : p + spread, l: (i === 12 || i === 36) ? p : p - spread, c: p, v: 5000 });
+  }
+  bars.push({ ts: baseTs + 54 * stepMs, o: 0.113, h: 0.1135, l: 0.106, c: 0.107, v: 5000 });
+  bars.push({ ts: baseTs + 55 * stepMs, o: 0.107, h: 0.108, l: 0.103, c: 0.104, v: 5000 });
+  bars.push({ ts: baseTs + 56 * stepMs, o: 0.104, h: 0.106, l: 0.095, c: 0.105, v: 9000 }); // wick 0.095, close 0.105 < 0.112
+  const st = ctx.extract4hStructureStateV19_(bars, cfg);
+  assert.strictEqual(st.st, 'ACTIVE', 'SHORT COWUSDT: обязан быть ACTIVE: ' + JSON.stringify(st));
+  assert.strictEqual(st.dir, 'SHORT');
+  assert.strictEqual(st.pathMode, 'PATH_A');
+  assert(Math.abs(st.impLow - 0.095) < 1e-6, 'SHORT COWUSDT: impLow обязан захватить wick-дно 0.095, получено ' + st.impLow);
+  assert(st.chain.startsWith('⚡ [BOS→Пик] ') && st.chain.includes('Дно:'), 'SHORT PATH_A chain обязан содержать Дно:');
+  const res = ctx.evaluateLivePoiFromStateV19_(st, 0.111, cfg);
+  assert.strictEqual(res.status, 'IN_POI', 'SHORT COWUSDT: откат 70% обязан сразу попадать в IN_POI');
+  pass('v19.9.1 OTK: SHORT COWUSDT wick-spike mirror in PATH_A (impLow=0.095, immediate IN_POI)');
+}
+
+// ---------- TEST 120 (v19.9.1 ОТК): Бесшовный переход PATH_A (4 свинга) -> PATH_B (5 свингов) на одной серии баров ----------
+{
+  const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
+  const baseTs = 1700000000000, stepMs = 4 * 3600 * 1000;
+  const anchors = [[0, 104], [12, 110], [24, 102], [36, 122], [48, 114], [53, 121]];
+  const map = new Map(anchors), keys = anchors.map(a => a[0]);
+  const bars = [];
+  for (let i = 0; i <= 53; i++) {
+    let p;
+    if (map.has(i)) p = map.get(i);
+    else {
+      let pk = keys[0], nk = keys[keys.length - 1];
+      for (let k = 0; k < keys.length - 1; k++) { if (i > keys[k] && i < keys[k + 1]) { pk = keys[k]; nk = keys[k + 1]; break; } }
+      p = map.get(pk) + ((i - pk) / (nk - pk)) * (map.get(nk) - map.get(pk));
+    }
+    bars.push({ ts: baseTs + i * stepMs, o: p, h: p + 0.5, l: p - 0.5, c: p, v: 1000 });
+  }
+  bars.push({ ts: baseTs + 54 * stepMs, o: 122, h: 132, l: 121.5, c: 130, v: 1200 });
+  bars.push({ ts: baseTs + 55 * stepMs, o: 130, h: 142, l: 129, c: 140, v: 1200 });
+  const stA = ctx.extract4hStructureStateV19_(bars, cfg);
+  const barsB = bars.concat([
+    { ts: baseTs + 56 * stepMs, o: 140, h: 140, l: 135, c: 136, v: 1000 },
+    { ts: baseTs + 57 * stepMs, o: 136, h: 137, l: 133, c: 134, v: 1000 },
+    { ts: baseTs + 58 * stepMs, o: 134, h: 135, l: 131, c: 132, v: 1000 },
+    { ts: baseTs + 59 * stepMs, o: 132, h: 133, l: 129, c: 130, v: 1000 },
+    { ts: baseTs + 60 * stepMs, o: 130, h: 131, l: 127, c: 128, v: 1000 }
+  ]);
+  const stB = ctx.extract4hStructureStateV19_(barsB, cfg);
+  assert.strictEqual(stA.pathMode, 'PATH_A');
+  assert.strictEqual(stB.pathMode, 'PATH_B');
+  assert.strictEqual(stA.impLow, stB.impLow, 'Переход PATH_A -> PATH_B обязан сохранять impLow');
+  assert.strictEqual(stA.impHigh, stB.impHigh, 'Переход PATH_A -> PATH_B обязан сохранять impHigh');
+  assert.strictEqual(stA.invLvl, stB.invLvl, 'Переход PATH_A -> PATH_B обязан сохранять invLvl');
+  pass('v19.9.1 OTK: seamless PATH_A -> PATH_B promotion preserves exact impLow/impHigh/invLvl');
+}
+
+// ---------- TEST 121 (v19.9.1 ОТК): 1H контртренд (h1.dir !== htfDir, h1.subDir === htfDir) не пишет «Все таймфреймы смотрят вверх» ----------
+{
+  const mkTf = (label, dir, extra) => Object.assign({
+    label: label, dir: dir, subDir: dir, minorDir: dir, isRange: false, inPoi: false,
+    retracePct: 40, impLow: 100, impHigh: 120, invLvl: 100, poiLabel: '', isFreshBos: false
+  }, extra || {});
+  const byTf = {
+    '1w': mkTf('1W', 'LONG'),
+    '1d': mkTf('1D', 'LONG', { inPoi: true, retracePct: 60 }),
+    '4h': mkTf('4H', 'LONG', { inPoi: true, retracePct: 75 }),
+    '1h': mkTf('1H', 'SHORT', { subDir: 'LONG', retracePct: 20 }),
+    '15m': mkTf('15m', 'LONG', { minorDir: 'LONG' })
+  };
+  const mtfRes = ctx.populateMtfRolesAndRoomV19_(byTf, 108, 'COWUSDT');
+  assert.strictEqual(mtfRes.ltfStatus, 'ACTIVE_CONFIRMED', 'ltfStatus остаётся ACTIVE_CONFIRMED для parity');
+  assert(!mtfRes.masterHuman.includes('Все таймфреймы смотрят'), 'При 1H=SHORT баннер не должен писать «Все таймфреймы смотрят вверх»: ' + mtfRes.masterHuman);
+  assert(mtfRes.masterHuman.includes('1H-суб') && byTf['1h'].roleHuman.includes('суб-структура'), '1H roleHuman и masterHuman обязаны честно указывать разворот по суб-структуре');
+  pass('v19.9.1 OTK: 1H counter-trend with aligned subDir shows honest sub-structure banner (no false all-TF alignment)');
+}
+
+// ---------- TEST 122 (v19.9.1 ОТК): deploy_live_v1831.command EXIT trap, node check, clasp check & clean ZL_CONFIG_V199 ----------
+{
+  const dep = fs.readFileSync(path.join(__dirname, '..', 'deploy_live_v1831.command'), 'utf8');
+  assert(dep.includes('trap pause_on_exit EXIT'), 'deploy_live_v1831.command обязан иметь EXIT trap для паузы при ошибке');
+  assert(dep.includes('command -v node'), 'deploy_live_v1831.command обязан проверять наличие node');
+  assert(dep.includes('clasp show-authorized-user'), 'deploy_live_v1831.command обязан проверять авторизацию clasp');
+  const zlCfg = vm.runInContext('ZL_CONFIG_V199', ctx);
+  assert.deepStrictEqual(Object.keys(zlCfg).sort(), ['bosAtrMult', 'bosConfirmBars', 'bosMode', 'enabled'], 'ZL_CONFIG_V199 не должен содержать мёртвых полей');
+  assert(code.includes('(5 свингов / BOS→Пик без запила)'), 'Пустая заглушка renderPoiTabV19_ должна упоминать оба пути (5 свингов / BOS→Пик)');
+  pass('v19.9.1 OTK: deploy EXIT trap + node/clasp checks, zero dead ZL_CONFIG_V199 fields & updated empty-state text verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

@@ -3442,7 +3442,10 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
     ctx.Utilities = origUtil;
     ctx.Logger = origLog;
   }
-  pass('v19.8: 1-shot 4H retry (HTTP != 200, fetchAll throw, no parse-err retry, 180s time guard) verified');
+  // 5) Регрессия: цикл d1ToFetch в run4hPoiScanV19_ использует локально объявленный d1BatchSize (без ReferenceError: batchSize)
+  const scanOnlyBody = code.slice(code.indexOf('function run4hPoiScanV19_'), code.indexOf('function fetch4hKlinesWithRetryV19_'));
+  assert(scanOnlyBody.includes('const d1BatchSize = 25;') && !/\bbatchSize\b/.test(scanOnlyBody), 'run4hPoiScanV19_ не должен ссылаться на необъявленный batchSize');
+  pass('v19.8: 1-shot 4H retry (HTTP != 200, fetchAll throw, no parse-err retry, 180s time guard & d1BatchSize) verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

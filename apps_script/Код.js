@@ -3992,9 +3992,10 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const d1ToFetch = rawPassed.filter(x => !d1BiasMap[x.item.sym]);
   let d1Fetched = 0;
   let d1TimedOut = false;
-  for (let i = 0; i < d1ToFetch.length; i += batchSize) {
+  const d1BatchSize = 25;
+  for (let i = 0; i < d1ToFetch.length; i += d1BatchSize) {
     if (Date.now() - t0 > 240000) { d1TimedOut = true; break; }
-    const chunk = d1ToFetch.slice(i, i + batchSize);
+    const chunk = d1ToFetch.slice(i, i + d1BatchSize);
     const reqs = chunk.map(x => ({
       url: 'https://fapi.bitunix.com/api/v1/futures/market/kline?symbol=' + encodeURIComponent(x.item.sym) + '&interval=1d&limit=120',
       method: 'get',
@@ -4012,7 +4013,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
         d1Fetched++;
       } catch (pe) { Logger.log('1D parse err ' + item.sym + ': ' + pe); }
     }
-    if (i + batchSize < d1ToFetch.length) Utilities.sleep(100);
+    if (i + d1BatchSize < d1ToFetch.length) Utilities.sleep(100);
   }
   if (d1Fetched > 0 || d1Delisted) {
     const secLeftDayD1 = Math.max(600, Math.min(21600, Math.ceil((today00Utc + 86400000 - Date.now()) / 1000) + 120));

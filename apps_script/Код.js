@@ -475,7 +475,9 @@ function fetchExternalVolsV19_(forceRefresh) {
   try {
     resps = UrlFetchApp.fetchAll(reqs);
   } catch (e) {
+    const fbStart = Date.now();
     resps = reqs.map(r => {
+      if ((Date.now() - fbStart) > 40000) return null;
       try { return UrlFetchApp.fetch(r.url, r); } catch (fe) { return null; }
     });
   }
@@ -597,7 +599,8 @@ function fetchExternalVolsV19_(forceRefresh) {
   } catch (e) {}
 
   const result = { map: map, okCount: okCount };
-  if (okCount > 0 && Object.keys(map).length > 0) cachePutChunkedV19_(CACHE_KEY, result, 3300);
+  const ttl = (okCount >= 5) ? 3300 : 300;
+  if (okCount > 0 && Object.keys(map).length > 0) cachePutChunkedV19_(CACHE_KEY, result, ttl);
   return result;
 }
 
@@ -783,7 +786,8 @@ function parseClosedBarsV19_(jsonText, tfMin, nowMs) {
   for (let i = 0; i < j.data.length; i++) {
     const k = j.data[i];
     if (!k || typeof k !== 'object') continue;
-    const ts = Number(k.time);
+    let ts = Number(k.time);
+    if (isFinite(ts) && ts > 0 && ts < 1e12) ts *= 1000;
     const o = Number(k.open);
     const c = Number(k.close);
     const rawH = Number(k.high);
@@ -3579,7 +3583,7 @@ function formatMtfRowHumanV19_(r, idx) {
     const retP = (r.retracePct != null && isFinite(Number(r.retracePct))) ? Number(r.retracePct) : 0;
     const fMin = (r.fibMin != null && isFinite(Number(r.fibMin))) ? Number(r.fibMin) : 50;
     const fMax = (r.fibMax != null && isFinite(Number(r.fibMax))) ? Number(r.fibMax) : 88;
-    const zWord = r.inPoi ? 'в зоне POI' : ((retP >= fMin && retP <= fMax) ? 'зона отката' : (retP < fMin ? ('до зоны ' + fMin + '%') : 'глубокий откат'));
+    const zWord = r.inPoi ? 'в зоне POI' : ((retP >= fMin && retP <= fMax) ? 'зона отката' : (retP < fMin ? ('до зоны ' + fMin + '%') : (retP > 100 ? 'слом пробит' : 'глубокий откат')));
     posTxt = fmtPriceV19_(r.strongLvl) + ' → ' + fmtPriceV19_(r.weakLvl) + ' · откат ' + retP + '% (' + zWord + ')';
   }
 
@@ -3853,7 +3857,18 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
 
   const prevLast = Math.max(sh.getLastRow(), Math.min(sh.getMaxRows(), 4));
   if (prevLast >= 4) {
-    sh.getRange(4, 1, prevLast - 3, sh.getMaxColumns()).breakApart().clear();
+    try {
+      sh.getRange(4, 1, prevLast - 3, sh.getMaxColumns()).breakApart().clear();
+    } catch (e) {
+      try {
+        const merged = sh.getRange(4, 1, prevLast - 3, sh.getMaxColumns()).getMergedRanges();
+        for (let mi = 0; mi < merged.length; mi++) {
+          const mr = merged[mi];
+          sh.getRange(mr.getRow(), 1, mr.getNumRows(), sh.getMaxColumns()).breakApart();
+        }
+        sh.getRange(4, 1, prevLast - 3, sh.getMaxColumns()).clear();
+      } catch (e2) {}
+    }
   }
 
   if (!items.length) {
@@ -3985,7 +4000,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   const nowMs = Date.now();
   const cur4hOpen = Math.floor(nowMs / (240 * 60000)) * (240 * 60000);
   const today00Utc = Math.floor(nowMs / 86400000) * 86400000;
-  const cacheKey = 'STR4H_V199U_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 1000) + '_' + cfg.poiFibMin + '_' + cfg.poiFibMax + '_';
+  const cacheKey = 'STR4H_V199U_' + VERSION_V19 + '_' + cur4hOpen + '_' + cfg.swingLen + '_' + Math.round(cfg.minEff * 1000) + '_' + cfg.poiFibMin + '_' + cfg.poiFibMax + '_';
   const utcRefKey = 'UTC_DAY_REF_V19_' + today00Utc + '_';
   let cachedStates = (!forceKlines) ? (cacheGetChunkedV19_(cacheKey) || {}) : {};
   let utcRefMap = cacheGetChunkedV19_(utcRefKey) || {};
@@ -4356,7 +4371,7 @@ function buildPoiEmailPayloadV19_(fresh, nowStr, btcCtxText, sheetUrl) {
   const subj = '🧭 4H POI (' + fresh.length + '): ' + fresh.slice(0, 4).map(x => (x.dir === 'LONG' ? '🟢' : '🔴') + x.sym).join(', ') + (fresh.length > 4 ? ' +' + (fresh.length - 4) : '');
   const lines = fresh.map(x =>
     (x.dir === 'LONG' ? '🟢 LONG ' : '🔴 SHORT ') + x.sym + ' | Цена: ' + fmtPriceV19_(x.price) +
-    ' | POI: ' + x.poiLabel + ' | Инвалидация: ' + fmtPriceV19_(x.invLvl) + ' (' + x.distInvPct + '%)' +
+    ' | POI: ' + x.poiLabel + ' | Инвалидация: ' + fmtPriceV19_(x.invLvl) + ' (' + Number(x.distInvPct || 0).toFixed(2) + '%)' +
     ' | Чистота: ' + x.eff + ' | Объём 24ч: ' + fmtVolV19_(x.totalVol24) +
     ' | https://www.bitunix.com/contract-trade/' + encodeURIComponent(x.sym)
   );
@@ -5107,7 +5122,7 @@ function renderManualCardV19_(sh, card, nowStr) {
   const mBg = mtf.masterBg || '#F1F5F9';
   const mFc = mtf.masterFc || '#475569';
   let mtfBannerTxt = mtf.masterHuman || mtf.masterBadge || '—';
-  if (card.funnelInPoi && !mtf.inHtfPoi && mtfBannerTxt.indexOf('вне зоны отката') >= 0) {
+  if (card.funnelInPoi && !mtf.inHtfPoi && mtf.masterCode !== 'RANGE_1D') {
     const fRetTxt = (card.funnelRetracePct != null) ? (' (' + card.funnelRetracePct + '%)') : '';
     mtfBannerTxt += ' · ℹ️ Воронка 4H (5 свингов) уже в POI' + fRetTxt + ', MTF 4H смотрит макроволну';
   }
@@ -5526,16 +5541,10 @@ function setupAndRunV195() {
     return;
   }
   try {
+    const t0 = Date.now();
     ss.toast('Настраиваю ' + VERSION_V19 + ' (ВСЕ ~800+ OPEN пар + листинг/делистинг + кэш 4H) и запускаю скан...', '🚀 Запуск ' + VERSION_V19, 10);
 
-    const removed = cleanupAndOrderTabsV19_(ss);
-    const res = run4hPoiScanV19_(ss, true, true, true);
-
-    // Привязываем выпадающий список тикеров из обновлённого РЫНОК LIVE и сразу пересчитываем сохранённые тикеры
-    ensureManualTabV19_(ss, true);
-    try { checkManualEntriesMenuV195(true, true); } catch (me) {}
-
-    // Пересоздаём только собственные триггеры ПОСЛЕ успешного скана
+    // Пересоздаём собственные триггеры ДО длинного холодного скана, чтобы авто-скан и onEdit гарантированно установились
     ScriptApp.getProjectTriggers().forEach(t => {
       const fn = t.getHandlerFunction();
       if (fn === 'tickScan4hPoi30mV195' || fn === 'onEditV195') {
@@ -5544,6 +5553,15 @@ function setupAndRunV195() {
     });
     ScriptApp.newTrigger('tickScan4hPoi30mV195').timeBased().everyMinutes(30).create();
     ScriptApp.newTrigger('onEditV195').forSpreadsheet(ss).onEdit().create();
+
+    const removed = cleanupAndOrderTabsV19_(ss);
+    const res = run4hPoiScanV19_(ss, true, true, true);
+
+    // Привязываем выпадающий список тикеров из обновлённого РЫНОК LIVE и пересчитываем сохранённые тикеры при наличии бюджета времени
+    ensureManualTabV19_(ss, true);
+    if ((Date.now() - t0) < 300000) {
+      try { checkManualEntriesMenuV195(true, true); } catch (me) {}
+    }
 
     const btcSh = ss.getSheetByName(TAB_BTC_V19);
     if (btcSh) ss.setActiveSheet(btcSh);
@@ -6267,7 +6285,7 @@ function parseHistoryTsV19_(tsStr) {
   };
 }
 
-function readActivePoiSeenMapV19_(ss, existingHistoryRecs) {
+function readActivePoiSeenMapV19_(ss, existingHistoryRecs, pendingHistoryRecs) {
   const map = Object.create(null);
   const tz = (ss && typeof ss.getSpreadsheetTimeZone === 'function') ? (ss.getSpreadsheetTimeZone() || 'UTC') : 'UTC';
   const tabs = [
@@ -6295,14 +6313,27 @@ function readActivePoiSeenMapV19_(ss, existingHistoryRecs) {
       }
     } catch (e) {}
   });
-  // Защита от дублей при мерцании (flicker re-entry): подтягиваем историю импульсов с 📜 ИСТОРИЯ POI
-  let histRecs = Array.isArray(existingHistoryRecs) ? existingHistoryRecs : null;
+  // Защита от дублей при мерцании (flicker re-entry): подтягиваем историю импульсов с 📜 ИСТОРИЯ POI + отложенный буфер PENDING_HISTORY_RECS_V19
+  let histRecs = Array.isArray(existingHistoryRecs) ? existingHistoryRecs.slice() : null;
   if (!histRecs && ss && typeof ss.getSheetByName === 'function') {
     try {
       histRecs = readHistoryRecordsFromSheetV19_(ss.getSheetByName(TAB_HISTORY_V19), tz);
     } catch (he) {
       histRecs = [];
     }
+  }
+  let pendRecs = Array.isArray(pendingHistoryRecs) ? pendingHistoryRecs : null;
+  if (!pendRecs && !Array.isArray(existingHistoryRecs)) {
+    try {
+      if (typeof PropertiesService !== 'undefined' && PropertiesService && typeof PropertiesService.getScriptProperties === 'function') {
+        pendRecs = loadPendingHistoryV19_(PropertiesService.getScriptProperties(), 'PENDING_HISTORY_RECS_V19');
+      }
+    } catch (pe) {
+      pendRecs = [];
+    }
+  }
+  if (pendRecs && pendRecs.length) {
+    histRecs = (histRecs || []).concat(pendRecs);
   }
   (histRecs || []).forEach(rec => {
     if (!rec || !rec.dir || !rec.sym || !rec.tsStr) return;
@@ -6412,8 +6443,9 @@ function mergeHistoryRecordsV19_(existingRecords, newRecords, tz) {
     const normInv = normalizeInvPrefixV19_(invPrefix);
     const impBoundsStr = String(r.impBoundsStr || '').trim();
     const nb = normBounds(impBoundsStr);
-    // Если заданы границы импульса (HL → HH / LH → LL), дедуплицируем мерцания внутри одной волны (сохраняя самое раннее появление).
-    const key = nb ? (dir + '|' + sym + '|' + normInv + '|' + nb) : (tsStr + '|' + dir + '|' + sym + '|' + normInv);
+    const nbBase = nb ? nb.split('→')[0] : '';
+    // Если заданы границы импульса (HL → HH / LH → LL), дедуплицируем по основанию импульса (до →), чтобы продление HH/LL не создавало дубль.
+    const key = nbBase ? (dir + '|' + sym + '|' + normInv + '|' + nbBase) : (tsStr + '|' + dir + '|' + sym + '|' + normInv);
     const rec = {
       tsStr: tsStr,
       dir: dir,
@@ -6428,7 +6460,7 @@ function mergeHistoryRecordsV19_(existingRecords, newRecords, tz) {
       eff: parseHistoryNumV19_(r.eff, false),
       volStr: String(r.volStr || '')
     };
-    if (!byKey[key] || (nb && rec.tsStr < byKey[key].tsStr)) {
+    if (!byKey[key] || (nbBase && rec.tsStr < byKey[key].tsStr)) {
       byKey[key] = rec;
     }
   };
@@ -6818,7 +6850,12 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
       if (maxR <= lastR) sh.insertRowsAfter(maxR, 10);
       sh.deleteRows(5, lastR - 4);
     }
-  } catch (e) {}
+  } catch (e) {
+    try {
+      const lastR = sh.getLastRow();
+      if (lastR >= 5) sh.getRange(5, 1, lastR - 4, sh.getMaxColumns()).breakApart().clear();
+    } catch (e2) {}
+  }
   try {
     const r4Depth = (typeof sh.getRowGroupDepth === 'function') ? sh.getRowGroupDepth(4) : 0;
     if (r4Depth > 0) sh.getRange(4, 1, 1, 1).shiftRowGroupDepth(-r4Depth);

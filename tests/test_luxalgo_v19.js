@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 140;
+const TOTAL = 150;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -1017,7 +1017,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const setupStart = code.indexOf('function setupAndRunV195');
   const setupEnd = code.indexOf('function scan4hPoiMenuV195');
   const setupBody = code.slice(setupStart, setupEnd);
-  assert(setupBody.indexOf('run4hPoiScanV19_') < setupBody.indexOf('deleteTrigger('), 'setupAndRunV195 должен пересоздавать триггеры ПОСЛЕ успешного скана');
+  assert(setupBody.indexOf('deleteTrigger(') < setupBody.indexOf('run4hPoiScanV19_'), 'setupAndRunV195 должен пересоздавать триггеры ДО холодного скана (защита от 6-мин таймаута GAS)');
   assert.strictEqual((setupBody.match(/cleanupAndOrderTabsV19_\(/g) || []).length, 1, 'В setupAndRunV195 должен быть только 1 вызов cleanupAndOrderTabsV19_');
 
   const onEditStart = code.indexOf('function onEditV195');
@@ -2636,7 +2636,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
 // Тест 92 (perf-audit): TTL fetchExternalVolsV19_ = 3300с, батч setFontSizes в renderHistoryTabV19_ и deferRender-буфер истории
 {
   const src = fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Код.js'), 'utf8');
-  assert(src.includes('cachePutChunkedV19_(CACHE_KEY, result, 3300)'), 'fetchExternalVolsV19_ должен кэшировать на 3300с');
+  assert(src.includes('const ttl = (okCount >= 5) ? 3300 : 300;') && src.includes('cachePutChunkedV19_(CACHE_KEY, result, ttl)'), 'fetchExternalVolsV19_ должен кэшировать на 3300с при okCount >= 5 (иначе 300с)');
   assert(src.includes('.setFontSizes(fss)'), 'renderHistoryTabV19_ должен применять setFontSizes батчем');
   assert(!src.includes('merge().setFontSize(m.fs)'), 'В mergeRows.forEach не должно быть поштучного setFontSize/setHorizontalAlignment');
   assert(src.includes('deferRender: (Date.now() - t0) > 260000'), 'run4hPoiScanV19_ должен передавать deferRender при t0 > 260с');
@@ -4111,6 +4111,132 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(vm.runInContext('KEEP_TABS_V19.length', ctx), 7, 'SIG-OTK-08: ровно 7 вкладок KEEP_TABS_V19');
   assert.strictEqual(vm.runInContext('HISTORY_COLS_V19', ctx), 12, 'SIG-OTK-08: ровно 12 колонок A:L');
   pass('SIG-OTK-08: Static invariant & analyzeSmcTfV19_ === recomputeMtfForLivePriceV19_ fvgLo/fvgHi parity verified');
+}
+
+// ---------- TEST 141 (AUDIT-P1-1): Extended impulse dedup by base before → ----------
+{
+  const rec1 = {
+    tsStr: '2026-04-20 08:00', dir: 'LONG', sym: 'SFPUSDT', mkt: 'Крипто',
+    price: 0.158, poiLabel: 'Fib 53%', retracePct: 53,
+    impBoundsStr: '0.14560 → 0.17200', invStr: '0.14560 (-7.85%)', invPrefix: '0.14560', eff: 0.45, volStr: '$12M'
+  };
+  const recExt = Object.assign({}, rec1, {
+    tsStr: '2026-04-20 12:30', impBoundsStr: '0.14560 → 0.17900'
+  });
+  const recOtherWave = Object.assign({}, rec1, {
+    tsStr: '2026-04-21 04:00', impBoundsStr: '0.14800 → 0.17500', invStr: '0.14800 (-6.10%)', invPrefix: '0.14800'
+  });
+  const merged = ctx.mergeHistoryRecordsV19_([rec1], [recExt, recOtherWave], 'UTC');
+  assert.strictEqual(merged.length, 2, 'Продление импульса с тем же основанием 0.14560 должно схлопываться в 1 запись, а новая волна 0.14800 сохраняться');
+  const wave1 = merged.find(r => r.invPrefix === '0.14560');
+  assert.strictEqual(wave1.tsStr, '2026-04-20 08:00', 'При дедупликации продлённого импульса должно сохраняться самое раннее время');
+  pass('AUDIT-P1-1: Extended impulse dedup by base before → & earliest timestamp preservation verified');
+}
+
+// ---------- TEST 142 (AUDIT-P1-2): Pending history buffer merged into readActivePoiSeenMapV19_ ----------
+{
+  const pending = [{
+    tsStr: '2026-04-20 09:15', dir: 'LONG', sym: 'ARBUSDT',
+    invPrefix: '0.41200', invStr: '0.41200 (-4.20%)'
+  }];
+  const seen = ctx.readActivePoiSeenMapV19_(null, [], pending);
+  assert(seen['LONG|ARBUSDT'], 'readActivePoiSeenMapV19_ обязан учитывать отложенные записи из pendingHistoryRecs');
+  assert.strictEqual(seen['LONG|ARBUSDT'].firstSeenStr, '2026-04-20 09:15', 'firstSeenStr обязан подтягиваться из pendingHistoryRecs');
+  const fnSrc = code.slice(code.indexOf('function readActivePoiSeenMapV19_'), code.indexOf('function assignFirstSeenAndCollectHistoryV19_'));
+  assert(fnSrc.includes('PENDING_HISTORY_RECS_V19'), 'readActivePoiSeenMapV19_ обязан подгружать PENDING_HISTORY_RECS_V19 в GAS');
+  pass('AUDIT-P1-2: Pending history buffer merged into readActivePoiSeenMapV19_ verified');
+}
+
+// ---------- TEST 143 (AUDIT-P1-3): setupAndRunV195 installs triggers before scan & guards manual check ----------
+{
+  const setupSrc = code.slice(code.indexOf('function setupAndRunV195()'), code.indexOf('function scan4hPoiMenuV195()'));
+  const idxTrig = setupSrc.indexOf("newTrigger('tickScan4hPoi30mV195')");
+  const idxScan = setupSrc.indexOf('run4hPoiScanV19_(ss, true, true, true)');
+  assert(idxTrig > 0 && idxScan > 0 && idxTrig < idxScan, 'setupAndRunV195 обязан создавать триггеры ДО run4hPoiScanV19_');
+  assert(setupSrc.includes('300000') && setupSrc.includes('checkManualEntriesMenuV195'), 'setupAndRunV195 обязан проверять бюджет 300000 мс перед checkManualEntriesMenuV195');
+  pass('AUDIT-P1-3: setupAndRunV195 pre-scan trigger setup & 300s manual check guard verified');
+}
+
+// ---------- TEST 144 (AUDIT-P1-4 & P1-5): fetchExternalVolsV19_ fallback 40s budget & conditional TTL ----------
+{
+  const volSrc = code.slice(code.indexOf('function fetchExternalVolsV19_'), code.indexOf('function computeListingDiffV19_'));
+  assert(volSrc.includes('fbStart') && volSrc.includes('40000'), 'fetchExternalVolsV19_ обязан ограничивать fallback-цикл бюджетом 40000 мс');
+  assert(volSrc.includes('okCount >= 5') && volSrc.includes('3300') && volSrc.includes('300'), 'fetchExternalVolsV19_ обязан кэшировать на 3300с только при okCount >= 5, иначе 300с');
+  pass('AUDIT-P1-4/P1-5: fetchExternalVolsV19_ 40s fallback budget & conditional TTL verified');
+}
+
+// ---------- TEST 145 (AUDIT-P2-1): parseClosedBarsV19_ normalizes epoch seconds to ms & drops unclosed bar ----------
+{
+  const tfMs = 240 * 60000;
+  const nowMs = Math.floor(Date.now() / tfMs) * tfMs + 600000; // +10 мин внутри текущей 4H свечи
+  const curOpenSec = Math.floor((Math.floor(nowMs / tfMs) * tfMs) / 1000);
+  const prevOpenSec = curOpenSec - 14400;
+  const payload = JSON.stringify({
+    code: 0,
+    data: [
+      { time: prevOpenSec, open: 100, high: 110, low: 95, close: 105 },
+      { time: curOpenSec, open: 105, high: 112, low: 104, close: 111 }
+    ]
+  });
+  const bars = ctx.parseClosedBarsV19_(payload, 240, nowMs);
+  assert.strictEqual(bars.length, 1, 'Незакрытая свеча в секундах обязана отбрасываться после нормализации в мс');
+  assert.strictEqual(bars[0].ts, prevOpenSec * 1000, 'ts закрытой свечи обязан нормализоваться в миллисекунды');
+  pass('AUDIT-P2-1: parseClosedBarsV19_ epoch-seconds normalization & unclosed bar drop verified');
+}
+
+// ---------- TEST 146 (AUDIT-P2-2): 4H structure cache key includes VERSION_V19 ----------
+{
+  const scanSrc = code.slice(code.indexOf('function run4hPoiScanV19_'), code.indexOf('function buildPoiEmailPayloadV19_'));
+  assert(scanSrc.includes("'STR4H_V199U_' + VERSION_V19 + '_'"), 'Ключ кэша STR4H_V199U_ обязан включать VERSION_V19');
+  pass('AUDIT-P2-2: 4H structure cache key version binding verified');
+}
+
+// ---------- TEST 147 (AUDIT-P2-3): MTF retP > 100 label & flag-based R05/R14 bridge ----------
+{
+  const brokenRow = ctx.formatMtfRowHumanV19_({
+    tf: '4h', label: '4H', dir: 'LONG', isRange: false,
+    strongLvl: 100, weakLvl: 120, retracePct: 105, fibMin: 50, fibMax: 88, inPoi: false
+  }, 2);
+  assert(brokenRow.vals[2].includes('слом пробит'), 'При retP > 100 должно выводиться «слом пробит», получено: ' + brokenRow.vals[2]);
+  const deepRow = ctx.formatMtfRowHumanV19_({
+    tf: '4h', label: '4H', dir: 'LONG', isRange: false,
+    strongLvl: 100, weakLvl: 120, retracePct: 95, fibMin: 50, fibMax: 88, inPoi: false
+  }, 2);
+  assert(deepRow.vals[2].includes('глубокий откат'), 'При 88 < retP <= 100 должно сохраняться «глубокий откат»');
+  const manStart = code.indexOf('function renderManualCardV19_');
+  const manSrc = code.slice(manStart, manStart + 8000);
+  assert(manSrc.includes("mtf.masterCode !== 'RANGE_1D'") && !manSrc.includes("indexOf('вне зоны отката')"), 'renderManualCardV19_ обязан проверять флаг mtf.masterCode !== RANGE_1D вместо подстроки');
+  pass('AUDIT-P2-3: MTF retP > 100 «слом пробит» label & flag-based R05/R14 bridge verified');
+}
+
+// ---------- TEST 148 (AUDIT-P2-4): Safe breakApart fallback in renderPoiTabV19_ & renderHistoryTabV19_ ----------
+{
+  const poiStart = code.indexOf('function renderPoiTabV19_');
+  const poiSrc = code.slice(poiStart, poiStart + 4000);
+  assert(poiSrc.includes('getMergedRanges()'), 'renderPoiTabV19_ обязан иметь безопасный catch с getMergedRanges()');
+  const histSrc = code.slice(code.indexOf('function renderHistoryTabV19_'), code.indexOf('function appendAndRenderHistoryV19_'));
+  assert(histSrc.includes('sh.getRange(5, 1, lastR - 4, sh.getMaxColumns()).breakApart().clear()'), 'renderHistoryTabV19_ обязан очищать строки 5..lastR в catch при ошибке deleteRows');
+  pass('AUDIT-P2-4: Safe breakApart fallbacks in renderPoiTabV19_ & renderHistoryTabV19_ verified');
+}
+
+// ---------- TEST 149 (AUDIT-P2-5): buildPoiEmailPayloadV19_ formats distInvPct to 2 decimals ----------
+{
+  const mail = ctx.buildPoiEmailPayloadV19_([{
+    dir: 'LONG', sym: 'BTCUSDT', price: 95000, poiLabel: 'Fib 62%',
+    invLvl: 93575, distInvPct: 1.5, eff: 0.52, totalVol24: 500000000
+  }], '2026-04-20 10:00', 'BTC: LONG', 'https://docs.google.com');
+  assert(mail && mail.body.includes('(1.50%)'), 'Email обязан форматировать distInvPct с 2 знаками (1.50%), получено: ' + (mail && mail.body));
+  pass('AUDIT-P2-5: buildPoiEmailPayloadV19_ 2-decimal distInvPct formatting verified');
+}
+
+// ---------- TEST 150 (AUDIT-P2-6): Sidebar.html syncToSheet 60s safety unlock timer ----------
+{
+  const sbPath = path.join(__dirname, '..', 'apps_script', 'Sidebar.html');
+  const sbCode = fs.readFileSync(sbPath, 'utf8');
+  const syncSrc = sbCode.slice(sbCode.indexOf('function syncToSheet('), sbCode.indexOf('function flushBucketQueue('));
+  assert(syncSrc.includes('const syncTimer = setTimeout(') && syncSrc.includes('60000'), 'Sidebar.html syncToSheet обязан иметь 60с защитный таймер разблокировки');
+  assert((syncSrc.match(/clearTimeout\(syncTimer\)/g) || []).length >= 2, 'syncTimer обязан очищаться и в withSuccessHandler, и в withFailureHandler');
+  pass('AUDIT-P2-6: Sidebar.html syncToSheet 60s safety unlock timer verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

@@ -132,7 +132,7 @@ function normBaseV19_(sym) {
 }
 
 function stripMultBaseV19_(base) {
-  const s = String(base || '').toUpperCase();
+  const s = String(base || '').trim().toUpperCase();
   if (s.indexOf('1000000') === 0 && s.length > 7) return s.slice(7);
   if (s.indexOf('100000') === 0 && s.length > 6) return s.slice(6);
   if (s.indexOf('10000') === 0 && s.length > 5) return s.slice(5);
@@ -250,7 +250,13 @@ function cachePutChunkedV19_(prefix, obj, ttlSec) {
     const ttl = Math.max(1, Math.min(21600, Math.floor(Number(ttlSec) || 300)));
     const chunkSize = 30000;
     const chunks = [];
-    for (let i = 0; i < raw.length; i += chunkSize) chunks.push(raw.slice(i, i + chunkSize));
+    for (let i = 0; i < raw.length; ) {
+      let end = Math.min(raw.length, i + chunkSize);
+      const lastCode = raw.charCodeAt(end - 1);
+      if (end < raw.length && lastCode >= 0xD800 && lastCode <= 0xDBFF) end--;
+      chunks.push(raw.slice(i, end));
+      i = end;
+    }
     let prevN = 0;
     try {
       const prevMeta = cache.get(prefix + 'N');
@@ -423,7 +429,14 @@ function invalidateSettingsCacheV19_() {
 function readSettingsV19_(ss) {
   const sh = ensureSettingsTabV19_(ss, false);
   const v = sh.getRange('B4:B12').getValues().map(r => r[0]);
-  const num = (x, d) => (x !== null && x !== undefined && String(x).trim() !== '' && isFinite(Number(x))) ? Number(x) : d;
+  const num = (x, d) => {
+    if (x === null || x === undefined) return d;
+    if (typeof x === 'number') return isFinite(x) ? x : d;
+    const s = String(x).replace(/[\s\u00A0]+/g, '').replace(',', '.');
+    if (!s) return d;
+    const n = Number(s);
+    return isFinite(n) ? n : d;
+  };
   const yes = x => {
     const s = String(x || '').trim().toUpperCase();
     return s === 'ДА' || s === 'YES' || s === 'TRUE' || s === '1';
@@ -437,7 +450,7 @@ function readSettingsV19_(ss) {
     poiFibMin: fibMin,
     poiFibMax: fibMax,
     maxScanPairs: Math.max(0, Math.round(num(v[5], 0))),
-    emailEnabled: (v[6] === '' || v[6] === null || v[6] === undefined) ? true : yes(v[6]),
+    emailEnabled: (v[6] === null || v[6] === undefined || String(v[6]).trim() === '') ? true : yes(v[6]),
     emailTo: String(v[7] || '').trim(),
     minBitunixVol24: Math.max(0, num(v[8], 0))
   };
@@ -655,6 +668,10 @@ function syncListingDelistingV19_(openSyms, nowStr) {
     }
 
     const diff = computeListingDiffV19_(prevSyms, openSyms);
+    if (prevSyms.length >= 200 && diff.delisted.length >= Math.floor(prevSyms.length * 0.4)) {
+      res.badge = 'Листинг/делистинг: аномальный ответ API (снимок сохранён)';
+      return res;
+    }
     res.listed = diff.listed;
     res.delisted = diff.delisted;
     res.changed = (diff.listed.length > 0 || diff.delisted.length > 0);
@@ -672,7 +689,7 @@ function syncListingDelistingV19_(openSyms, nowStr) {
       res.badge = lastChg ? ('Посл.: ' + lastChg) : 'Листинг/делистинг: без изменений';
     }
   } catch (e) {
-    res.badge = 'Листинг/делистинг: OK';
+    res.badge = 'Листинг/делистинг: ошибка';
   }
   return res;
 }
@@ -687,11 +704,9 @@ function loadFallbackOpenSetV19_() {
       let rawPrev = '';
       for (let i = 0; i < prevN; i++) rawPrev += (props.getProperty('OPEN_USDT_V19_' + i) || '');
       const list = rawPrev.split(',').filter(Boolean);
-      if (list.length >= 100) {
-        const set = {};
-        list.forEach(s => { if (isUsdtFuturesSymV19_(s)) set[s] = true; });
-        return set;
-      }
+      const set = {};
+      list.forEach(s => { if (isUsdtFuturesSymV19_(s)) set[s] = true; });
+      if (Object.keys(set).length >= 100) return set;
     }
   } catch (e) {}
   return null;
@@ -713,10 +728,12 @@ function fetchBitunixTickersV19_() {
   if (resps[0] && resps[0].getResponseCode() === 200) {
     try {
       const pj = JSON.parse(resps[0].getContentText());
-      if ((pj.code === undefined || Number(pj.code) === 0) && Array.isArray(pj.data) && pj.data.length >= 100) {
+      const pjCodeOk = (pj.code === undefined) || (pj.code !== null && pj.code !== false && String(pj.code).trim() !== '' && Number(pj.code) === 0);
+      if (pjCodeOk && Array.isArray(pj.data) && pj.data.length >= 100) {
         openSet = {};
         tradfiApiSet = {};
         pj.data.forEach(p => {
+          if (!p || typeof p !== 'object') return;
           const st = String(p.symbolStatus || p.status || '').toUpperCase().trim();
           const sym = String(p.symbol || '').toUpperCase().trim();
           if (!isUsdtFuturesSymV19_(sym)) return;
@@ -835,7 +852,7 @@ function extractUtcDayRefFromBarsV19_(bars, nowMs) {
   const today00Utc = Math.floor(now / 86400000) * 86400000;
   for (let i = bars.length - 1; i >= 0; i--) {
     const b = bars[i];
-    if (b && isFinite(b.ts) && b.ts < today00Utc) {
+    if (b && typeof b.ts === 'number' && isFinite(b.ts) && b.ts < today00Utc) {
       if ((today00Utc - b.ts) <= 7 * 86400000 && isFinite(b.c) && b.c > 0) return b.c;
       break;
     }
@@ -844,7 +861,7 @@ function extractUtcDayRefFromBarsV19_(bars, nowMs) {
     if (bars[i] && bars[i].ts === today00Utc && isFinite(bars[i].o) && bars[i].o > 0) return bars[i].o;
   }
   // S1-05: новый листинг текущего UTC-дня (первая свеча открылась после 00:00 UTC)
-  if (bars[0] && isFinite(bars[0].ts) && bars[0].ts > today00Utc && isFinite(bars[0].o) && bars[0].o > 0) {
+  if (bars[0] && typeof bars[0].ts === 'number' && isFinite(bars[0].ts) && bars[0].ts > today00Utc && isFinite(bars[0].o) && bars[0].o > 0) {
     return bars[0].o;
   }
   return 0;
@@ -1399,8 +1416,12 @@ function evaluateLivePoiFromStateV19_(state, livePrice, cfg) {
   }
 
   const dir = state.dir;
+  const invLvlNum = Number(state.invLvl);
+  if (!(isFinite(invLvlNum) && invLvlNum > 0)) {
+    return { status: 'NO_DATA', dir: dir, reason: 'Некорректный уровень инвалидации в кэше', chain: state.chain, eff: state.eff || 0, invLvl: null };
+  }
   if (state.st === 'WAIT_BOS') {
-    const freshInv = state.invLvl;
+    const freshInv = invLvlNum;
     if ((dir === 'LONG' && livePrice <= freshInv) || (dir === 'SHORT' && livePrice >= freshInv)) {
       return { status: 'BROKEN', dir: dir, reason: 'Цена пробила свежую инвалидацию ' + fmtPriceV19_(freshInv), chain: state.chain, eff: state.eff, invLvl: freshInv };
     }
@@ -1425,7 +1446,7 @@ function evaluateLivePoiFromStateV19_(state, livePrice, cfg) {
     };
   }
 
-  const invLvl = state.invLvl;
+  const invLvl = invLvlNum;
   if ((dir === 'LONG' && livePrice <= invLvl) || (dir === 'SHORT' && livePrice >= invLvl)) {
     return { status: 'BROKEN', dir: dir, reason: 'Цена пробила инвалидацию ' + fmtPriceV19_(invLvl), chain: state.chain, eff: state.eff, invLvl: invLvl };
   }
@@ -3123,11 +3144,21 @@ function resolveD1BiasForPriceV19_(d1Info, livePrice) {
   const hi = Number(d1Info.boxHi);
   const atr = Number(d1Info.atr || 0);
   if (d1Info.rangeCondMet && isFinite(lp) && lp > 0 && isFinite(lo) && isFinite(hi) && hi > lo) {
-    const priceInBox = (lp >= lo - 0.3 * atr && lp <= hi + 0.3 * atr);
-    const biasDir = (d1Info.biasDir === 'LONG' || d1Info.biasDir === 'SHORT') ? d1Info.biasDir : d1Info.dir;
+    const aboveBox = (lp > hi + 0.3 * atr);
+    const belowBox = (lp < lo - 0.3 * atr);
+    const priceInBox = !aboveBox && !belowBox;
+    const rawBias = (d1Info.biasDir === 'LONG' || d1Info.biasDir === 'SHORT') ? d1Info.biasDir : 'NONE';
+    let resolvedDir = 'RANGE';
+    if (!priceInBox) {
+      if ((aboveBox && rawBias === 'SHORT') || (belowBox && rawBias === 'LONG')) {
+        resolvedDir = 'NONE';
+      } else {
+        resolvedDir = rawBias;
+      }
+    }
     return Object.assign({}, d1Info, {
       isRange: priceInBox,
-      dir: priceInBox ? 'RANGE' : biasDir,
+      dir: resolvedDir,
       priceInBox: priceInBox
     });
   }
@@ -3139,7 +3170,7 @@ function resolveD1BiasForPriceV19_(d1Info, livePrice) {
  * (например, 4H LONG-отскок внутри 1D SHORT). При 1D боковике или нехватке данных (NONE) — false.
  */
 function isCounterTrend1dV19_(dir4h, d1Info) {
-  if (!dir4h || !d1Info || d1Info.isRange) return false;
+  if ((dir4h !== 'LONG' && dir4h !== 'SHORT') || !d1Info || d1Info.isRange) return false;
   return (d1Info.dir === 'LONG' || d1Info.dir === 'SHORT') && d1Info.dir !== dir4h;
 }
 
@@ -3177,7 +3208,8 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
   }
 
   const n = bars.length;
-  const lastClose = bars[n - 1].c;
+  const lastBar = bars[n - 1];
+  const lastClose = (lastBar && isFinite(Number(lastBar.c))) ? Number(lastBar.c) : NaN;
   const rawLp = Number(livePrice);
   const lp = (isFinite(rawLp) && rawLp > 0) ? rawLp : lastClose;
   if (!(isFinite(lp) && lp > 0)) {
@@ -4402,8 +4434,9 @@ function buildListingEmailPayloadV19_(listInfo, nowStr, sheetUrl) {
 function notifyNewPoiEmailV19_(ss, cfg, longPoi, shortPoi, nowStr, btcCtxText) {
   try {
     const validCustom = (cfg && cfg.emailTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(cfg.emailTo).trim())) ? String(cfg.emailTo).trim() : '';
-    const recipient = validCustom || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
-    if (!recipient || MailApp.getRemainingDailyQuota() <= 0) return;
+    const owner = (ss && typeof ss.getOwner === 'function') ? ss.getOwner() : null;
+    const recipient = validCustom || Session.getEffectiveUser().getEmail() || (owner ? owner.getEmail() : '');
+    if (!recipient) return;
 
     const props = PropertiesService.getScriptProperties();
     const today = nowStr.slice(0, 10);
@@ -4413,15 +4446,18 @@ function notifyNewPoiEmailV19_(ss, cfg, longPoi, shortPoi, nowStr, btcCtxText) {
 
     const fresh = [];
     const newKeys = [];
+    const seen = {};
     longPoi.concat(shortPoi).forEach(x => {
       const k = x.dir + '|' + x.sym + '|' + fmtPriceV19_(x.invLvl);
-      if (!sent[k]) {
+      if (!sent[k] && !seen[k]) {
+        seen[k] = 1;
         fresh.push(x);
         newKeys.push(k);
       }
     });
     const payload = buildPoiEmailPayloadV19_(fresh, nowStr, btcCtxText, ss.getUrl());
     if (!payload) return;
+    if (MailApp.getRemainingDailyQuota() <= 0) return;
 
     MailApp.sendEmail({ to: recipient, subject: payload.subject, body: payload.body });
 
@@ -4447,11 +4483,12 @@ function notifyListingDelistingEmailV19_(ss, cfg, listInfo, nowStr) {
     const payload = buildListingEmailPayloadV19_(listInfo, nowStr, ss.getUrl());
     if (!payload) return;
     const validCustom = (cfg && cfg.emailTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(cfg.emailTo).trim())) ? String(cfg.emailTo).trim() : '';
-    const recipient = validCustom || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail();
+    const owner = (ss && typeof ss.getOwner === 'function') ? ss.getOwner() : null;
+    const recipient = validCustom || Session.getEffectiveUser().getEmail() || (owner ? owner.getEmail() : '');
     if (!recipient || MailApp.getRemainingDailyQuota() <= 0) return;
 
     const props = PropertiesService.getScriptProperties();
-    const rawSig = 'L:' + (listInfo.listed || []).join(',') + '|D:' + (listInfo.delisted || []).join(',');
+    const rawSig = 'L:' + (listInfo.listed || []).slice().sort().join(',') + '|D:' + (listInfo.delisted || []).slice().sort().join(',');
     const digestBytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, rawSig);
     const sig = digestBytes.map(b => ('0' + ((b + 256) % 256).toString(16)).slice(-2)).join('');
     if (props.getProperty('LAST_LIST_EMAIL_SIG_V19') === sig) return;
@@ -5614,6 +5651,10 @@ function refreshLiveMarketMenuV195() {
   try {
     ss.toast('Обновляю все OPEN пары Bitunix + трекер листинга/делистинга + объём 7 бирж...', '📡 РЫНОК LIVE', 6);
     const bx = fetchBitunixTickersV19_();
+    if (!bx || !Array.isArray(bx.tickers) || !bx.tickers.length) {
+      ss.toast('Bitunix /tickers вернул 0 строк — прежние данные сохранены.', '⚠️ РЫНОК LIVE', 6);
+      return;
+    }
     const today00Utc = Math.floor(Date.now() / 86400000) * 86400000;
     const utcRefMap = cacheGetChunkedV19_('UTC_DAY_REF_V19_' + today00Utc + '_') || {};
     bx.tickers.forEach(t => {
@@ -5768,7 +5809,10 @@ function onEditV195(e) {
     if (!hitsRow2 || (!hitsB2 && !hitsD2)) return;
 
     const lock = LockService.getScriptLock();
-    if (!lock.tryLock(10000)) return;
+    if (!lock.tryLock(10000)) {
+      try { sh.getParent().toast('Сканер сейчас занят — повтори выбор через 15 секунд.', '⏳ ПРОВЕРКА ВХОДА', 5); } catch (te) {}
+      return;
+    }
     try {
       const ss = sh.getParent();
       ensureManualTabV19_(ss, false);
@@ -6734,7 +6778,6 @@ function clearPendingHistoryV19_(props, baseKey) {
 
 function savePendingHistoryV19_(props, baseKey, records) {
   if (!props || !Array.isArray(records) || !records.length) return false;
-  clearPendingHistoryV19_(props, baseKey);
   const chunks = [];
   let cur = [];
   for (let i = 0; i < records.length; i++) {
@@ -6747,10 +6790,18 @@ function savePendingHistoryV19_(props, baseKey, records) {
     }
   }
   if (cur.length) chunks.push(cur);
+  const maxChunks = Math.min(chunks.length, 21);
   try {
-    for (let c = 0; c < chunks.length && c <= 20; c++) {
+    for (let c = 0; c < maxChunks; c++) {
       const key = (c === 0) ? baseKey : (baseKey + '__' + c);
       props.setProperty(key, JSON.stringify(chunks[c]));
+    }
+    for (let idx = maxChunks; idx <= 20; idx++) {
+      try {
+        const k = baseKey + '__' + idx;
+        if (props.getProperty(k) == null) break;
+        props.deleteProperty(k);
+      } catch (de) { break; }
     }
     return true;
   } catch (se) {

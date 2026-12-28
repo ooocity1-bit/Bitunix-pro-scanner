@@ -22,7 +22,7 @@ const ctx = vm.createContext({ console });
 vm.runInContext(code, ctx);
 
 const cfg = { swingLen: 5, minEff: 0.35, poiFibMin: 50, poiFibMax: 88 };
-const TOTAL = 150;
+const TOTAL = 158;
 let passed = 0;
 function pass(msg, ...rest) {
   passed++;
@@ -4240,6 +4240,212 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert((syncSrc.match(/clearTimeout\(syncTimer\)/g) || []).length >= 2, 'syncTimer обязан очищаться и в withSuccessHandler, и в withFailureHandler');
   assert((syncSrc.match(/if \(reqSeq !== state\.syncReqSeq\) return;/g) || []).length >= 2, 'syncToSheet обязан игнорировать запоздалые ответы после таймаута (reqSeq !== state.syncReqSeq)');
   pass('AUDIT-P2-6: Sidebar.html syncToSheet 60s safety unlock timer & stale-callback guard verified');
+}
+
+// ---------- TEST 151 (CE-P1-1): cachePutChunkedV19_ preserves UTF-16 surrogate pairs (emojis) across 30000 boundary ----------
+{
+  const store151 = {};
+  const origCS = ctx.CacheService;
+  ctx.CacheService = {
+    getScriptCache: () => ({
+      get: (k) => (k in store151 ? store151[k] : null),
+      getAll: (keys) => { const r = {}; keys.forEach(k => { if (k in store151) r[k] = store151[k]; }); return r; },
+      putAll: (map) => { Object.assign(store151, map); },
+      removeAll: (keys) => { keys.forEach(k => delete store151[k]); }
+    })
+  };
+  try {
+    // JSON.stringify({s: ...}) has 6 prefix chars {"s":" -> index 29999 is position 29993 in s
+    const payload = { s: 'a'.repeat(29993) + '🟢🔴🔥' + 'b'.repeat(20) };
+    ctx.cachePutChunkedV19_('EMO_', payload, 300);
+    const c0 = store151['EMO_0'];
+    const lastUnit = c0.charCodeAt(c0.length - 1);
+    assert(!(lastUnit >= 0xD800 && lastUnit <= 0xDBFF), 'CE-P1-1: чанк не должен заканчиваться непарным high surrogate');
+    const restored = ctx.cacheGetChunkedV19_('EMO_');
+    assert.strictEqual(restored.s, payload.s, 'CE-P1-1: эмодзи на границе 30000 обязаны восстанавливаться без порчи');
+  } finally {
+    ctx.CacheService = origCS;
+  }
+  pass('CE-P1-1: cachePutChunkedV19_ UTF-16 surrogate pair boundary safety verified');
+}
+
+// ---------- TEST 152 (CE-P1-2): evaluateLivePoiFromStateV19_ validates invLvl > 0 before BROKEN / distInvPct ----------
+{
+  for (const badInv of [0, null, undefined, NaN, -5]) {
+    const stShort = { st: 'ACTIVE', dir: 'SHORT', invLvl: badInv, impLow: 100, impHigh: 120, eff: 0.45, atr: 2, chain: 'H->L' };
+    const ev = ctx.evaluateLivePoiFromStateV19_(stShort, 110, cfg);
+    assert.strictEqual(ev.status, 'NO_DATA', 'CE-P1-2: невалидный invLvl=' + badInv + ' обязан давать NO_DATA, получено: ' + JSON.stringify(ev));
+    const stWait = { st: 'WAIT_BOS', dir: 'SHORT', invLvl: badInv, eff: 0.45, chain: 'H->L', sw4t: 'H' };
+    const evW = ctx.evaluateLivePoiFromStateV19_(stWait, 110, cfg);
+    assert.strictEqual(evW.status, 'NO_DATA', 'CE-P1-2: WAIT_BOS с невалидным invLvl=' + badInv + ' обязан давать NO_DATA');
+  }
+  pass('CE-P1-2: evaluateLivePoiFromStateV19_ invalid invLvl guard verified');
+}
+
+// ---------- TEST 153 (CE-P1-3): resolveD1BiasForPriceV19_ breakout/NONE consistency & isCounterTrend1dV19_ dir4h guard ----------
+{
+  const boxNone = { rangeCondMet: true, boxLo: 100, boxHi: 120, atr: 5, biasDir: 'NONE', dir: 'RANGE', isRange: true };
+  const outNone = ctx.resolveD1BiasForPriceV19_(boxNone, 130);
+  assert.strictEqual(outNone.isRange, false);
+  assert.strictEqual(outNone.dir, 'NONE', 'CE-P1-3: выход из бокса при biasDir=NONE не должен оставлять dir=RANGE');
+  const boxShort = { rangeCondMet: true, boxLo: 100, boxHi: 120, atr: 5, biasDir: 'SHORT', dir: 'RANGE', isRange: true };
+  const breakUp = ctx.resolveD1BiasForPriceV19_(boxShort, 130);
+  assert.strictEqual(breakUp.dir, 'NONE', 'CE-P1-3: пробой 1D бокса ВВЕРХ при старом biasDir=SHORT не должен блокировать 4H LONG');
+  assert.strictEqual(ctx.isCounterTrend1dV19_('LONG', breakUp), false);
+  const breakDown = ctx.resolveD1BiasForPriceV19_(boxShort, 90);
+  assert.strictEqual(breakDown.dir, 'SHORT', 'CE-P1-3: пробой 1D бокса ВНИЗ по тренду SHORT сохраняет SHORT');
+  assert.strictEqual(ctx.isCounterTrend1dV19_('INVALID', breakDown), false, 'CE-P1-3: невалидный dir4h обязан возвращать false');
+  pass('CE-P1-3: resolveD1BiasForPriceV19_ breakout/NONE consistency & isCounterTrend1dV19_ guard verified');
+}
+
+// ---------- TEST 154 (CE-P1-4 + CE-P2-3): Email in-batch dedup, lazy quota, null owner & sorted listing rawSig ----------
+{
+  const origMail = ctx.MailApp, origSess = ctx.Session, origPS = ctx.PropertiesService, origUtil = ctx.Utilities;
+  const props154 = {};
+  let quotaCalls = 0;
+  const sentEmails = [];
+  ctx.Session = { getEffectiveUser: () => ({ getEmail: () => '' }) };
+  ctx.MailApp = {
+    getRemainingDailyQuota: () => { quotaCalls++; return 50; },
+    sendEmail: (obj) => { sentEmails.push(obj); }
+  };
+  ctx.PropertiesService = {
+    getScriptProperties: () => ({
+      getProperty: (k) => (k in props154 ? props154[k] : null),
+      setProperty: (k, v) => { props154[k] = String(v); },
+      getProperties: () => Object.assign({}, props154),
+      deleteProperty: (k) => { delete props154[k]; }
+    })
+  };
+  ctx.Utilities = {
+    DigestAlgorithm: { SHA_256: 'SHA_256' },
+    computeDigest: (alg, str) => Array.from(Buffer.from(String(str), 'utf8')).slice(0, 16)
+  };
+  try {
+    const fakeSsNoOwner = { getOwner: () => null, getUrl: () => 'https://docs.google.com/test' };
+    const item = { dir: 'LONG', sym: 'ETHUSDT', price: 3000, poiLabel: 'Fib 62%', invLvl: 2800, distInvPct: 6.67, eff: 0.5, totalVol24: 1e8 };
+    // Shared Drive (getOwner=null) без custom email не падает и не дёргает quota
+    ctx.notifyNewPoiEmailV19_(fakeSsNoOwner, { emailTo: '' }, [item], [], '2026-12-28 10:00', 'BTC: LONG');
+    assert.strictEqual(quotaCalls, 0, 'CE-P2-3: при отсутствии recipient не должен вызываться getRemainingDailyQuota');
+    // В одном батче 2 дубля одного ключа -> в письме только 1 упоминание ETHUSDT
+    ctx.notifyNewPoiEmailV19_(fakeSsNoOwner, { emailTo: 'a@b.com' }, [item, item], [], '2026-12-28 10:00', 'BTC: LONG');
+    assert.strictEqual(sentEmails.length, 1);
+    assert.strictEqual((sentEmails[0].body.match(/Fib 62%/g) || []).length, 1, 'CE-P1-4: дубликат внутри одного батча обязан отсекаться');
+    // Повторный вызов без новых пар не дёргает getRemainingDailyQuota
+    const qBefore = quotaCalls;
+    ctx.notifyNewPoiEmailV19_(fakeSsNoOwner, { emailTo: 'a@b.com' }, [item], [], '2026-12-28 10:30', 'BTC: LONG');
+    assert.strictEqual(quotaCalls, qBefore, 'CE-P2-3: при пустом fresh getRemainingDailyQuota не вызывается');
+    // Listing email: разный порядок listed/delisted даёт один и тот же sig -> 1 письмо, не 2
+    ctx.notifyListingDelistingEmailV19_(fakeSsNoOwner, { emailTo: 'a@b.com' }, { changed: true, listed: ['B_USDT', 'A_USDT'], delisted: ['D_USDT', 'C_USDT'] }, '2026-12-28 10:00');
+    ctx.notifyListingDelistingEmailV19_(fakeSsNoOwner, { emailTo: 'a@b.com' }, { changed: true, listed: ['A_USDT', 'B_USDT'], delisted: ['C_USDT', 'D_USDT'] }, '2026-12-28 10:30');
+    assert.strictEqual(sentEmails.length, 2, 'CE-P2-3: перестановка порядка тикеров не должна отправлять дубль письма листинга');
+  } finally {
+    ctx.MailApp = origMail; ctx.Session = origSess; ctx.PropertiesService = origPS; ctx.Utilities = origUtil;
+  }
+  pass('CE-P1-4+CE-P2-3: Email in-batch dedup, lazy quota, Shared Drive owner guard & sorted listing sig verified');
+}
+
+// ---------- TEST 155 (CE-P2-1): Mass-delisting circuit breaker, error badge & post-filter loadFallbackOpenSetV19_ ----------
+{
+  const origPS = ctx.PropertiesService, origCS = ctx.CacheService;
+  const prev250 = Array.from({ length: 250 }, (_, i) => 'SYM' + i + 'USDT');
+  const props155 = { OPEN_USDT_V19_N: '1', OPEN_USDT_V19_0: prev250.join(',') };
+  ctx.CacheService = { getScriptCache: () => ({ get: () => null, getAll: () => ({}) }) };
+  ctx.PropertiesService = {
+    getScriptProperties: () => ({
+      getProperty: (k) => (k in props155 ? props155[k] : null),
+      setProperty: (k, v) => { props155[k] = String(v); },
+      setProperties: (m) => { Object.assign(props155, m); },
+      deleteProperty: (k) => { delete props155[k]; }
+    })
+  };
+  try {
+    // Неполный ответ API (120 из 250 = 52% делистинг) -> circuit breaker сохраняет снимок
+    const partial120 = prev250.slice(0, 120);
+    const resCb = ctx.syncListingDelistingV19_(partial120, '2026-12-28 10:00');
+    assert.strictEqual(resCb.changed, false, 'CE-P2-1: массовый делистинг >=40% обязан блокироваться');
+    assert(resCb.badge.includes('аномальный ответ API'), 'CE-P2-1: ожидался бейдж аномального ответа API: ' + resCb.badge);
+    assert.strictEqual(props155.OPEN_USDT_V19_0.split(',').length, 250, 'CE-P2-1: старый снимок обязан сохраниться');
+    // loadFallbackOpenSetV19_ считает после фильтра isUsdtFuturesSymV19_
+    props155.OPEN_USDT_V19_0 = Array.from({ length: 120 }, (_, i) => 'BAD' + i + 'USDC').join(',');
+    assert.strictEqual(ctx.loadFallbackOpenSetV19_(), null, 'CE-P2-1: 120 не-USDT пар не должны проходить порог >= 100');
+    // Ошибка PropertiesService -> бейдж ошибки, а не OK
+    ctx.PropertiesService = { getScriptProperties: () => { throw new Error('prop err'); } };
+    const resErr = ctx.syncListingDelistingV19_(prev250, '2026-12-28 10:00');
+    assert(resErr.badge.includes('ошибка'), 'CE-P2-1: catch в syncListingDelistingV19_ не должен возвращать OK: ' + resErr.badge);
+  } finally {
+    ctx.PropertiesService = origPS; ctx.CacheService = origCS;
+  }
+  pass('CE-P2-1: Mass-delisting circuit breaker, honest error badge & post-filter fallback openSet verified');
+}
+
+// ---------- TEST 156 (CE-P2-4 + CE-P2-5): readSettingsV19_ locale comma/spaces/whitespace email & stripMultBaseV19_ trim ----------
+{
+  assert.strictEqual(ctx.stripMultBaseV19_(' 1000pepe '), 'PEPE', 'CE-P2-5: stripMultBaseV19_ обязан делать trim');
+  const locSheet = {
+    getRange: (r) => {
+      if (r === 'A1') return { getValue: () => '⚙️ НАСТРОЙКИ (v19.9)' };
+      if (r === 'B4:B12') return { getValues: () => [['6'], ['1 000 000'], ['0,42'], ['52,5'], ['86,5'], ['0'], ['   '], [''], ['500 000']] };
+      return { getValue: () => '' };
+    }
+  };
+  const origCS = ctx.CacheService;
+  ctx.CacheService = { getScriptCache: () => ({ get: () => null, put: () => {} }) };
+  try {
+    const c = ctx.readSettingsV19_({ getSheetByName: () => locSheet });
+    assert.strictEqual(c.swingLen, 6);
+    assert.strictEqual(c.minVol24, 1000000, 'CE-P2-4: пробелы-разделители тысяч обязаны парситься');
+    assert.strictEqual(c.minEff, 0.42, 'CE-P2-4: запятая в 0,42 обязана парситься');
+    assert.strictEqual(c.poiFibMin, 52.5);
+    assert.strictEqual(c.poiFibMax, 86.5);
+    assert.strictEqual(c.emailEnabled, true, 'CE-P2-4: пробелы в emailEnabled должны трактоваться как дефолт true');
+    assert.strictEqual(c.minBitunixVol24, 500000);
+  } finally {
+    ctx.CacheService = origCS;
+  }
+  pass('CE-P2-4+CE-P2-5: readSettingsV19_ locale numbers/whitespace & stripMultBaseV19_ trim verified');
+}
+
+// ---------- TEST 157 (CE-P2-2): savePendingHistoryV19_ atomic write-before-delete preserves old chunks on write failure ----------
+{
+  const store157 = {
+    PENDING_HISTORY_RECS_V19: JSON.stringify([{ sym: 'OLD1USDT' }]),
+    PENDING_HISTORY_RECS_V19__1: JSON.stringify([{ sym: 'OLD2USDT' }])
+  };
+  let failWrite = true;
+  const fakeProps = {
+    getProperty: (k) => (k in store157 ? store157[k] : null),
+    setProperty: (k, v) => { if (failWrite) throw new Error('quota'); store157[k] = String(v); },
+    deleteProperty: (k) => { delete store157[k]; }
+  };
+  const okFail = ctx.savePendingHistoryV19_(fakeProps, 'PENDING_HISTORY_RECS_V19', [{ sym: 'NEWUSDT' }]);
+  assert.strictEqual(okFail, false);
+  assert(store157.PENDING_HISTORY_RECS_V19 && store157.PENDING_HISTORY_RECS_V19__1, 'CE-P2-2: при сбое записи старые pending-чанки не должны удаляться');
+  failWrite = false;
+  const okSucc = ctx.savePendingHistoryV19_(fakeProps, 'PENDING_HISTORY_RECS_V19', [{ sym: 'NEWUSDT' }]);
+  assert.strictEqual(okSucc, true);
+  assert.strictEqual(store157.PENDING_HISTORY_RECS_V19__1, undefined, 'CE-P2-2: после успешной записи меньшего числа чанков хвостовой ключ должен удаляться');
+  pass('CE-P2-2: savePendingHistoryV19_ atomic write-before-delete & stale tail cleanup verified');
+}
+
+// ---------- TEST 158 (CE-P1-5 + CE-P2-5/6): refreshLiveMarketMenuV195 fail-closed, onEditV195 toast, null-bar guards & ARCHITECTURE.md v19.9 ----------
+{
+  // refreshLiveMarketMenuV195 fail-closed on empty tickers
+  const liveMenuSrc = code.slice(code.indexOf('function refreshLiveMarketMenuV195'), code.indexOf('function resetSettingsMenuV195'));
+  assert(liveMenuSrc.includes('!bx.tickers.length'), 'CE-P1-5: refreshLiveMarketMenuV195 обязан защищаться от пустого /tickers');
+  // onEditV195 lock-busy toast
+  const onEditSrc = code.slice(code.indexOf('function onEditV195'), code.indexOf('function toggleWatchlistListV19_'));
+  assert(onEditSrc.includes('Сканер сейчас занят'), 'CE-P2-4: onEditV195 обязан уведомлять пользователя при занятом lock');
+  // extractUtcDayRefFromBarsV19_ ignores null/string ts & analyzeLiquidityTfV19_ handles null last bar
+  const nowMs = Date.UTC(2026, 11, 28, 12, 0, 0);
+  const refNullTs = ctx.extractUtcDayRefFromBarsV19_([{ ts: nowMs - 86400000, o: 100, c: 105 }, { ts: null, o: 1, c: 1 }], nowMs);
+  assert.strictEqual(refNullTs, 105, 'CE-P2-5: b.ts=null не должен прерывать цикл в extractUtcDayRefFromBarsV19_');
+  const badLiq = Array.from({ length: 12 }, (_, i) => (i === 11 ? null : { ts: nowMs + i * 14400000, o: 100, h: 102, l: 98, c: 101 }));
+  assert.strictEqual(ctx.analyzeLiquidityTfV19_(badLiq, NaN, { tf: '4h' }).ok, false, 'CE-P2-5: null в bars[n-1] не должен бросать TypeError');
+  // ARCHITECTURE.md v19.9 sync
+  const archMd = fs.readFileSync(path.join(__dirname, '..', 'docs', 'architecture', 'ARCHITECTURE.md'), 'utf8');
+  assert(archMd.includes('(v19.9)') && archMd.includes('ZL_CONFIG_V199') && archMd.includes('backtest_*.js'), 'CE-P2-6: ARCHITECTURE.md обязан быть синхронизирован с v19.9');
+  pass('CE-P1-5+CE-P2-5/6: refreshLiveMarket fail-closed, onEdit toast, null-bar guards & ARCHITECTURE.md v19.9 verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');

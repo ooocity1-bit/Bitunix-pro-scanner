@@ -2000,7 +2000,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert(code.includes('everyMinutes(30)'), 'R12: должен сохраняться 30-минутный триггер');
 
   // 6) S5-14 / S5-13 / S5-11 / S5-08 / S5-15 статические проверки Sidebar.html
-  assert(sbHtml.includes("if (n >= 1e8) return (n / 1e6).toFixed(0) + 'M';"), 'S5-14: fmtVol в Sidebar.html должен совпадать с Код.js для >= $100M');
+  assert(sbHtml.includes("if (n >= 99950000) return (n / 1e6).toFixed(0) + 'M';"), 'S5-14: fmtVol в Sidebar.html должен совпадать с Код.js для >= $100M');
   assert(sbHtml.includes('refreshInFlight'), 'S5-08: в Sidebar.html должен быть флаг refreshInFlight');
   assert(sbHtml.includes('document.activeElement !== searchEl'), 'S5-11: applyData не должен перехватывать фокус из поиска');
   assert(sbHtml.includes("chgVal > 0 ? 'chg-cell pos' : (chgVal < 0 ? 'chg-cell neg' : 'chg-cell')"), 'S5-13: 0.00% должен быть нейтрального цвета');
@@ -2741,7 +2741,8 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   };
   const mtf1 = ctx.recomputeMtfForLivePriceV19_(mtf0, 107);
   assert.strictEqual(mtf1.liq4h.swept, false, 'LIQ-01: recompute обязан сбрасывать liq4h.swept при lp=107 > sweepExt=101.5');
-  const fmtCrossed = ctx.formatLiquidityCardRowV19_(mtf1.liq1d, '1D');
+  assert.strictEqual(mtf1.liq1d.nearestBsl, null, 'LIQ-02: при перелёте единственного BSL магнита без topBsl recompute обязан сбрасывать nearestBsl в null');
+  const fmtCrossed = ctx.formatLiquidityCardRowV19_(Object.assign({}, mtf0.liq1d, { nearestBsl: { kind: 'PDH', lvl: 102, distPct: -4.67 } }), '1D');
   assert(fmtCrossed.exp.includes('пробит') && !fmtCrossed.exp.includes('+4.7%'), 'LIQ-02: при перелёте магнита не должно быть инверсии знака +4.7%: ' + fmtCrossed.exp);
   pass('LIQ-01+LIQ-02+LIQ-03: 4H sweep livePrice invalidation, recompute parity & crossed-magnet sign fix verified');
 }
@@ -3425,7 +3426,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
     assert.strictEqual(r3.retryAttempted, 0, 'retryAttempted обязан быть 0 для parse-err');
     assert.strictEqual(r3.fetchedOk, 0);
 
-    // 4) При исчерпанном бюджете времени (>= 180с) ретрай пропускается без зависания
+    // 4) При исчерпанном бюджете времени (>= 210с) ретрай пропускается без зависания
     let calls4 = 0;
     ctx.UrlFetchApp = {
       fetchAll: (reqs) => {
@@ -3433,8 +3434,8 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
         return reqs.map(() => mkResp(503, ''));
       }
     };
-    const r4 = ctx.fetch4hKlinesWithRetryV19_([{ sym: 'LATEUSDT' }], nowMs, Date.now() - 190000, cfg, {}, {});
-    assert.strictEqual(calls4, 1, 'При t0 >= 180с ретрай обязан пропускаться');
+    const r4 = ctx.fetch4hKlinesWithRetryV19_([{ sym: 'LATEUSDT' }], nowMs, Date.now() - 215000, cfg, {}, {});
+    assert.strictEqual(calls4, 1, 'При t0 >= 210с ретрай обязан пропускаться');
     assert.strictEqual(r4.retriedOk, 0);
     assert.strictEqual(r4.retryAttempted, 1);
   } finally {
@@ -3445,7 +3446,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   // 5) Регрессия: цикл d1ToFetch в run4hPoiScanV19_ использует локально объявленный d1BatchSize (без ReferenceError: batchSize)
   const scanOnlyBody = code.slice(code.indexOf('function run4hPoiScanV19_'), code.indexOf('function fetch4hKlinesWithRetryV19_'));
   assert(scanOnlyBody.includes('const d1BatchSize = 25;') && !/\bbatchSize\b/.test(scanOnlyBody), 'run4hPoiScanV19_ не должен ссылаться на необъявленный batchSize');
-  pass('v19.8: 1-shot 4H retry (HTTP != 200, fetchAll throw, no parse-err retry, 180s time guard & d1BatchSize) verified');
+  pass('v19.8: 1-shot 4H retry (HTTP != 200, fetchAll throw, no parse-err retry, 210s time guard & d1BatchSize) verified');
 }
 
 // ---------- TEST 112 (v19.9): ZL2C 2-bar closed BOS triggers PATH_A on 4-swing H0->L1->H2->L3; 1-bar close / wick-only SFP does NOT ----------
@@ -3864,6 +3865,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const origPS = ctx.PropertiesService;
   const origRender = ctx.renderHistoryTabV19_;
   const origRead = ctx.readHistoryRecordsV19_;
+  const origReadSafe = ctx.readHistoryRecordsSafeV19_;
   const props = {};
   let a2Val = 'Всего в истории: 1 (🟢 LONG: 1 · 🔴 SHORT: 0 · Месяцев: 1 · Дней: 1) | Обновлено: 2026-12-27 10:00';
   ctx.PropertiesService = {
@@ -3874,6 +3876,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
     })
   };
   ctx.readHistoryRecordsV19_ = () => [{ tsStr: '2026-12-27 09:00', dir: 'LONG', sym: 'BTCUSDT', invPrefix: '80000' }];
+  ctx.readHistoryRecordsSafeV19_ = () => ({ ok: true, records: ctx.readHistoryRecordsV19_() });
   const fakeHistSh = {
     getMaxRows: () => 100,
     getLastRow: () => 10,
@@ -3905,6 +3908,7 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
     ctx.PropertiesService = origPS;
     ctx.renderHistoryTabV19_ = origRender;
     ctx.readHistoryRecordsV19_ = origRead;
+    ctx.readHistoryRecordsSafeV19_ = origReadSafe;
   }
   pass('OTK-05: Durable chunked PENDING_KEY recovery on render throw & A2 timestamp refresh verified');
 }

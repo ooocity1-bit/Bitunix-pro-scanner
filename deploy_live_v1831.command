@@ -38,9 +38,16 @@ echo "🧪 0/2 Прогоняю обязательный тест-гейт (R15)
 node --check "apps_script/Код.js"
 node tests/test_luxalgo_v19.js
 
-if [ "$FORCE_OFFLINE" -eq 0 ] && [ -n "$(git status --porcelain -- apps_script tests)" ]; then
-  echo "❌ Есть незакоммиченные правки в apps_script/ или tests/! Сначала закоммитьте их для соблюдения R13."
-  exit 1
+if [ "$FORCE_OFFLINE" -eq 0 ]; then
+  CUR_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+  if [ "$CUR_BRANCH" != "main" ]; then
+    echo "❌ Текущая ветка '$CUR_BRANCH', а деплой разрешён только из 'main'! Переключитесь: git checkout main"
+    exit 1
+  fi
+  if [ -n "$(git status --porcelain -- apps_script tests)" ]; then
+    echo "❌ Есть незакоммиченные правки в apps_script/ или tests/! Сначала закоммитьте их для соблюдения R13."
+    exit 1
+  fi
 fi
 
 echo "☁️ 1/2 Отправляю актуальный код v19.9 на GitHub (origin/main)..."

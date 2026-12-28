@@ -97,10 +97,10 @@ function doPost() {
 function fmtVolV19_(v) {
   const n = Number(v);
   if (!isFinite(n) || n <= 0) return '—';
-  if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
-  if (n >= 1e8) return '$' + (n / 1e6).toFixed(0) + 'M';
-  if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
-  if (n >= 1e3) return '$' + (n / 1e3).toFixed(0) + 'K';
+  if (n >= 999500000) return '$' + (n / 1e9).toFixed(2) + 'B';
+  if (n >= 99950000) return '$' + (n / 1e6).toFixed(0) + 'M';
+  if (n >= 999500) return '$' + (n / 1e6).toFixed(1) + 'M';
+  if (n >= 999.5) return '$' + (n / 1e3).toFixed(0) + 'K';
   return '$' + Math.round(n);
 }
 
@@ -289,7 +289,7 @@ function cacheGetChunkedV19_(prefix) {
     const metaParts = String(meta).split(':');
     const n = Number(metaParts[0] || 0);
     const expectedLen = (metaParts.length >= 2 && metaParts[1] !== '') ? Number(metaParts[1]) : null;
-    if (!Number.isInteger(n) || n <= 0) return null;
+    if (!Number.isInteger(n) || n <= 0 || n > 100) return null;
     const keys = [];
     for (let i = 0; i < n; i++) keys.push(prefix + i);
     const got = cache.getAll(keys);
@@ -432,8 +432,13 @@ function readSettingsV19_(ss) {
   const num = (x, d) => {
     if (x === null || x === undefined) return d;
     if (typeof x === 'number') return isFinite(x) ? x : d;
-    const s = String(x).replace(/[\s\u00A0]+/g, '').replace(',', '.');
+    let s = String(x).replace(/[\s\u00A0\u202F$%]+/g, '');
     if (!s) return d;
+    if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(s)) {
+      s = s.replace(/,/g, '');
+    } else {
+      s = s.replace(',', '.');
+    }
     const n = Number(s);
     return isFinite(n) ? n : d;
   };
@@ -677,12 +682,15 @@ function syncListingDelistingV19_(openSyms, nowStr) {
     res.changed = (diff.listed.length > 0 || diff.delisted.length > 0);
 
     if (res.changed) {
-      saveSnapshot(openSyms);
+      const safeNow = String(nowStr || '');
+      const tsPart = safeNow.length >= 16 ? safeNow.slice(5, 16) : (safeNow || 'n/a');
       const fmtList = (arr) => arr.length ? (arr.slice(0, 4).join(', ') + (arr.length > 4 ? ' +' + (arr.length - 4) : '')) : '';
       const parts = [];
       if (diff.listed.length) parts.push('Листинг +' + diff.listed.length + ' (' + fmtList(diff.listed) + ')');
       if (diff.delisted.length) parts.push('Делистинг -' + diff.delisted.length + ' (' + fmtList(diff.delisted) + ')');
-      res.badge = parts.join(' · ') + ' [' + nowStr.slice(5, 16) + ']';
+      const badge = parts.join(' · ') + ' [' + tsPart + ']';
+      saveSnapshot(openSyms);
+      res.badge = badge;
       props.setProperty('LAST_LIST_CHG_USDT_V19', res.badge);
     } else {
       const lastChg = props.getProperty('LAST_LIST_CHG_USDT_V19') || '';
@@ -795,7 +803,7 @@ function fetchBitunixTickersV19_() {
 // ===================== ЯДРО v19.7: 4H LUXALGO (5 СВИНГОВ) + ANTI-CHOP + POI =====================
 function parseClosedBarsV19_(jsonText, tfMin, nowMs) {
   const j = (typeof jsonText === 'string') ? JSON.parse(jsonText) : jsonText;
-  const badCode = j && j.code !== undefined && (j.code === null || String(j.code).trim() === '' || Number(j.code) !== 0);
+  const badCode = j && j.code !== undefined && (j.code === null || typeof j.code === 'boolean' || String(j.code).trim() === '' || Number(j.code) !== 0);
   if (!j || badCode || !Array.isArray(j.data)) {
     throw new Error('Bitunix kline API error: ' + (j && j.code !== undefined ? String(j.code) : 'invalid data'));
   }
@@ -848,22 +856,32 @@ function parse4hClosedBarsV19_(jsonText, nowMs) {
  */
 function extractUtcDayRefFromBarsV19_(bars, nowMs) {
   if (!bars || !bars.length) return 0;
-  const now = (typeof nowMs === 'number' && isFinite(nowMs) && nowMs > 0) ? nowMs : Date.now();
+  const nowNum = Number(nowMs);
+  const now = (nowMs !== null && nowMs !== undefined && typeof nowMs !== 'boolean' && String(nowMs).trim() !== '' && isFinite(nowNum) && nowNum > 0) ? nowNum : Date.now();
   const today00Utc = Math.floor(now / 86400000) * 86400000;
-  for (let i = bars.length - 1; i >= 0; i--) {
+  let bestPrevTs = -Infinity, bestPrevClose = 0;
+  let exactTodayOpen = 0;
+  let earliestTodayTs = Infinity, earliestTodayOpen = 0;
+  for (let i = 0; i < bars.length; i++) {
     const b = bars[i];
-    if (b && typeof b.ts === 'number' && isFinite(b.ts) && b.ts < today00Utc) {
-      if ((today00Utc - b.ts) <= 7 * 86400000 && isFinite(b.c) && b.c > 0) return b.c;
-      break;
+    if (!b || typeof b.ts !== 'number' || !isFinite(b.ts)) continue;
+    if (b.ts < today00Utc) {
+      if (b.ts > bestPrevTs && isFinite(b.c) && b.c > 0) {
+        bestPrevTs = b.ts;
+        bestPrevClose = b.c;
+      }
+    } else if (b.ts === today00Utc) {
+      if (isFinite(b.o) && b.o > 0) exactTodayOpen = b.o;
+    } else if (b.ts > today00Utc) {
+      if (b.ts < earliestTodayTs && isFinite(b.o) && b.o > 0) {
+        earliestTodayTs = b.ts;
+        earliestTodayOpen = b.o;
+      }
     }
   }
-  for (let i = 0; i < bars.length; i++) {
-    if (bars[i] && bars[i].ts === today00Utc && isFinite(bars[i].o) && bars[i].o > 0) return bars[i].o;
-  }
-  // S1-05: новый листинг текущего UTC-дня (первая свеча открылась после 00:00 UTC)
-  if (bars[0] && typeof bars[0].ts === 'number' && isFinite(bars[0].ts) && bars[0].ts > today00Utc && isFinite(bars[0].o) && bars[0].o > 0) {
-    return bars[0].o;
-  }
+  if (bestPrevClose > 0 && (today00Utc - bestPrevTs) <= 7 * 86400000) return bestPrevClose;
+  if (exactTodayOpen > 0) return exactTodayOpen;
+  if (earliestTodayOpen > 0) return earliestTodayOpen;
   return 0;
 }
 
@@ -1611,7 +1629,7 @@ function checkDisplacementAndFvgV19_(bars, breakIdx, dir, atr) {
     return { hasDisp: false, hasFvg: false };
   }
   const from = Math.max(2, breakIdx - 2);
-  const to = Math.min(bars.length - 1, breakIdx + 1);
+  const to = Math.min(bars.length - 1, breakIdx);
   let hasDisp = false;
   let hasFvg = false;
   let sumBody = 0;
@@ -1976,7 +1994,8 @@ function runStrictBosCheckV19_(bars, strictSwings, atr, opts) {
   for (let s = 0; s < strictSwings.length - 1; s++) {
     const piv = strictSwings[s];
     const nextPiv = strictSwings[s + 1];
-    const cIdx = Math.min(n - 1, nextPiv.i + right);
+    const cIdx = nextPiv.i + right;
+    if (cIdx >= n) continue;
     if (!swByConfirm[cIdx]) swByConfirm[cIdx] = [];
     swByConfirm[cIdx].push(piv);
   }
@@ -2282,12 +2301,13 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
   const impLow = hasStrongWeak ? Math.min(Number(sw.strongLvl), Number(sw.weakLvl)) : sw.trailBot;
   const impHigh = hasStrongWeak ? Math.max(Number(sw.strongLvl), Number(sw.weakLvl)) : sw.trailTop;
   const impRange = impHigh - impLow;
-  const retracePct = (impRange > 0)
-    ? Math.round((biasDir === 'LONG') ? (((impHigh - lp) / impRange) * 100) : (((lp - impLow) / impRange) * 100))
+  const rawRetracePct = (impRange > 0)
+    ? ((biasDir === 'LONG') ? (((impHigh - lp) / impRange) * 100) : (((lp - impLow) / impRange) * 100))
     : 0;
+  const retracePct = Math.round(rawRetracePct);
   const zone = rng.isRange
     ? (rng.rangePosPct >= 75 ? 'Верх боковика (RH)' : (rng.rangePosPct <= 25 ? 'Низ боковика (RL)' : 'Середина боковика (EQ)'))
-    : ((biasDir === 'LONG') ? (retracePct >= 50 ? 'Discount' : 'Premium') : (retracePct >= 50 ? 'Premium' : 'Discount'));
+    : ((biasDir === 'LONG') ? (rawRetracePct >= 50 ? 'Discount' : 'Premium') : (rawRetracePct >= 50 ? 'Premium' : 'Discount'));
 
   let rawOb = null;
   if (sw.strongIdx >= 0) {
@@ -2372,7 +2392,7 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
   }
 
   const notInvalidated = (sw.strongLvl == null) || (biasDir === 'LONG' ? lp > sw.strongLvl : lp < sw.strongLvl);
-  const inOte = (!rng.isRange) && notInvalidated && (lp > impLow && lp < impHigh && retracePct >= fibMin && retracePct <= fibMax);
+  const inOte = (!rng.isRange) && notInvalidated && (lp > impLow && lp < impHigh && rawRetracePct >= fibMin && rawRetracePct <= fibMax);
   const hitOb = (!rng.isRange) && ob ? (notInvalidated && lp >= ob.lo - 0.15 * atr && lp <= ob.hi + 0.15 * atr) : false;
   let hitFvg = false;
   let matchedFvg = null;
@@ -2390,7 +2410,7 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
     }
   }
   const fvg = matchedFvg || bestFvg;
-  const inPoi = (!rng.isRange) && notInvalidated && (inOte || (retracePct >= 45 && retracePct <= 92 && (hitOb || hitFvg)));
+  const inPoi = (!rng.isRange) && notInvalidated && (inOte || (rawRetracePct >= 45 && rawRetracePct <= 92 && (hitOb || hitFvg)));
 
   const freshBosMax = (opts.freshBosBars != null) ? opts.freshBosBars : 2;
   let isFreshBos = false;
@@ -2495,7 +2515,7 @@ function analyzeSmcTfV19_(bars, livePrice, opts) {
 function parseZoneRangeV19_(str) {
   if (!str || typeof str !== 'string') return null;
   const cleaned = str.replace(/^[A-Za-zА-Яа-я0-9 ]+:\s*/, '').trim();
-  const m = cleaned.match(/([0-9]+(?:\.[0-9]+)?)\s*[–—-]\s*([0-9]+(?:\.[0-9]+)?)/);
+  const m = cleaned.match(/([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\s*[–—-]\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/);
   if (!m) return null;
   const a = Number(m[1]), b = Number(m[2]);
   if (!(isFinite(a) && isFinite(b) && a > 0 && b > 0)) return null;
@@ -2682,7 +2702,7 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
   const d1IsRange = Boolean(d1.isRange);
   const w1TrendDir = (w1.dir === 'LONG' || w1.dir === 'SHORT') ? w1.dir : 'NONE';
   const htfDir = d1IsRange ? 'RANGE' : ((d1.dir !== 'NONE') ? d1.dir : w1TrendDir);
-  let inHtfPoi = (!d1IsRange) && Boolean(d1.inPoi || h4.inPoi);
+  let inHtfPoi = (!d1IsRange && htfDir !== 'NONE') && Boolean(d1.inPoi || (h4.inPoi && h4.dir === htfDir));
   const qTag = (r) => (r.hasDisp && r.hasFvg) ? ' · 🔥 Disp+FVG' : (r.hasDisp ? ' · Disp (без FVG)' : (r.hasFvg ? ' · FVG (без Disp)' : ' · ⚠️ слабый слом'));
 
   w1.roleTone = '';
@@ -2830,7 +2850,9 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
     masterBg = '#FEF3C7'; masterFc = '#92400E';
   } else {
     masterCode = 'MIXED';
-    masterBadge = '⏳ 1D ' + d1.dir + ' / 4H ' + h4.dir + ' — ПЕРЕХОДНАЯ ФАЗА';
+    const d1MixLbl = (d1.dir !== 'NONE') ? ('1D ' + d1.dir) : ((w1TrendDir !== 'NONE') ? ('1W ' + w1TrendDir + ' (1D нет)') : '1D нет');
+    const h4MixLbl = h4.isRange ? '4H БОКОВИК' : ('4H ' + h4.dir);
+    masterBadge = '⏳ ' + d1MixLbl + ' / ' + h4MixLbl + ' — ПЕРЕХОДНАЯ ФАЗА';
     masterBg = '#FEF3C7'; masterFc = '#92400E';
   }
 
@@ -2844,7 +2866,7 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
     : '';
 
   // Понятные подписи на простом русском языке + запас хода против старшего тренда до HTF POI
-  const dirWordRu = (d) => d === 'LONG' ? 'вверх' : (d === 'SHORT' ? 'вниз' : 'вбок');
+  const dirWordRu = (d) => d === 'LONG' ? 'вверх' : (d === 'SHORT' ? 'вниз' : 'без тренда');
   const roomW1 = computeCounterTrendRoomV19_(w1, livePrice);
   const roomD1 = computeCounterTrendRoomV19_(d1, livePrice);
   const roomH4 = computeCounterTrendRoomV19_(h4, livePrice);
@@ -2946,6 +2968,8 @@ function populateMtfRolesAndRoomV19_(byTf, livePrice, labelSym) {
   let masterHuman = '⚪ Нет чёткого тренда';
   if (d1IsRange) {
     masterHuman = '📦 ' + sym + ': Дневной боковик (' + d1.rangePosPct + '% от низа)' + ((roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : '');
+  } else if (htfDir === 'NONE') {
+    masterHuman = '⚪ Нет чёткого старшего тренда';
   } else if (h4FakeBos) {
     masterHuman = '⚠️ 4H откатывает против дневного тренда (' + d1.dir + ')' + ((roomD1 && roomD1.shortText) ? (' · ' + roomD1.shortText) : '') + (d1VsW1 ? ' · ⚠️ 1D≠1W' : '');
   } else if (inHtfPoi && ltfStatus === 'ACTIVE_CONFIRMED') {
@@ -3119,7 +3143,7 @@ function analyze1dBiasForScanV19_(bars1d, livePrice) {
   const boxHi = (d1.boxHi != null) ? d1.boxHi : null;
   const rangeScore = d1.rangeScore || 0;
   const boxAge = d1.boxAge || 0;
-  const rangeCondMet = Boolean(boxLo != null && boxHi != null && boxHi > boxLo && rangeScore >= 3 && boxAge >= 10);
+  const rangeCondMet = Boolean(d1.rangeCondMet);
   return {
     dir: d1.dir,
     isRange: Boolean(d1.isRange),
@@ -3258,7 +3282,8 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
         let brokenBetween = false;
         for (let m = a.i + 1; m < b.i; m++) {
           const betweenShoulders = (m >= a.i + pivotLR && m <= b.i - pivotLR);
-          if (bars[m].h > refLvl || (betweenShoulders && bars[m].h > minPivot)) { brokenBetween = true; break; }
+          const bh = Number(bars[m] && bars[m].h);
+          if (!isFinite(bh) || bh > refLvl || (betweenShoulders && bh > minPivot)) { brokenBetween = true; break; }
         }
         if (!brokenBetween) {
           pools.push({ side: 'BSL', kind: 'EQH', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
@@ -3276,7 +3301,8 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
         let brokenBetween = false;
         for (let m = a.i + 1; m < b.i; m++) {
           const betweenShoulders = (m >= a.i + pivotLR && m <= b.i - pivotLR);
-          if (bars[m].l < refLvl || (betweenShoulders && bars[m].l < maxPivot)) { brokenBetween = true; break; }
+          const bl = Number(bars[m] && bars[m].l);
+          if (!isFinite(bl) || bl < refLvl || (betweenShoulders && bl < maxPivot)) { brokenBetween = true; break; }
         }
         if (!brokenBetween) {
           pools.push({ side: 'SSL', kind: 'EQL', lvl: refLvl, confirmIdx: b.i + pivotLR, priority: 3 });
@@ -3446,8 +3472,9 @@ function analyzeLiquidityTfV19_(bars, livePrice, opts) {
         const safeAnchor = (isFinite(anchorLvl) && anchorLvl > 0) ? anchorLvl : 1e-12;
         const dedupeTol = Math.min(0.003, Math.max(0.0015, (0.08 * safeAtr) / safeAnchor));
         if (Math.abs(anchorLvl - cur.lvl) / safeAnchor <= dedupeTol) {
-          if (cur.priority > out[j].priority && out[j].distPct > LIQ_CFG_V19.hitDistPct) {
+          if (cur.priority > out[j].priority) {
             out[j] = cur;
+            anchors[j] = cur.lvl;
           }
           merged = true;
           break;
@@ -3730,25 +3757,27 @@ function renderBtcTabV19_(ss, btcItem, btcRes, btcMtf, cfg, nowStr, sec) {
   }
 
   // Компактный блок 4H (5 свингов) для сверки с воронками альткоинов
+  const bRes = (btcRes && typeof btcRes === 'object') ? btcRes : { status: 'NO_DATA', reason: 'Нет данных 4H BTCUSDT' };
+  const bEffNum = Number(bRes.eff);
   let luxBadge = '⚪ Боковик / нет 5 свингов';
-  if (btcRes.status === 'IN_POI') luxBadge = (btcRes.dir === 'LONG' ? '🟢 В зоне отката (4H LONG)' : '🔴 В зоне отката (4H SHORT)');
-  else if (btcRes.status === 'STRUCT_WAIT_POI') luxBadge = '⏳ 4H ' + btcRes.dir + ' — ждём откат (' + btcRes.retracePct + '%)';
-  else if (btcRes.status === 'STRUCT_WAIT_BOS') luxBadge = '⏳ 4H ' + btcRes.dir + ' — ждём новый пробой (BOS)';
-  else if (btcRes.status === 'BROKEN') luxBadge = '❌ Слом 4H структуры';
+  if (bRes.status === 'IN_POI') luxBadge = (bRes.dir === 'LONG' ? '🟢 В зоне отката (4H LONG)' : '🔴 В зоне отката (4H SHORT)');
+  else if (bRes.status === 'STRUCT_WAIT_POI') luxBadge = '⏳ 4H ' + bRes.dir + ' — ждём откат (' + bRes.retracePct + '%)';
+  else if (bRes.status === 'STRUCT_WAIT_BOS') luxBadge = '⏳ 4H ' + bRes.dir + ' — ждём новый пробой (BOS)';
+  else if (bRes.status === 'BROKEN') luxBadge = '❌ Слом 4H структуры';
 
   rows.push(['🔎 СВЕРКА С 4H ВОРОНКОЙ (5 СВИНГОВ + ЗОНЫ ОТКАТА)', '', '', '', '', '', '']);
   rows.push([
-    'Статус 4H', luxBadge, 'Пояснение', btcRes.reason || '—',
-    'Уровень слома 4H', btcRes.invLvl ? (fmtPriceV19_(btcRes.invLvl) + ' (до слома ' + Number(btcRes.distInvPct || 0).toFixed(2) + '%)') : '—',
-    'Чистота: ' + (btcRes.eff ? btcRes.eff.toFixed(2) : '—') + ' (≥' + cfg.minEff + ')'
+    'Статус 4H', luxBadge, 'Пояснение', bRes.reason || '—',
+    'Уровень слома 4H', bRes.invLvl ? (fmtPriceV19_(bRes.invLvl) + ' (до слома ' + Number(bRes.distInvPct || 0).toFixed(2) + '%)') : '—',
+    'Чистота: ' + (isFinite(bEffNum) && bEffNum > 0 ? bEffNum.toFixed(2) : '—') + ' (≥' + cfg.minEff + ')'
   ]);
-  const btcOteDist = fmtZoneWithDistV19_(btcRes.oteZoneStr, price, btcRes.hitOte);
-  const btcObDist = fmtZoneWithDistV19_(btcRes.obZoneStr, price, btcRes.hitOb);
-  const btcFvgDist = fmtZoneWithDistV19_(btcRes.fvgZoneStr, price, btcRes.hitFvg);
+  const btcOteDist = fmtZoneWithDistV19_(bRes.oteZoneStr, price, bRes.hitOte);
+  const btcObDist = fmtZoneWithDistV19_(bRes.obZoneStr, price, bRes.hitOb);
+  const btcFvgDist = fmtZoneWithDistV19_(bRes.fvgZoneStr, price, bRes.hitFvg);
   rows.push([
-    'Зона отката Fib', (btcRes.oteZoneStr || '—') + (btcOteDist ? (' (' + btcOteDist + ')') : ''),
-    '4H OB', (btcRes.obZoneStr || 'Нет') + (btcObDist ? (' (' + btcObDist + ')') : ''),
-    '4H FVG', (btcRes.fvgZoneStr || 'Нет') + (btcFvgDist ? (' (' + btcFvgDist + ')') : ''),
+    'Зона отката Fib', (bRes.oteZoneStr || '—') + (btcOteDist ? (' (' + btcOteDist + ')') : ''),
+    '4H OB', (bRes.obZoneStr || 'Нет') + (btcObDist ? (' (' + btcObDist + ')') : ''),
+    '4H FVG', (bRes.fvgZoneStr || 'Нет') + (btcFvgDist ? (' (' + btcFvgDist + ')') : ''),
     'Fib ' + cfg.poiFibMin + '–' + cfg.poiFibMax + '% (+OB/FVG 45–92%)'
   ]);
   const l1d = formatLiquidityCardRowV19_(mtf.liq1d, '1D');
@@ -3952,7 +3981,7 @@ function renderPoiTabV19_(ss, tabName, isLong, items, metaText, minEff) {
     rf[11] = '#334155';
     bgs.push(rb);
     fcs.push(rf);
-    links.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + it.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + it.sym).build()]);
+    links.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + it.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + encodeURIComponent(it.sym)).build()]);
   }
 
   rng.setBackgrounds(bgs).setFontColors(fcs);
@@ -4177,6 +4206,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
   rawPassed.forEach(entry => {
     const item = entry.item;
     const res = entry.res;
+    if (!d1BiasMap[item.sym]) return;
     const d1Info = resolveD1BiasForPriceV19_(d1BiasMap[item.sym], item.price);
     if (isCounterTrend1dV19_(res.dir, d1Info)) {
       if (res.dir === 'LONG') longCounter1d++;
@@ -4226,7 +4256,7 @@ function run4hPoiScanV19_(ss, forceStyleLive, forceExt, forceKlines) {
     return { aborted: true, error: 'Bitunix /kline недоступен (0/' + liveInfo.count + ') — прежние списки сохранены', longCount: 0, shortCount: 0, scanned: 0, liveCount: liveInfo.count, listed: listInfo.listed.length, delisted: listInfo.delisted.length, sec: abortSec };
   }
   const partialH4 = Boolean(h4TimedOut || (scanList.length > 0 && scannedOk < Math.ceil(scanList.length * 0.90)));
-  const partialD1 = Boolean(d1TimedOut && d1MissingCount > 0);
+  const partialD1 = Boolean((d1TimedOut && d1MissingCount > 0) || (rawPassed.length > 0 && d1MissingCount > Math.max(1, Math.floor(rawPassed.length * 0.10))));
   if (partialH4 || partialD1) {
     flushListingEmailOnce();
     const abortSec = ((Date.now() - t0) / 1000).toFixed(1);
@@ -4297,12 +4327,12 @@ function fetch4hKlinesWithRetryV19_(toFetch, nowMs, t0, cfg, cachedStates, utcRe
   const processResponse = (item, resp) => {
     try {
       const bars = parse4hClosedBarsV19_(resp.getContentText(), nowMs);
+      const st = extract4hStructureStateV19_(bars, cfg);
       const utcRef = extractUtcDayRefFromBarsV19_(bars, nowMs);
       if (utcRef > 0) {
         utcRefMap[item.sym] = utcRef;
         utcRefUpdated = true;
       }
-      const st = extract4hStructureStateV19_(bars, cfg);
       if (item.sym !== 'BTCUSDT' && st.st !== 'ACTIVE' && st.st !== 'WAIT_BOS') {
         const slim = { st: st.st, utcChecked: 1 };
         if (st.reason) slim.reason = st.reason;
@@ -4362,7 +4392,7 @@ function fetch4hKlinesWithRetryV19_(toFetch, nowMs, t0, cfg, cachedStates, utcRe
   }
 
   // 1-кратный ретрай только для транзиентно упавших 4H-запросов при наличии запаса времени (< 180с)
-  if (!h4TimedOut && retryItems.length > 0 && (Date.now() - t0 < 180000)) {
+  if (!h4TimedOut && retryItems.length > 0 && (Date.now() - t0 < 210000)) {
     Utilities.sleep(400);
     const retryBatchSize = 10;
     for (let i = 0; i < retryItems.length; i += retryBatchSize) {
@@ -4611,9 +4641,10 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
       copy.nearestBsl = copy.topBsl.length ? copy.topBsl[0] : null;
       if (isFinite(Number(liq.untouchedBslCount))) copy.untouchedBslCount = Math.max(copy.topBsl.length, Number(liq.untouchedBslCount) - droppedBsl);
     } else if (liq.nearestBsl && isFinite(Number(liq.nearestBsl.lvl)) && Number(liq.nearestBsl.lvl) > 0) {
-      copy.nearestBsl = Object.assign({}, liq.nearestBsl, {
-        distPct: Number((((Number(liq.nearestBsl.lvl) - lp) / lp) * 100).toFixed(2))
-      });
+      const bLvl = Number(liq.nearestBsl.lvl);
+      copy.nearestBsl = (bLvl >= lp) ? Object.assign({}, liq.nearestBsl, {
+        distPct: Number((((bLvl - lp) / lp) * 100).toFixed(2))
+      }) : null;
     }
     if (Array.isArray(liq.topSsl) && liq.topSsl.length) {
       const validSsl = liq.topSsl.filter(p => p && isFinite(Number(p.lvl)) && Number(p.lvl) <= lp);
@@ -4622,9 +4653,10 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
       copy.nearestSsl = copy.topSsl.length ? copy.topSsl[0] : null;
       if (isFinite(Number(liq.untouchedSslCount))) copy.untouchedSslCount = Math.max(copy.topSsl.length, Number(liq.untouchedSslCount) - droppedSsl);
     } else if (liq.nearestSsl && isFinite(Number(liq.nearestSsl.lvl)) && Number(liq.nearestSsl.lvl) > 0) {
-      copy.nearestSsl = Object.assign({}, liq.nearestSsl, {
-        distPct: Number((((lp - Number(liq.nearestSsl.lvl)) / lp) * 100).toFixed(2))
-      });
+      const sLvl = Number(liq.nearestSsl.lvl);
+      copy.nearestSsl = (sLvl <= lp) ? Object.assign({}, liq.nearestSsl, {
+        distPct: Number((((lp - sLvl) / lp) * 100).toFixed(2))
+      }) : null;
     }
     return copy;
   };
@@ -4709,12 +4741,13 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
       const impHigh = Math.max(Number(rc.strongLvl), Number(rc.weakLvl));
       const impRange = impHigh - impLow;
       if (isFinite(impRange) && impRange > 0) {
-        rc.retracePct = Math.round((rc.biasDir === 'LONG') ? (((impHigh - lp) / impRange) * 100) : (((lp - impLow) / impRange) * 100));
-        rc.zone = (rc.biasDir === 'LONG') ? (rc.retracePct >= 50 ? 'Discount' : 'Premium') : (rc.retracePct >= 50 ? 'Premium' : 'Discount');
+        const rawRetracePct = (rc.biasDir === 'LONG') ? (((impHigh - lp) / impRange) * 100) : (((lp - impLow) / impRange) * 100);
+        rc.retracePct = Math.round(rawRetracePct);
+        rc.zone = (rc.biasDir === 'LONG') ? (rawRetracePct >= 50 ? 'Discount' : 'Premium') : (rawRetracePct >= 50 ? 'Premium' : 'Discount');
         const fibMin = rc.fibMin || 50;
         const fibMax = rc.fibMax || 88;
         const notInvalidated = (rc.biasDir === 'LONG' ? lp > Number(rc.strongLvl) : lp < Number(rc.strongLvl));
-        rc.inOte = Boolean(notInvalidated && lp > impLow && lp < impHigh && rc.retracePct >= fibMin && rc.retracePct <= fibMax);
+        rc.inOte = Boolean(notInvalidated && lp > impLow && lp < impHigh && rawRetracePct >= fibMin && rawRetracePct <= fibMax);
         rc.hitOb = (rc.obLo != null && rc.obHi != null) ? Boolean(notInvalidated && lp >= rc.obLo - 0.15 * atr && lp <= rc.obHi + 0.15 * atr) : false;
         let hitFvg = false;
         let matchedFvg = null;
@@ -4731,7 +4764,7 @@ function recomputeMtfForLivePriceV19_(mtf, livePrice) {
           rc.fvgHi = dispFvg ? dispFvg.hi : null;
           rc.fvgStr = dispFvg ? (fmtPriceV19_(dispFvg.lo) + ' – ' + fmtPriceV19_(dispFvg.hi)) : 'Нет';
         }
-        rc.inPoi = Boolean(notInvalidated && (rc.inOte || (rc.retracePct >= 45 && rc.retracePct <= 92 && (rc.hitOb || rc.hitFvg))));
+        rc.inPoi = Boolean(notInvalidated && (rc.inOte || (rawRetracePct >= 45 && rawRetracePct <= 92 && (rc.hitOb || rc.hitFvg))));
         rc.status = rc.inPoi ? 'IN_POI' : 'OK';
       }
     }
@@ -5275,7 +5308,8 @@ function runManualCheckV19_(ss, sh, silent, override) {
     try {
       if (resp && resp.getResponseCode() === 200) {
         const tj = JSON.parse(resp.getContentText());
-        const arr = (tj.code === undefined || Number(tj.code) === 0) && Array.isArray(tj.data) ? tj.data : [];
+        const codeOk = (tj.code === undefined) || (tj.code !== null && typeof tj.code !== 'boolean' && String(tj.code).trim() !== '' && Number(tj.code) === 0);
+        const arr = codeOk && Array.isArray(tj.data) ? tj.data : [];
         const t0 = arr.find(x => String(x.symbol || '').toUpperCase() === sym);
         if (t0) {
           lp = firstPosNumV19_(t0.lastPrice, t0.last, t0.markPrice);
@@ -5347,7 +5381,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
     for (let i = 0; i < tfs.length; i++) {
       const r = resps[i + kOffset];
       if (!r || r.getResponseCode() !== 200) continue;
-      try { barsByTf[tfs[i][0]] = parseClosedBarsV19_(r.getContentText(), tfs[i][1]); } catch (pe) {}
+      try { barsByTf[tfs[i][0]] = parseClosedBarsV19_(r.getContentText(), tfs[i][1], nowMs); } catch (pe) {}
     }
     utcRefManual = extractUtcDayRefFromBarsV19_(barsByTf['1d'] || [], nowMs) || extractUtcDayRefFromBarsV19_(barsByTf['4h'] || [], nowMs);
 
@@ -5368,7 +5402,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
         const next15m = (Math.floor(nowMs / 900000) + 1) * 900000;
         const secLeft15m = Math.max(60, Math.min(900, Math.ceil((next15m - Date.now()) / 1000) + 10));
         const snapStr = JSON.stringify({ h4State: h4State, mtf: mtf, utcRef: utcRefManual, cachedPrice: livePrice });
-        if (snapStr.length < 95000) CacheService.getScriptCache().put(cacheKey, snapStr, secLeft15m);
+        if (utf8ByteLenV19_(snapStr) < 95000) CacheService.getScriptCache().put(cacheKey, snapStr, secLeft15m);
       } catch (ce) {}
     }
   }
@@ -5404,7 +5438,7 @@ function runManualCheckV19_(ss, sh, silent, override) {
 // ===================== ВКЛАДКА «📡 РЫНОК LIVE (ВСЕ ПАРЫ)» =====================
 function ensureLiveTabV19_(ss, forceStyle) {
   let sh = ss.getSheetByName(TAB_LIVE_V19);
-  const needInit = (!sh) || forceStyle || (String(sh.getRange('G3').getValue() || '').indexOf('Реал. объём') < 0);
+  const needInit = (!sh) || forceStyle || (sh.getMaxColumns() < LIVE_COLS_V19) || (String(sh.getRange('G3').getValue() || '').indexOf('Реал. объём') < 0);
   if (!sh) sh = ss.insertSheet(TAB_LIVE_V19);
 
   if (needInit) {
@@ -5450,17 +5484,19 @@ function writeLiveMarketSheetV19_(ss, tickers, ext, forceStyle, listInfo) {
       const v = Number(exData.byEx[p[0]] || 0);
       if (v > 0) parts.push({ name: p[1], v: v });
     });
-    if (t.qv > 0) parts.push({ name: 'Bitunix', v: t.qv });
+    const qv = (isFinite(Number(t.qv)) && Number(t.qv) > 0) ? Number(t.qv) : 0;
+    const chgNum = isFinite(Number(t.chgPct)) ? Number(Number(t.chgPct).toFixed(2)) : 0;
+    if (qv > 0) parts.push({ name: 'Bitunix', v: qv });
     parts.sort((a, b) => b.v - a.v);
-    const totalReal = t.qv + exData.sum;
-    const sharePct = totalReal > 0 ? (t.qv / totalReal) * 100 : 0;
+    const totalReal = qv + exData.sum;
+    const sharePct = totalReal > 0 ? (qv / totalReal) * 100 : 0;
     totalRealAll += totalReal;
-    totalBitunix += t.qv;
+    totalBitunix += qv;
     return {
       totalReal: totalReal,
       row: [
-        t.sym, t.mkt, t.last, Number(t.chgPct.toFixed(2)), t.high, t.low,
-        totalReal, t.qv, Number(sharePct.toFixed(1)),
+        t.sym, t.mkt, t.last, chgNum, t.high, t.low,
+        totalReal, qv, Number(sharePct.toFixed(1)),
         parts.length ? parts.map(p => p.name + ' ' + fmtVolV19_(p.v)).join(' · ') : '—',
         'https://www.bitunix.com/contract-trade/' + encodeURIComponent(t.sym)
       ]
@@ -5520,6 +5556,7 @@ function writeLiveMarketSheetV19_(ss, tickers, ext, forceStyle, listInfo) {
     const prevLast = sh.getLastRow();
     if (prevLast >= 4) sh.getRange(4, 1, prevLast - 3, LIVE_COLS_V19).clearContent();
     try { sh.clearConditionalFormatRules(); } catch (ce) {}
+    try { if (sh.getFilter()) sh.getFilter().remove(); } catch (fe) {}
   }
   return { count: vals.length };
 }
@@ -5606,7 +5643,7 @@ function setupAndRunV195() {
 
     if (res && res.aborted) {
       ss.toast(
-        'Скан прерван: ' + (res.reason || 'ошибка API') + ' | OPEN пар: ' + (res.liveCount || 0) +
+        'Скан прерван: ' + (res.error || res.reason || 'ошибка API') + ' | OPEN пар: ' + (res.liveCount || 0) +
         ' | Удалено лишних вкладок: ' + removed + ' | Авто-скан 30 мин ВКЛ.',
         '⚠️ Структура 4H ' + VERSION_V19,
         10
@@ -5635,7 +5672,11 @@ function scan4hPoiMenuV195() {
   try {
     ss.toast('Сканирую ВСЕ OPEN пары Bitunix + листинг/делистинг + свежий вход в POI (50–88%)...', '🔄 Скан 4H POI', 8);
     const res = run4hPoiScanV19_(ss, false, true, false);
-    ss.toast('Готово за ' + res.sec + 'с! OPEN: ' + res.liveCount + ' · 4H проверено: ' + res.scanned + ' | 🟢 LONG: ' + res.longCount + ' · 🔴 SHORT: ' + res.shortCount, '✅ Скан 4H завершён', 8);
+    if (res && res.aborted) {
+      ss.toast('Скан прерван: ' + (res.error || res.reason || 'ошибка API') + ' | OPEN: ' + (res.liveCount || 0) + ' · 4H проверено: ' + (res.scanned || 0), '⚠️ Скан 4H прерван', 10);
+    } else {
+      ss.toast('Готово за ' + res.sec + 'с! OPEN: ' + res.liveCount + ' · 4H проверено: ' + res.scanned + ' | 🟢 LONG: ' + res.longCount + ' · 🔴 SHORT: ' + res.shortCount, '✅ Скан 4H завершён', 8);
+    }
   } finally {
     try { lock.releaseLock(); } catch (le) {}
   }
@@ -5680,7 +5721,11 @@ function refreshLiveMarketMenuV195() {
 function testEmailNotificationMenuV195() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const cfg = readSettingsV19_(ss);
-  const recipient = String(cfg.emailTo || Session.getEffectiveUser().getEmail() || ss.getOwner().getEmail() || '').trim();
+  const effUser = (typeof Session !== 'undefined' && Session && typeof Session.getEffectiveUser === 'function') ? Session.getEffectiveUser() : null;
+  const effEmail = (effUser && typeof effUser.getEmail === 'function') ? effUser.getEmail() : '';
+  const ownerObj = (typeof ss.getOwner === 'function') ? ss.getOwner() : null;
+  const ownerEmail = (ownerObj && typeof ownerObj.getEmail === 'function') ? ownerObj.getEmail() : '';
+  const recipient = String(cfg.emailTo || effEmail || ownerEmail || '').trim();
   if (!recipient) {
     ss.toast('Не найден email получателя — укажи свой адрес в ⚙️ НАСТРОЙКИ (B11).', '⚠️ Нет email', 7);
     return;
@@ -5886,7 +5931,7 @@ function readSidebarBucketsV19_() {
   try {
     const props = PropertiesService.getScriptProperties();
     const chunkCnt = Number(props.getProperty('SIDEBAR_BUCKETS_V19_N') || 0);
-    if (isFinite(chunkCnt) && chunkCnt > 0) {
+    if (Number.isInteger(chunkCnt) && chunkCnt > 0 && chunkCnt <= 50) {
       let joined = '';
       for (let i = 0; i < chunkCnt; i++) {
         const part = props.getProperty('SIDEBAR_BUCKETS_V19_' + i);
@@ -5979,7 +6024,7 @@ function utf8ByteLenV19_(str) {
     const c = s.charCodeAt(i);
     if (c < 0x80) bytes += 1;
     else if (c < 0x800) bytes += 2;
-    else if (c >= 0xD800 && c <= 0xDBFF) { bytes += 4; i++; }
+    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length && s.charCodeAt(i + 1) >= 0xDC00 && s.charCodeAt(i + 1) <= 0xDFFF) { bytes += 4; i++; }
     else bytes += 3;
   }
   return bytes;
@@ -6097,7 +6142,7 @@ function getSidebarDataV195() {
     const rLive = UrlFetchApp.fetch('https://fapi.bitunix.com/api/v1/futures/market/tickers', { muteHttpExceptions: true });
     if (rLive && rLive.getResponseCode() === 200) {
       const jLive = JSON.parse(rLive.getContentText());
-      const codeOk = (jLive.code === undefined) || (jLive.code !== null && String(jLive.code).trim() !== '' && Number(jLive.code) === 0);
+      const codeOk = (jLive.code === undefined) || (jLive.code !== null && typeof jLive.code !== 'boolean' && String(jLive.code).trim() !== '' && Number(jLive.code) === 0);
       if (codeOk && Array.isArray(jLive.data)) {
         const tmpMap = {};
         let liveCount = 0;
@@ -6280,15 +6325,10 @@ function parseHistoryNumV19_(val, stripPct) {
 function normalizeInvPrefixV19_(val) {
   let s = extractInvPrefixV19_(val).replace(/[\u00A0\u202F\s]+/g, '').replace(/,/g, '.');
   if (!s || s === '—' || s === '-' || s.toUpperCase() === 'N/A') return '';
-  if (/^[+-]?\d+(?:\.\d+)?$/.test(s)) {
-    if (s.indexOf('.') >= 0) {
-      s = s.replace(/0+$/, '').replace(/\.$/, '');
-    }
-    return s || '0';
-  }
   const n = parseHistoryNumV19_(s, false);
-  if (n !== '') {
-    return Number(n).toPrecision(8).replace(/(?:\.0+|(\.\d+?)0+)(e[+-]?\d+)?$/i, '$1$2');
+  if (n !== '' && isFinite(Number(n))) {
+    const numVal = Number(n) === 0 ? 0 : Number(n);
+    return numVal.toPrecision(8).replace(/(?:\.0+|(\.\d+?)0+)(e[+-]?\d+)?$/i, '$1$2');
   }
   return s;
 }
@@ -6778,19 +6818,37 @@ function clearPendingHistoryV19_(props, baseKey) {
 
 function savePendingHistoryV19_(props, baseKey, records) {
   if (!props || !Array.isArray(records) || !records.length) return false;
+  const sanitizeRec = (r) => {
+    if (utf8ByteLenV19_(JSON.stringify([r])) <= 8000) return r;
+    const copy = Object.assign({}, r);
+    ['poiLabel', 'impBoundsStr', 'invStr', 'invPrefix', 'volStr', 'sym', 'tsStr', 'poi', 'imp', 'inv', 'ts'].forEach(k => {
+      if (typeof copy[k] === 'string' && copy[k].length > 180) copy[k] = copy[k].slice(0, 180);
+    });
+    return copy;
+  };
   const chunks = [];
   let cur = [];
   for (let i = 0; i < records.length; i++) {
-    const next = cur.concat([records[i]]);
+    const rec = sanitizeRec(records[i]);
+    if (utf8ByteLenV19_(JSON.stringify([rec])) > 8000) { if (typeof Logger !== 'undefined' && Logger && Logger.log) Logger.log('savePendingHistoryV19_ skip oversized rec'); continue; }
+    const next = cur.concat([rec]);
     if (cur.length > 0 && utf8ByteLenV19_(JSON.stringify(next)) > 8000) {
       chunks.push(cur);
-      cur = [records[i]];
+      cur = [rec];
     } else {
       cur = next;
     }
   }
   if (cur.length) chunks.push(cur);
-  const maxChunks = Math.min(chunks.length, 21);
+  if (!chunks.length) return false;
+  const overflow = chunks.length > 21;
+  if (overflow) {
+    if (typeof Logger !== 'undefined' && Logger && Logger.log) {
+      Logger.log('savePendingHistoryV19_ overflow: ' + chunks.length + ' chunks (>21 limit)');
+    }
+    return false;
+  }
+  const maxChunks = chunks.length;
   try {
     for (let c = 0; c < maxChunks; c++) {
       const key = (c === 0) ? baseKey : (baseKey + '__' + c);
@@ -6882,7 +6940,7 @@ function renderHistoryTabV19_(ss, allRecords, nowStr) {
         rw[9] = 'bold';
         rw[10] = 'bold';
         rf[11] = '#1D4ED8';
-        links.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + rec.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + rec.sym).build()]);
+        links.push([SpreadsheetApp.newRichTextValue().setText('Bitunix ' + rec.sym).setLinkUrl('https://www.bitunix.com/contract-trade/' + encodeURIComponent(rec.sym)).build()]);
       }
       bgs.push(rb);
       fcs.push(rf);
@@ -7008,7 +7066,13 @@ function appendAndRenderHistoryV19_(ss, newRecords, nowStr, opts) {
         return { deferred: true, pendingCount: combinedNew.length };
       }
     }
-    const existing = readHistoryRecordsV19_(ss);
+    const readRes = readHistoryRecordsSafeV19_(ss);
+    if (!readRes || !readRes.ok) {
+      if (typeof Logger !== 'undefined' && Logger && Logger.log) Logger.log('appendAndRenderHistoryV19_ abort: history read failed — preserving sheet');
+      if (combinedNew.length > 0) savePendingHistoryV19_(props, PENDING_KEY, combinedNew);
+      return null;
+    }
+    const existing = readRes.records;
     const merged = mergeHistoryRecordsV19_(existing, combinedNew, tz);
     // Перерисовываем при первом создании вкладки, при появлении новых записей, если история пуста, не хватает буферных строк или есть временные вкладки
     let res = null;

@@ -4121,13 +4121,13 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
     impBoundsStr: '0.14560 → 0.17200', invStr: '0.14560 (-7.85%)', invPrefix: '0.14560', eff: 0.45, volStr: '$12M'
   };
   const recExt = Object.assign({}, rec1, {
-    tsStr: '2026-04-20 12:30', impBoundsStr: '0.14560 → 0.17900'
+    tsStr: '2026-04-20 12:30', impBoundsStr: '0.1456 → 0.17900'
   });
   const recOtherWave = Object.assign({}, rec1, {
     tsStr: '2026-04-21 04:00', impBoundsStr: '0.14800 → 0.17500', invStr: '0.14800 (-6.10%)', invPrefix: '0.14800'
   });
   const merged = ctx.mergeHistoryRecordsV19_([rec1], [recExt, recOtherWave], 'UTC');
-  assert.strictEqual(merged.length, 2, 'Продление импульса с тем же основанием 0.14560 должно схлопываться в 1 запись, а новая волна 0.14800 сохраняться');
+  assert.strictEqual(merged.length, 2, 'Продление импульса с тем же основанием 0.14560/0.1456 должно схлопываться в 1 запись, а новая волна 0.14800 сохраняться');
   const wave1 = merged.find(r => r.invPrefix === '0.14560');
   assert.strictEqual(wave1.tsStr, '2026-04-20 08:00', 'При дедупликации продлённого импульса должно сохраняться самое раннее время');
   pass('AUDIT-P1-1: Extended impulse dedup by base before → & earliest timestamp preservation verified');
@@ -4144,7 +4144,9 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   assert.strictEqual(seen['LONG|ARBUSDT'].firstSeenStr, '2026-04-20 09:15', 'firstSeenStr обязан подтягиваться из pendingHistoryRecs');
   const fnSrc = code.slice(code.indexOf('function readActivePoiSeenMapV19_'), code.indexOf('function assignFirstSeenAndCollectHistoryV19_'));
   assert(fnSrc.includes('PENDING_HISTORY_RECS_V19'), 'readActivePoiSeenMapV19_ обязан подгружать PENDING_HISTORY_RECS_V19 в GAS');
-  pass('AUDIT-P1-2: Pending history buffer merged into readActivePoiSeenMapV19_ verified');
+  const appSrc = code.slice(code.indexOf('function appendAndRenderHistoryV19_'), code.indexOf('function appendAndRenderHistoryV19_') + 1400);
+  assert(appSrc.includes('savePendingHistoryV19_(props, PENDING_KEY, combinedNew)'), 'appendAndRenderHistoryV19_ при deferRender обязан использовать чанковый savePendingHistoryV19_');
+  pass('AUDIT-P1-2: Pending history buffer merged into readActivePoiSeenMapV19_ & chunked deferRender verified');
 }
 
 // ---------- TEST 143 (AUDIT-P1-3): setupAndRunV195 installs triggers before scan & guards manual check ----------

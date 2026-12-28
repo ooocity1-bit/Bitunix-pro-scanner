@@ -6443,8 +6443,9 @@ function mergeHistoryRecordsV19_(existingRecords, newRecords, tz) {
     const normInv = normalizeInvPrefixV19_(invPrefix);
     const impBoundsStr = String(r.impBoundsStr || '').trim();
     const nb = normBounds(impBoundsStr);
-    const nbBase = nb ? nb.split('→')[0] : '';
-    // Если заданы границы импульса (HL → HH / LH → LL), дедуплицируем по основанию импульса (до →), чтобы продление HH/LL не создавало дубль.
+    const nbRawBase = nb ? nb.split('→')[0] : '';
+    const nbBase = nbRawBase ? (normalizeInvPrefixV19_(nbRawBase) || nbRawBase) : '';
+    // Если заданы границы импульса (HL → HH / LH → LL), дедуплицируем по нормализованному основанию импульса (до →), чтобы продление HH/LL и хвостовые нули не создавали дубль.
     const key = nbBase ? (dir + '|' + sym + '|' + normInv + '|' + nbBase) : (tsStr + '|' + dir + '|' + sym + '|' + normInv);
     const rec = {
       tsStr: tsStr,
@@ -6949,15 +6950,11 @@ function appendAndRenderHistoryV19_(ss, newRecords, nowStr, opts) {
     combinedNew = mergeHistoryRecordsV19_(pending, newRecords || [], tz);
     const sh = ss.getSheetByName(TAB_HISTORY_V19);
     const hasTmpSplitTabs = !!(ss.getSheetByName('🟢 ИСТОРИЯ LONG') || ss.getSheetByName('🔴 ИСТОРИЯ SHORT'));
-    // Защита от таймаута 360с на холодном скане: если времени осталось мало и вкладка уже существует, сохраняем новые записи в буфер до следующего горячего запуска
+    // Защита от таймаута 360с на холодном скане: если времени осталось мало и вкладка уже существует, сохраняем новые записи в буфер (с чанкингом и очисткой старых чанков) до следующего горячего запуска
     if (opts && opts.deferRender && sh && !hasTmpSplitTabs) {
       if (combinedNew.length === 0) return { deferred: true, pendingCount: 0 };
-      const payload = JSON.stringify(combinedNew);
-      if (utf8ByteLenV19_(payload) <= 8000) {
-        try {
-          props.setProperty(PENDING_KEY, payload);
-          return { deferred: true, pendingCount: combinedNew.length };
-        } catch (se) {}
+      if (savePendingHistoryV19_(props, PENDING_KEY, combinedNew)) {
+        return { deferred: true, pendingCount: combinedNew.length };
       }
     }
     const existing = readHistoryRecordsV19_(ss);

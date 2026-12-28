@@ -1186,6 +1186,12 @@
           state.syncInFlight = false;
           state.inFlightSyncKey = '';
           if (checkBtn) checkBtn.disabled = !state.filtered.length;
+          if (state.pendingSync) {
+            const next = state.pendingSync;
+            state.pendingSync = null;
+            syncToSheet(next.force, next.sym, next.dirHint);
+            return;
+          }
           setStatus('Таймаут ответа таблицы для ' + sym + ' — попробуй ещё раз', '');
         }
       }, 60000);

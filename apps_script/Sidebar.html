@@ -1192,6 +1192,7 @@
       google.script.run
         .withSuccessHandler(() => {
           clearTimeout(syncTimer);
+          if (reqSeq !== state.syncReqSeq) return;
           state.syncInFlight = false;
           state.inFlightSyncKey = '';
           if (checkBtn) checkBtn.disabled = !state.filtered.length;
@@ -1211,6 +1212,7 @@
         })
         .withFailureHandler((err) => {
           clearTimeout(syncTimer);
+          if (reqSeq !== state.syncReqSeq) return;
           state.syncInFlight = false;
           state.inFlightSyncKey = '';
           if (checkBtn) checkBtn.disabled = !state.filtered.length;

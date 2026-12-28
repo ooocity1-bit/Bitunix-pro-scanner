@@ -4236,7 +4236,8 @@ function buildBarsFromPivots(pts, stepsPerLeg, wick) {
   const syncSrc = sbCode.slice(sbCode.indexOf('function syncToSheet('), sbCode.indexOf('function flushBucketQueue('));
   assert(syncSrc.includes('const syncTimer = setTimeout(') && syncSrc.includes('60000'), 'Sidebar.html syncToSheet обязан иметь 60с защитный таймер разблокировки');
   assert((syncSrc.match(/clearTimeout\(syncTimer\)/g) || []).length >= 2, 'syncTimer обязан очищаться и в withSuccessHandler, и в withFailureHandler');
-  pass('AUDIT-P2-6: Sidebar.html syncToSheet 60s safety unlock timer verified');
+  assert((syncSrc.match(/if \(reqSeq !== state\.syncReqSeq\) return;/g) || []).length >= 2, 'syncToSheet обязан игнорировать запоздалые ответы после таймаута (reqSeq !== state.syncReqSeq)');
+  pass('AUDIT-P2-6: Sidebar.html syncToSheet 60s safety unlock timer & stale-callback guard verified');
 }
 
 assert.strictEqual(passed, TOTAL, 'Не все тесты выполнены!');
